@@ -30,6 +30,7 @@ cowbytes.workspace = true
 derive_more = { version = "2.0.0", features = ["deref", "display", "from"] }
 futures = { version = "0.3.29", optional = true }
 itertools = "0.15.0"
+maybe_send_sync.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]

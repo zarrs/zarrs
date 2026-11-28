@@ -12,7 +12,6 @@
 //! - the MIT license [LICENSE-MIT](https://docs.rs/crate/zarrs_storage/latest/source/LICENCE-MIT) or <http://opensource.org/licenses/MIT>, at your option.
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
-mod maybe;
 pub mod storage_adapter;
 mod storage_handle;
 mod storage_sync;
@@ -24,7 +23,7 @@ mod store_prefix;
 pub mod byte_range;
 use byte_range::{ByteOffset, InvalidByteRangeError};
 pub use cowbytes::CowBytes;
-pub use maybe::{MaybeSend, MaybeSync};
+pub use maybe_send_sync::{MaybeSend, MaybeSync};
 
 #[cfg(feature = "async")]
 mod storage_async;
