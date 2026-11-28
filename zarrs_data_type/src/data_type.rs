@@ -95,6 +95,33 @@ pub enum DataTypeMetadata<'a> {
     V2(&'a DataTypeMetadataV2),
 }
 
+maybe_send_sync::cfg_send! {
+    /// [`Any`] with the [`Send`] and [`Sync`] bounds of [`DataTypeTraits`].
+    type ErasedDataType = dyn Any + Send + Sync;
+
+    /// Downcast a data type to `T`.
+    fn downcast_erased_arc<T: DataTypeTraits>(any: Arc<ErasedDataType>) -> Option<Arc<T>> {
+        any.downcast::<T>().ok()
+    }
+}
+
+maybe_send_sync::cfg_not_send! {
+    /// [`Any`], as [`DataTypeTraits`] does not require [`Send`] and [`Sync`] here.
+    type ErasedDataType = dyn Any;
+
+    /// Downcast a data type to `T`.
+    ///
+    /// `Arc::downcast` requires `dyn Any + Send + Sync`, so cast the pointer instead.
+    fn downcast_erased_arc<T: DataTypeTraits>(any: Arc<ErasedDataType>) -> Option<Arc<T>> {
+        if !(*any).is::<T>() {
+            return None;
+        }
+        let ptr = Arc::into_raw(any).cast::<T>();
+        // SAFETY: The check above used the concrete type of this same allocation.
+        Some(unsafe { Arc::from_raw(ptr) })
+    }
+}
+
 impl DataType {
     /// Create a data type.
     pub fn new<T: DataTypeTraits + 'static>(data_type: T) -> Self {
@@ -211,32 +238,12 @@ impl DataType {
     /// Returns [`None`] if this data type is not of type `T`.
     #[must_use]
     pub fn downcast_arc<T: DataTypeTraits>(&self) -> Option<Arc<T>> {
-        #[cfg(not(target_arch = "wasm32"))]
-        type ErasedDataType = dyn Any + Send + Sync;
-        #[cfg(target_arch = "wasm32")]
-        type ErasedDataType = dyn Any;
-
-        #[cfg(target_arch = "wasm32")]
-        if !(self.as_ref() as &dyn Any).is::<T>() {
-            return None;
-        }
-
         let any: Arc<ErasedDataType> = match self {
             Self::Fixed(data_type) => data_type.clone(),
             Self::Variable(data_type) => data_type.clone(),
             Self::Optional(data_type) => data_type.clone(),
         };
-
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            any.downcast::<T>().ok()
-        }
-        #[cfg(target_arch = "wasm32")]
-        {
-            let ptr = Arc::into_raw(any).cast::<T>();
-            // SAFETY: The check above used the concrete type of this same allocation.
-            Some(unsafe { Arc::from_raw(ptr) })
-        }
+        downcast_erased_arc(any)
     }
 
     /// Returns `true` for [`DataType::Fixed`].

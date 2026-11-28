@@ -41,6 +41,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Implement `From<CowBytes>` for `ArrayBytes`
 
 ### Changed
+- **Breaking**: Async codec and partial codec traits are `?Send` only on single-threaded wasm targets, rather than on every `wasm32` target
+  - Implement them with `#[maybe_send_sync::async_trait]`, from a direct `maybe_send_sync` dependency with the `async_trait` feature
+  - Replace the `async-trait` dependency with `maybe_send_sync`
 - **Breaking**: Prefix synchronous partial codec traits with `Sync` to match their `Async`-prefixed counterparts
   - Rename `{Array,Bytes}Partial{Decoder,Encoder}Traits` to `Sync*` and `ArrayPartialDecoderSubchunkingTraits` to `SyncArrayPartialDecoderSubchunkingTraits`
 - **Breaking**: Unify `ByteIntervalPartialDecoder` and `AsyncByteIntervalPartialDecoder` into a generic `ByteIntervalPartialDecoder<T: ?Sized>` supporting both sync and async partial decoding

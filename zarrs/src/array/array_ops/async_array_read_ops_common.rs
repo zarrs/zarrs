@@ -18,10 +18,9 @@ use super::recommended_codec_concurrency;
 /// This is the asynchronous counterpart of the `retrieve_chunk_into` and
 /// `retrieve_partial_chunk_into` closure parameters of
 /// [`retrieve_array_subset_into`](super::array_read_ops_common::retrieve_array_subset_into). A
-/// trait is used rather than closures because the returned futures must be `Send` on non-`wasm32`
-/// targets, which the `AsyncFn` traits cannot express.
-#[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
-#[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
+/// trait is used rather than closures because the returned futures must be `Send` where
+/// `MaybeSend` requires it, which the `AsyncFn` traits cannot express.
+#[maybe_send_sync::async_trait]
 pub(super) trait AsyncRetrieveInto {
     async fn retrieve_chunk_into(
         &self,

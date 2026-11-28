@@ -97,7 +97,7 @@ impl SyncReadableStorageTraits for ErrorStore {
     }
 }
 
-#[async_trait::async_trait]
+#[maybe_send_sync::async_trait]
 impl AsyncReadableStorageTraits for ErrorStore {
     async fn get_partial_many<'a>(
         &'a self,

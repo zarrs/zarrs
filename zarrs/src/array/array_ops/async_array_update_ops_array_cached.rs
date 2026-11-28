@@ -16,8 +16,7 @@ use zarrs_codec::{
 };
 use zarrs_storage::StorageError;
 
-#[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
-#[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
+#[maybe_send_sync::async_trait]
 impl<TStorage, C, E> AsyncArrayPartialDecoderSubchunkingTraits
     for CachedArrayPartialEncoder<TStorage, C, E>
 where
@@ -34,8 +33,7 @@ where
     }
 }
 
-#[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
-#[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
+#[maybe_send_sync::async_trait]
 impl<TStorage, C, E> AsyncArrayPartialDecoderTraits for CachedArrayPartialEncoder<TStorage, C, E>
 where
     TStorage: ?Sized + AsyncReadableWritableStorageTraits + 'static,
@@ -82,8 +80,7 @@ where
     }
 }
 
-#[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
-#[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
+#[maybe_send_sync::async_trait]
 impl<TStorage, C, E> AsyncArrayPartialEncoderTraits for CachedArrayPartialEncoder<TStorage, C, E>
 where
     TStorage: ?Sized + AsyncReadableWritableStorageTraits + 'static,

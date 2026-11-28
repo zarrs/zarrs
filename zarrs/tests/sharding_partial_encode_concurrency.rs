@@ -148,7 +148,7 @@ fn encoded_cache_uses_the_resources_of_each_read() {
         assert_eq!(codec.largest_target.load(Ordering::Relaxed), target);
     }
 }
-#[cfg_attr(feature = "async", async_trait::async_trait)]
+#[cfg_attr(feature = "async", maybe_send_sync::async_trait)]
 impl BytesToBytesCodecTraits for RecordingCodec {
     fn into_dyn(self: Arc<Self>) -> Arc<dyn BytesToBytesCodecTraits> {
         self

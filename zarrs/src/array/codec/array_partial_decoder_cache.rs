@@ -117,8 +117,7 @@ impl SyncArrayPartialDecoderTraits for ArrayPartialDecoderCache {
 }
 
 #[cfg(feature = "async")]
-#[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
-#[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
+#[maybe_send_sync::async_trait]
 impl AsyncArrayPartialDecoderSubchunkingTraits for ArrayPartialDecoderCache {
     async fn local_subchunk_grids(
         &self,
@@ -130,8 +129,7 @@ impl AsyncArrayPartialDecoderSubchunkingTraits for ArrayPartialDecoderCache {
 }
 
 #[cfg(feature = "async")]
-#[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
-#[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
+#[maybe_send_sync::async_trait]
 impl AsyncArrayPartialDecoderTraits for ArrayPartialDecoderCache {
     fn data_type(&self) -> &DataType {
         &self.data_type

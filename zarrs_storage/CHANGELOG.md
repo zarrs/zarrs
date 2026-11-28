@@ -17,6 +17,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - They are marker traits rather than aliases of `Send` and `Sync`, so they cannot be added to trait objects (e.g. `dyn Trait + MaybeSend`)
   - They are no-ops only on single-threaded wasm targets (`wasm32-unknown-unknown`, `wasm32v1-none`, `wasm32-unknown-emscripten` and `wasm32-wasip2`, without `atomics`), and require `Send` and `Sync` on other targets such as `wasm32-wasip1` and `wasm32-wasip1-threads`
   - They are implemented for unsized types, matching `Send` and `Sync`
+- **Breaking**: Async storage traits are `?Send` only on single-threaded wasm targets, rather than on every `wasm32` target
+  - Implement them with `#[maybe_send_sync::async_trait]`, from a direct `maybe_send_sync` dependency with the `async_trait` feature
+  - `AsyncMaybeBytesIterator` is a `LocalBoxStream` where `MaybeSend` does not require `Send`, so stores whose streams are not `Send` are supported there
 - **Breaking**: Prefix synchronous storage traits and type aliases with `Sync` to match their `Async`-prefixed counterparts
   - Rename `{Readable,Writable,Listable,ReadableWritable,ReadableListable,ReadableWritableListable}Storage[Traits]` to `Sync*`, `AtomicRenameStorageTraits` to `SyncAtomicRenameStorageTraits`, and `MaybeBytesIterator` to `SyncMaybeBytesIterator`
 - **Breaking**: Unify `MemoryStore` and `AsyncMemoryStore`: `MemoryStore` now implements `Async{Readable,Writable,Listable}StorageTraits` behind the `async` feature, and `AsyncMemoryStore` is removed

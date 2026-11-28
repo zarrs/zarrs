@@ -13,7 +13,7 @@ keywords = ["zarr", "zarrs", "storage", "store"]
 categories = ["encoding"]
 
 [features]
-async = ["dep:async-trait", "dep:futures"] # Enable the experimental async API
+async = ["dep:futures", "maybe_send_sync/async_trait"] # Enable the experimental async API
 tests = [] # Enable testing functions
 
 [lints]
@@ -23,7 +23,6 @@ workspace = true
 all-features = true
 
 [dependencies]
-async-trait = { version = "0.1.74", optional = true }
 auto_impl = "1.3.0"
 bytes.workspace = true
 cowbytes.workspace = true
@@ -36,7 +35,10 @@ thiserror.workspace = true
 [dev-dependencies]
 chrono = "0.4"
 tempfile = "3"
-tokio = { version = "1.47.1", features = ["macros", "rt-multi-thread"] }
+tokio = { version = "1.47.1", features = ["macros", "rt"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+tokio = { version = "1.47.1", features = ["rt-multi-thread"] }
 
 [[test]]
 name = "adapters"

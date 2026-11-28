@@ -74,9 +74,13 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: "stable"
-          targets: "wasm32-unknown-unknown"
+          targets: "wasm32-unknown-unknown,wasm32-wasip1-threads"
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --target wasm32-unknown-unknown --no-default-features --features "ndarray crc32c gzip transpose async zstd blosc"
+        working-directory: ./zarrs
+      - run: cargo check -p zarrs_storage --target wasm32-unknown-unknown --features async --test not_send_store
+      # Send and Sync are required on threaded wasm targets
+      - run: cargo build --target wasm32-wasip1-threads --no-default-features --features "ndarray crc32c gzip transpose async"
         working-directory: ./zarrs
   test_windows:
     runs-on: windows-latest

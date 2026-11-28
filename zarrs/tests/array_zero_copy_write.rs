@@ -374,7 +374,7 @@ mod r#async {
         ptrs: Mutex<BTreeMap<StoreKey, (usize, usize)>>,
     }
 
-    #[async_trait::async_trait]
+    #[maybe_send_sync::async_trait]
     impl AsyncWritableStorageTraits for AsyncPtrRecordingStore {
         async fn set(&self, key: &StoreKey, value: CowBytes<'_>) -> Result<(), StorageError> {
             self.ptrs

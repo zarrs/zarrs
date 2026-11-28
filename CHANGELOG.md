@@ -336,7 +336,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Storage
 
-`zarrs_storage` 0.4.5 → 0.5.0 (**Breaking**): `Sync`-prefixed sync storage traits/aliases, `MemoryStore` supports both sync and async (removing `AsyncMemoryStore`), `set`/`set_partial` take `CowBytes`, `MaybeSend`/`MaybeSync` re-exported from `maybe_send_sync`; size-query metrics; `zarrs_filesystem` 0.3.14 → 0.4.0 (**Breaking**): rename `FilesystemStore` to `SyncFilesystemStore` (with `FilesystemStore` alias), no per-key serialisation, byte-range fixes
+`zarrs_storage` 0.4.5 → 0.5.0 (**Breaking**): `Sync`-prefixed sync storage traits/aliases, `MemoryStore` supports both sync and async (removing `AsyncMemoryStore`), `set`/`set_partial` take `CowBytes`, `MaybeSend`/`MaybeSync` re-exported from `maybe_send_sync`, async traits implemented with `#[maybe_send_sync::async_trait]`; size-query metrics; `zarrs_filesystem` 0.3.14 → 0.4.0 (**Breaking**): rename `FilesystemStore` to `SyncFilesystemStore` (with `FilesystemStore` alias), no per-key serialisation, byte-range fixes
 
 - Fix partial encoding to check whether the storage transformed by the storage transformers of an array supports partial sets, rather than the underlying store
 - Fix `[async_]erase_metadata` to erase array metadata through the storage transformers of the array, consistent with `[async_]store_metadata`
@@ -362,8 +362,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Build and dependencies
 - **Breaking**: Bump MSRV to 1.92 (11 December, 2025)
 - **Breaking**: Bump `float8` to 0.7.0, `dlpark` to 0.11.1, and `jiff` to 1.0.0
-- **Breaking**: `MaybeSend` and `MaybeSync` relax `Send` and `Sync` only on single-threaded wasm targets (see the `auto` feature of [`maybe_send_sync`](https://docs.rs/maybe_send_sync/latest/maybe_send_sync/#features)), and require them on other `wasm32` targets such as `wasm32-wasip1-threads`
-- Add the `maybe_send_sync` dependency
+- **Breaking**: Relax `Send` and `Sync` only on single-threaded wasm targets (see the `auto` feature of [`maybe_send_sync`](https://docs.rs/maybe_send_sync/latest/maybe_send_sync/#features)), rather than on every `wasm32` target, so other targets such as `wasm32-wasip1` and `wasm32-wasip1-threads` require them
+  - This covers `MaybeSend`/`MaybeSync` bounds, async traits, `AsyncChunkCacheInit`, and `AsyncMaybeBytesIterator` (a `LocalBoxStream` where relaxed)
+  - Implement async traits with `#[maybe_send_sync::async_trait]`, from a direct `maybe_send_sync` dependency with the `async_trait` feature
+- Add the `maybe_send_sync` dependency, replacing the direct `async-trait` dependency
 - Add the `cowbytes` and `camino` dependencies, whose types are part of the public API
 - Add the `ambisync` dependency, which derives synchronous code from asynchronous code
 - *Deprecated*: Soft deprecate the `sharding` feature flag, as the sharding codec and associated utilities are always available

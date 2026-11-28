@@ -45,5 +45,11 @@ pub enum DataTypeCodecError {
 #[doc(inline)]
 pub use _define_data_type_support as define_data_type_support;
 
+/// Dependencies of the exported macros.
+#[doc(hidden)]
+pub mod __private {
+    pub use maybe_send_sync;
+}
+
 #[doc(inline)]
 pub use _register_data_type_extension_codec as register_data_type_extension_codec;

@@ -190,8 +190,7 @@ where
 }
 
 #[cfg(feature = "async")]
-#[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
-#[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
+#[maybe_send_sync::async_trait]
 impl<T: ?Sized> AsyncArrayPartialDecoderTraits for BytesCodecPartial<T>
 where
     T: AsyncBytesPartialDecoderTraits,
@@ -298,8 +297,7 @@ where
 }
 
 #[cfg(feature = "async")]
-#[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
-#[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
+#[maybe_send_sync::async_trait]
 impl<T: ?Sized> AsyncArrayPartialEncoderTraits for BytesCodecPartial<T>
 where
     T: AsyncBytesPartialEncoderTraits,
