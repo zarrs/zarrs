@@ -3,9 +3,11 @@
 use std::error::Error;
 use std::sync::Arc;
 
+#[cfg(feature = "async")]
+use zarrs::array::storage_transformer::AsyncStorageTransformerTraits;
 use zarrs::array::storage_transformer::{
     StorageTransformer, StorageTransformerChain, StorageTransformerCreateError,
-    StorageTransformerPlugin, StorageTransformerTraits,
+    StorageTransformerPlugin, StorageTransformerTraits, SyncStorageTransformerTraits,
 };
 use zarrs::array::{Array, ArrayBuilder, data_type};
 use zarrs::metadata::Configuration;
@@ -41,7 +43,6 @@ fn unusable() -> StorageError {
     StorageError::Other("the storage transformer is unusable".to_string())
 }
 
-#[cfg_attr(feature = "async", maybe_send_sync::async_trait)]
 impl StorageTransformerTraits for UnusableStorageTransformer {
     fn create(
         _metadata: &MetadataV3,
@@ -54,6 +55,17 @@ impl StorageTransformerTraits for UnusableStorageTransformer {
         Configuration::default()
     }
 
+    fn into_sync(self: Arc<Self>) -> Option<Arc<dyn SyncStorageTransformerTraits>> {
+        Some(self)
+    }
+
+    #[cfg(feature = "async")]
+    fn into_async(self: Arc<Self>) -> Option<Arc<dyn AsyncStorageTransformerTraits>> {
+        Some(self)
+    }
+}
+
+impl SyncStorageTransformerTraits for UnusableStorageTransformer {
     fn create_readable_transformer(
         self: Arc<Self>,
         _storage: SyncReadableStorage,
@@ -81,8 +93,11 @@ impl StorageTransformerTraits for UnusableStorageTransformer {
     ) -> Result<SyncListableStorage, StorageError> {
         Err(unusable())
     }
+}
 
-    #[cfg(feature = "async")]
+#[cfg(feature = "async")]
+#[maybe_send_sync::async_trait]
+impl AsyncStorageTransformerTraits for UnusableStorageTransformer {
     async fn create_async_readable_transformer(
         self: Arc<Self>,
         _storage: AsyncReadableStorage,
@@ -90,7 +105,6 @@ impl StorageTransformerTraits for UnusableStorageTransformer {
         Err(unusable())
     }
 
-    #[cfg(feature = "async")]
     async fn create_async_writable_transformer(
         self: Arc<Self>,
         _storage: AsyncWritableStorage,
@@ -98,7 +112,6 @@ impl StorageTransformerTraits for UnusableStorageTransformer {
         Err(unusable())
     }
 
-    #[cfg(feature = "async")]
     async fn create_async_readable_writable_transformer(
         self: Arc<Self>,
         _storage: AsyncReadableWritableStorage,
@@ -106,13 +119,91 @@ impl StorageTransformerTraits for UnusableStorageTransformer {
         Err(unusable())
     }
 
-    #[cfg(feature = "async")]
     async fn create_async_listable_transformer(
         self: Arc<Self>,
         _storage: AsyncListableStorage,
     ) -> Result<AsyncListableStorage, StorageError> {
         Err(unusable())
     }
+}
+
+zarrs::plugin::impl_extension_aliases!(SyncOnlyStorageTransformer,
+    v3: "zarrs.test_sync_only", []
+);
+
+/// A pass-through storage transformer that only supports synchronous storage.
+#[derive(Debug)]
+struct SyncOnlyStorageTransformer;
+
+impl StorageTransformerTraits for SyncOnlyStorageTransformer {
+    fn create(
+        _metadata: &MetadataV3,
+        _path: &NodePath,
+    ) -> Result<StorageTransformer, StorageTransformerCreateError> {
+        Ok(Arc::new(Self))
+    }
+
+    fn configuration(&self) -> Configuration {
+        Configuration::default()
+    }
+
+    fn into_sync(self: Arc<Self>) -> Option<Arc<dyn SyncStorageTransformerTraits>> {
+        Some(self)
+    }
+}
+
+impl SyncStorageTransformerTraits for SyncOnlyStorageTransformer {
+    fn create_readable_transformer(
+        self: Arc<Self>,
+        storage: SyncReadableStorage,
+    ) -> Result<SyncReadableStorage, StorageError> {
+        Ok(storage)
+    }
+
+    fn create_writable_transformer(
+        self: Arc<Self>,
+        storage: SyncWritableStorage,
+    ) -> Result<SyncWritableStorage, StorageError> {
+        Ok(storage)
+    }
+
+    fn create_readable_writable_transformer(
+        self: Arc<Self>,
+        storage: SyncReadableWritableStorage,
+    ) -> Result<SyncReadableWritableStorage, StorageError> {
+        Ok(storage)
+    }
+
+    fn create_listable_transformer(
+        self: Arc<Self>,
+        storage: SyncListableStorage,
+    ) -> Result<SyncListableStorage, StorageError> {
+        Ok(storage)
+    }
+}
+
+fn sync_only_chain() -> StorageTransformerChain {
+    StorageTransformerChain::new(vec![Arc::new(SyncOnlyStorageTransformer)])
+}
+
+#[test]
+fn sync_only_storage_transformer() -> TestResult {
+    let store = Arc::new(MemoryStore::default());
+    sync_only_chain().create_readable_writable_transformer(store)?;
+    Ok(())
+}
+
+#[cfg(feature = "async")]
+#[tokio::test]
+async fn sync_only_storage_transformer_rejects_async_storage() {
+    let store = Arc::new(MemoryStore::default());
+    let result = sync_only_chain()
+        .create_async_readable_writable_transformer(store)
+        .await;
+    assert!(matches!(
+        result,
+        Err(StorageError::Unsupported(message)) if message.contains("zarrs.test_sync_only")
+    ));
 }
 
 fn array_builder() -> ArrayBuilder {

@@ -6,9 +6,13 @@
 //!
 //! See <https://zarr-specs.readthedocs.io/en/latest/v3/core/index.html#storage-transformers>.
 //!
-//! ## Async storage transformers
-//! With the `async` feature, implement [`StorageTransformerTraits`] with `#[maybe_send_sync::async_trait]`.
+//! ## Implementing a storage transformer
+//! Implement [`StorageTransformerTraits`], plus [`SyncStorageTransformerTraits`] and/or `AsyncStorageTransformerTraits` (`async` feature) for each supported variant, and return `Some(self)` from the matching [`into_sync`](StorageTransformerTraits::into_sync) / `into_async` method.
+//! A storage transformer chain fails with [`StorageError::Unsupported`] on storage of a variant that one of its transformers does not support.
+//!
+//! Implement `AsyncStorageTransformerTraits` with `#[maybe_send_sync::async_trait]`.
 //! This requires a direct dependency on [`maybe_send_sync`](https://docs.rs/maybe_send_sync) with the `async_trait` feature.
+//! If async support is optional in your crate, gate that implementation and the `into_async` override behind a feature of your crate that enables `zarrs_storage_transformer/async`.
 //!
 //! ## Licence
 //! `zarrs_storage_transformer` is licensed under either of
@@ -164,7 +168,9 @@ pub fn try_create_storage_transformer(
 }
 
 /// A storage transformer extension (Zarr V3 only).
-#[cfg_attr(feature = "async", maybe_send_sync::async_trait)]
+///
+/// Synchronous and asynchronous support is implemented separately with [`SyncStorageTransformerTraits`] and `AsyncStorageTransformerTraits`.
+/// Implement [`into_sync`](StorageTransformerTraits::into_sync) / `into_async` to return `Some(self)` for each supported variant.
 pub trait StorageTransformerTraits:
     ExtensionName + core::fmt::Debug + MaybeSend + MaybeSync
 {
@@ -182,6 +188,24 @@ pub trait StorageTransformerTraits:
     /// Create configuration.
     fn configuration(&self) -> Configuration;
 
+    /// Return this storage transformer as a [`SyncStorageTransformerTraits`] if it supports synchronous storage.
+    ///
+    /// The default implementation returns [`None`].
+    fn into_sync(self: Arc<Self>) -> Option<Arc<dyn SyncStorageTransformerTraits>> {
+        None
+    }
+
+    /// Return this storage transformer as an [`AsyncStorageTransformerTraits`] if it supports asynchronous storage.
+    ///
+    /// The default implementation returns [`None`].
+    #[cfg(feature = "async")]
+    fn into_async(self: Arc<Self>) -> Option<Arc<dyn AsyncStorageTransformerTraits>> {
+        None
+    }
+}
+
+/// Synchronous storage transformer methods.
+pub trait SyncStorageTransformerTraits: StorageTransformerTraits {
     /// Create a readable transformer.
     ///
     /// # Errors
@@ -217,8 +241,12 @@ pub trait StorageTransformerTraits:
         self: Arc<Self>,
         storage: SyncListableStorage,
     ) -> Result<SyncListableStorage, StorageError>;
+}
 
-    #[cfg(feature = "async")]
+/// Asynchronous storage transformer methods.
+#[cfg(feature = "async")]
+#[maybe_send_sync::async_trait]
+pub trait AsyncStorageTransformerTraits: StorageTransformerTraits {
     /// Create an asynchronous readable transformer.
     ///
     /// # Errors
@@ -228,7 +256,6 @@ pub trait StorageTransformerTraits:
         storage: AsyncReadableStorage,
     ) -> Result<AsyncReadableStorage, StorageError>;
 
-    #[cfg(feature = "async")]
     /// Create an asynchronous writable transformer.
     ///
     /// # Errors
@@ -238,7 +265,6 @@ pub trait StorageTransformerTraits:
         storage: AsyncWritableStorage,
     ) -> Result<AsyncWritableStorage, StorageError>;
 
-    #[cfg(feature = "async")]
     /// Create an asynchronous readable and writable transformer.
     ///
     /// # Errors
@@ -248,7 +274,6 @@ pub trait StorageTransformerTraits:
         storage: AsyncReadableWritableStorage,
     ) -> Result<AsyncReadableWritableStorage, StorageError>;
 
-    #[cfg(feature = "async")]
     /// Create an asynchronous listable transformer.
     ///
     /// # Errors

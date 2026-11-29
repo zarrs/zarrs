@@ -1,8 +1,15 @@
 //! A sequence of storage transformers.
 
+use std::sync::Arc;
+
 use derive_more::From;
 
-use super::{StorageTransformer, StorageTransformerCreateError, try_create_storage_transformer};
+#[cfg(feature = "async")]
+use super::AsyncStorageTransformerTraits;
+use super::{
+    StorageTransformer, StorageTransformerCreateError, SyncStorageTransformerTraits,
+    try_create_storage_transformer,
+};
 use zarrs_metadata::v3::MetadataV3;
 #[cfg(feature = "async")]
 use zarrs_storage::{
@@ -12,6 +19,32 @@ use zarrs_storage::{
     NodePath, StorageError, SyncListableStorage, SyncReadableStorage, SyncReadableWritableStorage,
     SyncWritableStorage,
 };
+
+fn unsupported(transformer: &StorageTransformer, variant: &str) -> StorageError {
+    let name = transformer.name_v3().unwrap_or_default();
+    StorageError::Unsupported(format!(
+        "storage transformer `{name}` does not support {variant} storage"
+    ))
+}
+
+fn as_sync(
+    transformer: &StorageTransformer,
+) -> Result<Arc<dyn SyncStorageTransformerTraits>, StorageError> {
+    transformer
+        .clone()
+        .into_sync()
+        .ok_or_else(|| unsupported(transformer, "synchronous"))
+}
+
+#[cfg(feature = "async")]
+fn as_async(
+    transformer: &StorageTransformer,
+) -> Result<Arc<dyn AsyncStorageTransformerTraits>, StorageError> {
+    transformer
+        .clone()
+        .into_async()
+        .ok_or_else(|| unsupported(transformer, "asynchronous"))
+}
 
 /// Configuration for a storage transformer chain.
 #[derive(Debug, Clone, Default, From)]
@@ -72,13 +105,13 @@ impl StorageTransformerChain {
     /// Create a readable storage transformer.
     ///
     /// # Errors
-    /// Returns an error if creation fails.
+    /// Returns an error if creation fails or a transformer does not support this storage variant.
     pub fn create_readable_transformer(
         &self,
         mut storage: SyncReadableStorage,
     ) -> Result<SyncReadableStorage, StorageError> {
         for transformer in &self.0 {
-            storage = transformer.clone().create_readable_transformer(storage)?;
+            storage = as_sync(transformer)?.create_readable_transformer(storage)?;
         }
         Ok(storage)
     }
@@ -86,13 +119,13 @@ impl StorageTransformerChain {
     /// Create a writable storage transformer.
     ///
     /// # Errors
-    /// Returns an error if creation fails.
+    /// Returns an error if creation fails or a transformer does not support this storage variant.
     pub fn create_writable_transformer(
         &self,
         mut storage: SyncWritableStorage,
     ) -> Result<SyncWritableStorage, StorageError> {
         for transformer in &self.0 {
-            storage = transformer.clone().create_writable_transformer(storage)?;
+            storage = as_sync(transformer)?.create_writable_transformer(storage)?;
         }
         Ok(storage)
     }
@@ -100,15 +133,13 @@ impl StorageTransformerChain {
     /// Create a readable and writable storage transformer.
     ///
     /// # Errors
-    /// Returns an error if creation fails.
+    /// Returns an error if creation fails or a transformer does not support this storage variant.
     pub fn create_readable_writable_transformer(
         &self,
         mut storage: SyncReadableWritableStorage,
     ) -> Result<SyncReadableWritableStorage, StorageError> {
         for transformer in &self.0 {
-            storage = transformer
-                .clone()
-                .create_readable_writable_transformer(storage)?;
+            storage = as_sync(transformer)?.create_readable_writable_transformer(storage)?;
         }
         Ok(storage)
     }
@@ -116,13 +147,13 @@ impl StorageTransformerChain {
     /// Create a listable storage transformer.
     ///
     /// # Errors
-    /// Returns an error if creation fails.
+    /// Returns an error if creation fails or a transformer does not support this storage variant.
     pub fn create_listable_transformer(
         &self,
         mut storage: SyncListableStorage,
     ) -> Result<SyncListableStorage, StorageError> {
         for transformer in &self.0 {
-            storage = transformer.clone().create_listable_transformer(storage)?;
+            storage = as_sync(transformer)?.create_listable_transformer(storage)?;
         }
         Ok(storage)
     }
@@ -131,14 +162,13 @@ impl StorageTransformerChain {
     /// Create an asynchronous readable storage transformer.
     ///
     /// # Errors
-    /// Returns an error if creation fails.
+    /// Returns an error if creation fails or a transformer does not support this storage variant.
     pub async fn create_async_readable_transformer(
         &self,
         mut storage: AsyncReadableStorage,
     ) -> Result<AsyncReadableStorage, StorageError> {
         for transformer in &self.0 {
-            storage = transformer
-                .clone()
+            storage = as_async(transformer)?
                 .create_async_readable_transformer(storage)
                 .await?;
         }
@@ -149,14 +179,13 @@ impl StorageTransformerChain {
     /// Create an asynchronous writable storage transformer.
     ///
     /// # Errors
-    /// Returns an error if creation fails.
+    /// Returns an error if creation fails or a transformer does not support this storage variant.
     pub async fn create_async_writable_transformer(
         &self,
         mut storage: AsyncWritableStorage,
     ) -> Result<AsyncWritableStorage, StorageError> {
         for transformer in &self.0 {
-            storage = transformer
-                .clone()
+            storage = as_async(transformer)?
                 .create_async_writable_transformer(storage)
                 .await?;
         }
@@ -167,14 +196,13 @@ impl StorageTransformerChain {
     /// Create an asynchronous redable and writable storage transformer.
     ///
     /// # Errors
-    /// Returns an error if creation fails.
+    /// Returns an error if creation fails or a transformer does not support this storage variant.
     pub async fn create_async_readable_writable_transformer(
         &self,
         mut storage: AsyncReadableWritableStorage,
     ) -> Result<AsyncReadableWritableStorage, StorageError> {
         for transformer in &self.0 {
-            storage = transformer
-                .clone()
+            storage = as_async(transformer)?
                 .create_async_readable_writable_transformer(storage)
                 .await?;
         }
@@ -185,14 +213,13 @@ impl StorageTransformerChain {
     /// Create an asynchronous listable storage transformer.
     ///
     /// # Errors
-    /// Returns an error if creation fails.
+    /// Returns an error if creation fails or a transformer does not support this storage variant.
     pub async fn create_async_listable_transformer(
         &self,
         mut storage: AsyncListableStorage,
     ) -> Result<AsyncListableStorage, StorageError> {
         for transformer in &self.0 {
-            storage = transformer
-                .clone()
+            storage = as_async(transformer)?
                 .create_async_listable_transformer(storage)
                 .await?;
         }
