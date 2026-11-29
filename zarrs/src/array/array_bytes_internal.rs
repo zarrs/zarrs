@@ -281,12 +281,9 @@ unsafe fn gather_tiled<const N: usize>(
     const TILE_SRC: usize = 64;
     const TILE_DST: usize = 16;
 
-    let (src, []) = src.as_chunks::<N>() else {
-        unreachable!("the source holds whole elements");
-    };
-    let (dst, []) = dst.as_chunks_mut::<N>() else {
-        unreachable!("the destination holds whole elements");
-    };
+    // Both hold whole elements: `src` ends after the last element of the grid, and `dst` holds the elements of the grid
+    let (src, _) = src.as_chunks::<N>();
+    let (dst, _) = dst.as_chunks_mut::<N>();
     let ndim = shape.len();
     let Some(last) = ndim.checked_sub(1) else {
         // A single element
@@ -686,6 +683,37 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn extract_strided_copies_runs_of_unsupported_elements() {
+        // A 2x3 array in C order, gathered in F order (runs of single elements)
+        let (shape, strides) = ([3, 2], [1, 3]);
+        let runs = ContiguousLinearisedIndices::new_strided(
+            0,
+            std::iter::zip(shape.iter().copied(), strides.iter().copied()),
+        )
+        .unwrap();
+        assert_eq!(runs.contiguous_elements(), 1);
+
+        // Fixed-length elements of a size without a tiled gather
+        let raw_bits = data_type::raw_bits(3);
+        let bytes = ArrayBytes::new_flen((0u8..18).collect::<Vec<u8>>());
+        assert!(gather_strided(&bytes, &raw_bits, 0, &shape, &strides).is_none());
+        assert_eq!(
+            extract_strided(&bytes, &raw_bits, 0, &shape, &strides).unwrap(),
+            bytes.extract_runs(&runs, &raw_bits).unwrap()
+        );
+
+        // Variable-length elements
+        let string = data_type::string();
+        let elements: Vec<String> = (0..6).map(|e| "x".repeat(e)).collect();
+        let vlen = <String as crate::array::Element>::into_array_bytes(&string, elements).unwrap();
+        assert!(gather_strided(&vlen, &string, 0, &shape, &strides).is_none());
+        assert_eq!(
+            extract_strided(&vlen, &string, 0, &shape, &strides).unwrap(),
+            vlen.extract_runs(&runs, &string).unwrap()
+        );
     }
 
     #[test]
