@@ -3,11 +3,13 @@
 use std::error::Error;
 use std::sync::Arc;
 
-use zarrs_filesystem::{FilesystemStoreOptions, SyncFilesystemStore, WriteDurability};
+use zarrs_filesystem::{
+    FilesystemStoreOptions, SyncFilesystemStore, WriteAtomicity, WriteDurability,
+};
 use zarrs_storage::storage_adapter::atomic_write::AtomicWriteStorageAdapter;
 use zarrs_storage::{
-    Bytes, StoreKey, StorePrefix, SyncListableStorageTraits, SyncReadableStorageTraits,
-    SyncWritableStorageTraits,
+    Bytes, CowBytes, StoreKey, StorePrefix, SyncListableStorageTraits, SyncReadableStorageTraits,
+    SyncWritableStorageTraits, WritePayload,
 };
 
 #[cfg(target_os = "linux")]
@@ -118,6 +120,7 @@ fn filesystem_sync_errors() -> Result<(), Box<dyn Error>> {
             let path = tempfile::TempDir::new()?;
             let mut options = FilesystemStoreOptions::default();
             options
+                .write_atomicity(WriteAtomicity::None)
                 .file_handle_cache_size(cache_size)
                 .write_durability(durability);
             let store = SyncFilesystemStore::new_with_options(path.path(), options)?;
@@ -128,15 +131,20 @@ fn filesystem_sync_errors() -> Result<(), Box<dyn Error>> {
             assert_sync_error(store.set(&key, Bytes::new().into()));
 
             // Partial writes go to the key in place (no read of it first), so they reach
-            // /dev/null directly and must surface its sync error too.
+            // /dev/null directly and must surface its sync error too (even with WriteAtomicity::WholeValues).
+            let mut atomic_options = FilesystemStoreOptions::default();
+            atomic_options
+                .file_handle_cache_size(cache_size)
+                .write_durability(durability);
+            let atomic_store = SyncFilesystemStore::new_with_options(path.path(), atomic_options)?;
             let partial_key: StoreKey = "partial".try_into()?;
-            symlink("/dev/null", store.key_to_fspath(&partial_key))?;
+            symlink("/dev/null", atomic_store.key_to_fspath(&partial_key))?;
             let offset_values = [
                 (0, Bytes::from_static(b"first").into()),
                 (8, Bytes::from_static(b"last").into()),
             ];
             assert_sync_error(
-                store.set_partial_many(&partial_key, Box::new(offset_values.into_iter())),
+                atomic_store.set_partial_many(&partial_key, Box::new(offset_values.into_iter())),
             );
         }
 
@@ -144,6 +152,7 @@ fn filesystem_sync_errors() -> Result<(), Box<dyn Error>> {
         let path = tempfile::TempDir::new()?;
         let mut options = FilesystemStoreOptions::default();
         options
+            .write_atomicity(WriteAtomicity::None)
             .file_handle_cache_size(cache_size)
             .write_durability(WriteDurability::None);
         let store = SyncFilesystemStore::new_with_options(path.path(), options)?;
@@ -559,5 +568,104 @@ fn direct_io_coalescing_test() -> Result<(), Box<dyn Error>> {
             r.len()
         );
     });
+    Ok(())
+}
+
+fn files_on_disk(dir: &std::path::Path) -> Vec<String> {
+    let mut files: Vec<_> = walkdir::WalkDir::new(dir)
+        .into_iter()
+        .map(Result::unwrap)
+        .filter(|entry| !entry.file_type().is_dir())
+        .map(|entry| {
+            entry
+                .path()
+                .strip_prefix(dir)
+                .unwrap()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    files.sort();
+    files
+}
+
+#[test]
+#[cfg_attr(miri, ignore)]
+fn filesystem_atomic_write_and_set_payload() -> Result<(), Box<dyn Error>> {
+    let path = tempfile::TempDir::new()?;
+    let mut opts = FilesystemStoreOptions::default();
+    opts.file_handle_cache_size(4);
+    let store = SyncFilesystemStore::new_with_options(path.path(), opts)?.sorted();
+    assert!(store.write_hints().atomic_replace);
+    assert!(store.write_hints().supports_set_partial);
+
+    let mut non_atomic_opts = FilesystemStoreOptions::default();
+    non_atomic_opts.write_atomicity(WriteAtomicity::None);
+    let non_atomic = SyncFilesystemStore::new_with_options(path.path(), non_atomic_opts)?;
+    assert!(!non_atomic.write_hints().atomic_replace);
+    assert!(non_atomic.write_hints().supports_set_partial);
+
+    // Vectored set_payload spanning more than one write_vectored batch (> 64 slices)
+    let key: StoreKey = "a/b".try_into()?;
+    let parts: Vec<Vec<u8>> = (0..200u8).map(|i| vec![i; usize::from(i % 4)]).collect();
+    let expected: Vec<u8> = parts.concat();
+    let payload = WritePayload::Vectored(parts.iter().map(Into::into).collect());
+    store.set_payload(&key, payload)?;
+    assert_eq!(store.get(&key)?.unwrap().as_ref(), expected.as_slice());
+    assert_eq!(files_on_disk(path.path()), vec!["a/b".to_string()]);
+
+    // Failed rename (destination is a directory) unlinks the temporary file
+    let dir_key: StoreKey = "a/dir_target".try_into()?;
+    std::fs::create_dir_all(store.key_to_fspath(&dir_key).join("nested"))?;
+    assert!(store
+        .set(&dir_key, Bytes::from_static(b"fail").into())
+        .is_err());
+    assert_eq!(files_on_disk(path.path()), vec!["a/b".to_string()]);
+
+    // Root key is rejected cleanly
+    assert!(store
+        .set(&StoreKey::root(), Bytes::from_static(b"root").into())
+        .is_err());
+
+    // Stranded .zarrs.tmp files are excluded from list, list_prefix, list_dir, and size()
+    let stranded = path.path().join("a/.b.99999.0.zarrs.tmp");
+    std::fs::write(&stranded, b"leftover temp bytes")?;
+    assert_eq!(store.list()?, vec![key.clone()]);
+    assert_eq!(store.list_prefix(&"a/".try_into()?)?, vec![key.clone()]);
+    assert_eq!(
+        store.list_dir(&"a/".try_into()?)?.keys(),
+        &vec![key.clone()]
+    );
+    assert_eq!(store.size()?, expected.len() as u64);
+    assert_eq!(store.size_prefix(&"a/".try_into()?)?, expected.len() as u64);
+
+    // Non-atomic store also handles vectored set_payload cleanly
+    let non_atomic_key: StoreKey = "a/c".try_into()?;
+    non_atomic.set_payload(
+        &non_atomic_key,
+        WritePayload::Vectored(vec![
+            CowBytes::from(&b"hello "[..]),
+            CowBytes::new(),
+            CowBytes::from(b"world".to_vec()),
+        ]),
+    )?;
+    assert_eq!(
+        non_atomic.get(&non_atomic_key)?.unwrap().as_ref(),
+        b"hello world"
+    );
+
+    Ok(())
+}
+
+#[test]
+#[cfg_attr(miri, ignore)]
+fn filesystem_atomic_write_long_file_name() -> Result<(), Box<dyn Error>> {
+    // The staging file name must still fit in a 255-byte file name.
+    let path = tempfile::TempDir::new()?;
+    let store = SyncFilesystemStore::new(path.path())?;
+    let key = StoreKey::new(format!("c/{}", "é".repeat(120)))?;
+    store.set(&key, Bytes::from_static(b"value").into())?;
+    assert_eq!(store.get(&key)?.unwrap(), Bytes::from_static(b"value"));
+    assert_eq!(files_on_disk(path.path()).len(), 1);
     Ok(())
 }
