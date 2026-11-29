@@ -1,5 +1,3 @@
-use camino::Utf8PathBuf;
-
 use derive_more::Display;
 use thiserror::Error;
 
@@ -9,9 +7,21 @@ use zarrs_storage::{StorePrefix, StorePrefixError};
 /// A Zarr hierarchy node path.
 ///
 /// See <https://zarr-specs.readthedocs.io/en/latest/v3/core/index.html#path>
-#[derive(Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Debug, Display)]
+#[derive(Clone, Eq, PartialEq, Hash, Debug, Display)]
 #[display("{}", _0)]
-pub struct NodePath(Utf8PathBuf);
+pub struct NodePath(String);
+
+impl Ord for NodePath {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.0.split('/').cmp(other.0.split('/'))
+    }
+}
+
+impl PartialOrd for NodePath {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
 
 /// An invalid node path.
 #[derive(Clone, Debug, Error)]
@@ -26,7 +36,7 @@ impl NodePath {
     /// Returns [`NodePathError`] if `path` is not valid according to [`NodePath::validate`()].
     pub fn new(path: &str) -> Result<Self, NodePathError> {
         if Self::validate(path) {
-            Ok(Self(Utf8PathBuf::from(path)))
+            Ok(Self(path.to_string()))
         } else {
             Err(NodePathError(path.to_string()))
         }
@@ -35,25 +45,19 @@ impl NodePath {
     /// The root node.
     #[must_use]
     pub fn root() -> Self {
-        Self(Utf8PathBuf::from("/"))
+        Self("/".to_string())
     }
 
     /// Extracts a string slice containing the node path `String`.
     #[must_use]
     pub fn as_str(&self) -> &str {
-        self.0.as_str()
+        &self.0
     }
 
     /// Extracts the path as a [`std::path::Path`].
     #[must_use]
     pub fn as_path(&self) -> &std::path::Path {
-        self.0.as_std_path()
-    }
-
-    /// Extracts the path as a [`camino::Utf8Path`].
-    #[must_use]
-    pub fn as_utf8_path(&self) -> &camino::Utf8Path {
-        &self.0
+        std::path::Path::new(&self.0)
     }
 
     /// Validates a path according to the following rules from the specification:
@@ -84,7 +88,7 @@ impl NodePath {
     /// Returns `true` if this is the root path.
     #[must_use]
     pub fn is_root(&self) -> bool {
-        self.0.as_str() == "/"
+        self.0 == "/"
     }
 
     /// Returns the parent path of this node, or `None` if this is the root path.
@@ -308,6 +312,27 @@ mod tests {
                 .unwrap()
                 .as_str(),
             "/foo/bar"
+        );
+    }
+
+    #[test]
+    fn node_path_ordering() {
+        let mut paths = [
+            NodePath::new("/b").unwrap(),
+            NodePath::new("/a-c").unwrap(),
+            NodePath::new("/a/b/c").unwrap(),
+            NodePath::new("/a/b").unwrap(),
+            NodePath::new("/a").unwrap(),
+            NodePath::root(),
+        ];
+        paths.sort();
+        let ordered: Vec<&str> = paths.iter().map(NodePath::as_str).collect();
+        assert_eq!(ordered, ["/", "/a", "/a/b", "/a/b/c", "/a-c", "/b"]);
+
+        // Backslash is an ordinary node-name character, not a path separator.
+        assert_ne!(
+            NodePath::new("/a\\b").unwrap(),
+            NodePath::new("/a/b").unwrap()
         );
     }
 }

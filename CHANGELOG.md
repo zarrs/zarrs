@@ -163,8 +163,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking**: `node::data_key` takes the chunk key as a `&str` and returns `Result<StoreKey, StoreKeyError>`
 - Add `GroupOpenOptions` and `Group::new_with_metadata_opt`
 - Implement `Clone`, `Copy`, `Debug`, and `Default` for `MetadataRetrieveVersion`, and `Copy` for `GroupMetadataOptions`
-- `NodePath` uses `camino::Utf8PathBuf` internally instead of `std::path::PathBuf`
-  - Add `NodePath::as_utf8_path()` for direct access to `camino::Utf8Path`
+- `NodePath` stores a `String` internally instead of `std::path::PathBuf`, preserving component-wise ordering across platforms
   - Implement `FromStr` for `NodePath`, preserving `TryFrom<&str>` support
 - Retrieve child-node metadata concurrently in asynchronous hierarchy discovery
 - Fix `Hierarchy::tree_of` listing sibling nodes that share a name prefix (e.g. `/ab` under `/a`)
@@ -372,7 +371,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - This covers `MaybeSend`/`MaybeSync` bounds, async traits, `AsyncChunkCacheInit`, and `AsyncMaybeBytesIterator` (a `LocalBoxStream` where relaxed)
   - Implement async traits with `#[maybe_send_sync::async_trait]`, from a direct `maybe_send_sync` dependency with the `async_trait` feature
 - Add the `maybe_send_sync` dependency, replacing the direct `async-trait` dependency
-- Add the `cowbytes` and `camino` dependencies, whose types are part of the public API
+- Add the `cowbytes` dependency, whose types are part of the public API
 - Add the `ambisync` dependency, which derives synchronous code from asynchronous code
 - *Deprecated*: Soft deprecate the `sharding` feature flag, as the sharding codec and associated utilities are always available
 - Avoid unused asynchronous dependencies and unnecessary native-library builds
