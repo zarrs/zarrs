@@ -2,9 +2,8 @@
 
 use std::num::NonZeroU32;
 
-use zarrs_data_type::DataType;
+use zarrs_data_type::{DataType, DataTypeCreateError};
 use zarrs_metadata::v3::MetadataV3;
-use zarrs_plugin::PluginCreateError;
 
 use zarrs_metadata_ext::data_type::NumpyTimeUnit;
 use zarrs_metadata_ext::data_type::numpy_timedelta64::NumpyTimeDelta64DataTypeConfigurationV1;
@@ -21,7 +20,7 @@ pub struct NumpyTimeDelta64DataType {
 zarrs_plugin::impl_extension_aliases!(NumpyTimeDelta64DataType, v3: "numpy.timedelta64");
 
 impl zarrs_data_type::DataTypeTraitsV3 for NumpyTimeDelta64DataType {
-    fn create(metadata: &MetadataV3) -> Result<DataType, PluginCreateError> {
+    fn create(metadata: &MetadataV3) -> Result<DataType, DataTypeCreateError> {
         let config: NumpyTimeDelta64DataTypeConfigurationV1 = metadata.to_typed_configuration()?;
         Ok(std::sync::Arc::new(NumpyTimeDelta64DataType::new(
             config.unit,

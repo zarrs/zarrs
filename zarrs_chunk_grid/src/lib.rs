@@ -48,8 +48,8 @@ use iterators::{IndicesIntoIterator, ParIndicesIntoIterator};
 use zarrs_metadata::Configuration;
 use zarrs_metadata::v3::MetadataV3;
 use zarrs_plugin::{
-    ExtensionAliases, ExtensionName, MaybeSend, MaybeSync, Plugin2, PluginCreateError,
-    PluginUnsupportedError, RuntimePlugin2, RuntimeRegistry, ZarrVersion, ZarrVersion3,
+    ExtensionAliases, ExtensionName, MaybeSend, MaybeSync, Plugin2, RuntimePlugin2,
+    RuntimeRegistry, ZarrVersion, ZarrVersion3,
 };
 
 // Note: Chunk grids are V3-only, so the version parameter is not needed in match functions
@@ -85,9 +85,15 @@ impl IncompatibleDimensionError {
 /// A chunk grid creation/configuration error.
 #[derive(Clone, Debug, thiserror::Error)]
 pub enum ChunkGridCreateError {
-    /// Plugin creation error.
-    #[error(transparent)]
-    PluginCreateError(#[from] PluginCreateError),
+    /// The chunk grid is not supported.
+    #[error("chunk grid `{name}` is not supported")]
+    Unsupported {
+        /// The chunk grid name.
+        name: String,
+    },
+    /// The chunk grid configuration is invalid.
+    #[error("invalid chunk grid configuration: {0}")]
+    ConfigurationInvalid(#[from] Arc<serde_json::Error>),
     /// Incompatible dimension error.
     #[error(transparent)]
     IncompatibleDimensionError(#[from] IncompatibleDimensionError),
@@ -130,12 +136,6 @@ impl From<&str> for ChunkGridCreateError {
 impl From<String> for ChunkGridCreateError {
     fn from(error: String) -> Self {
         Self::Other(error)
-    }
-}
-
-impl From<Arc<serde_json::Error>> for ChunkGridCreateError {
-    fn from(error: Arc<serde_json::Error>) -> Self {
-        Self::PluginCreateError(PluginCreateError::from(error))
     }
 }
 
@@ -261,11 +261,9 @@ impl ChunkGrid {
                 return plugin.create(metadata, &array_shape.to_vec());
             }
         }
-        Err(PluginCreateError::Unsupported(PluginUnsupportedError::new(
-            metadata.name().to_string(),
-            "chunk grid".to_string(),
-        ))
-        .into())
+        Err(ChunkGridCreateError::Unsupported {
+            name: name.to_string(),
+        })
     }
 }
 

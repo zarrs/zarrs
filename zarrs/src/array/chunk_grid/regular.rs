@@ -353,7 +353,7 @@ mod tests {
             RegularChunkGrid::create(&metadata, &vec![3, 3, 3])
                 .unwrap_err()
                 .to_string(),
-            r"configuration is unsupported: unknown field `invalid`, expected `chunk_shape`"
+            r"invalid chunk grid configuration: unknown field `invalid`, expected `chunk_shape`"
         );
     }
 

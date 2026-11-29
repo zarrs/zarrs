@@ -2,9 +2,9 @@
 
 use std::borrow::Cow;
 
-use zarrs_data_type::DataType;
+use zarrs_data_type::{DataType, DataTypeCreateError};
 use zarrs_metadata::v3::MetadataV3;
-use zarrs_plugin::{ExtensionAliases, PluginCreateError, Regex, ZarrVersion};
+use zarrs_plugin::{ExtensionAliases, Regex, ZarrVersion};
 
 /// The `r*` data type.
 ///
@@ -21,24 +21,24 @@ use std::sync::{LazyLock, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use zarrs_plugin::{ExtensionAliasesConfig, ZarrVersion2, ZarrVersion3};
 
 impl zarrs_data_type::DataTypeTraitsV3 for RawBitsDataType {
-    fn create(metadata: &MetadataV3) -> Result<DataType, PluginCreateError> {
+    fn create(metadata: &MetadataV3) -> Result<DataType, DataTypeCreateError> {
         let name = metadata.name();
         // Parse size from name (e.g., "r8" -> 1 byte, "r16" -> 2 bytes)
         let size_bytes = if let Some(stripped) = name.strip_prefix('r') {
             let size_bits =
                 stripped
                     .parse::<usize>()
-                    .map_err(|_| PluginCreateError::NameInvalid {
+                    .map_err(|_| DataTypeCreateError::NameInvalid {
                         name: name.to_string(),
                     })?;
             if size_bits % 8 != 0 {
-                return Err(PluginCreateError::Other(format!(
+                return Err(DataTypeCreateError::Other(format!(
                     "raw bits size must be a multiple of 8: {size_bits}"
                 )));
             }
             size_bits / 8
         } else {
-            return Err(PluginCreateError::NameInvalid {
+            return Err(DataTypeCreateError::NameInvalid {
                 name: name.to_string(),
             });
         };
@@ -49,20 +49,20 @@ impl zarrs_data_type::DataTypeTraitsV3 for RawBitsDataType {
 impl zarrs_data_type::DataTypeTraitsV2 for RawBitsDataType {
     fn create(
         metadata: &zarrs_metadata::v2::DataTypeMetadataV2,
-    ) -> Result<DataType, PluginCreateError> {
+    ) -> Result<DataType, DataTypeCreateError> {
         let size_bytes = match metadata {
             zarrs_metadata::v2::DataTypeMetadataV2::Simple(name) => {
                 if let Some(stripped) = name.strip_prefix("|V") {
                     // V2 format: |V{bytes}
                     stripped
                         .parse::<usize>()
-                        .map_err(|_| PluginCreateError::NameInvalid { name: name.clone() })?
+                        .map_err(|_| DataTypeCreateError::NameInvalid { name: name.clone() })?
                 } else {
-                    return Err(PluginCreateError::NameInvalid { name: name.clone() });
+                    return Err(DataTypeCreateError::NameInvalid { name: name.clone() });
                 }
             }
             zarrs_metadata::v2::DataTypeMetadataV2::Structured(_) => {
-                return Err(PluginCreateError::Other(
+                return Err(DataTypeCreateError::Other(
                     "raw bits does not support structured types".into(),
                 ));
             }

@@ -160,7 +160,7 @@ impl OptionalDataTypeTraits for CustomOptional {
 impl DataTypeTraitsV3 for CustomOptional {
     fn create(
         metadata: &zarrs_metadata::v3::MetadataV3,
-    ) -> Result<DataType, zarrs_plugin::PluginCreateError> {
+    ) -> Result<DataType, zarrs_data_type::DataTypeCreateError> {
         let optional = OptionalDataType::create(metadata)?;
         Ok(DataType::new(Self(
             optional.optional_inner().unwrap().clone(),

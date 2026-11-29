@@ -15,11 +15,10 @@ use crate::array::{BytesRepresentation, CowBytes};
 #[cfg(feature = "async")]
 use zarrs_codec::AsyncBytesPartialDecoderTraits;
 use zarrs_codec::{
-    BytesToBytesCodecDecodeInto, BytesToBytesCodecTraits, CodecError, CodecMetadataOptions,
-    CodecOptions, CodecTraits, ComputeResources, PartialDecoderCapability,
+    BytesToBytesCodecDecodeInto, BytesToBytesCodecTraits, CodecCreateError, CodecError,
+    CodecMetadataOptions, CodecOptions, CodecTraits, ComputeResources, PartialDecoderCapability,
     PartialEncoderCapability, RecommendedConcurrency, Resources, SyncBytesPartialDecoderTraits,
 };
-use zarrs_plugin::PluginCreateError;
 
 /// A `blosc` codec implementation.
 #[derive(Clone, Debug)]
@@ -39,7 +38,7 @@ impl BloscCodec {
     ///
     /// # Errors
     ///
-    /// Returns [`PluginCreateError`] if
+    /// Returns [`CodecCreateError`] if
     ///  - the compressor is not supported, or
     ///  - `typesize` is [`None`] and shuffling is enabled.
     pub fn new(
@@ -48,11 +47,11 @@ impl BloscCodec {
         blocksize: Option<usize>,
         shuffle_mode: BloscShuffleMode,
         typesize: Option<usize>,
-    ) -> Result<Self, PluginCreateError> {
+    ) -> Result<Self, CodecCreateError> {
         if shuffle_mode != BloscShuffleMode::NoShuffle
             && (typesize.is_none() || typesize == Some(0))
         {
-            return Err(PluginCreateError::from(
+            return Err(CodecCreateError::from(
                 "typesize is a positive integer required if shuffling is enabled.",
             ));
         }
@@ -62,7 +61,7 @@ impl BloscCodec {
             .map(|(_, _, support)| support)
             .unwrap_or(-1);
         if support < 0 {
-            return Err(PluginCreateError::from(format!(
+            return Err(CodecCreateError::from(format!(
                 "compressor {cname:?} is not supported."
             )));
         }
@@ -80,10 +79,10 @@ impl BloscCodec {
     ///
     /// # Errors
     ///
-    /// Returns [`PluginCreateError`] if the configuration is not supported.
+    /// Returns [`CodecCreateError`] if the configuration is not supported.
     pub fn new_with_configuration(
         configuration: &BloscCodecConfiguration,
-    ) -> Result<Self, PluginCreateError> {
+    ) -> Result<Self, CodecCreateError> {
         match configuration {
             BloscCodecConfiguration::V1(configuration) => Self::new(
                 configuration.cname,
@@ -94,12 +93,12 @@ impl BloscCodec {
             ),
             BloscCodecConfiguration::Numcodecs(_) => {
                 // Note: this situation is avoided with codec_metadata_v2_to_v3
-                Err(PluginCreateError::Other(
+                Err(CodecCreateError::Other(
                     "the blosc codec cannot be created from numcodecs.blosc metadata directly"
                         .to_string(),
                 ))?
             }
-            _ => Err(PluginCreateError::Other(
+            _ => Err(CodecCreateError::Other(
                 "this blosc codec configuration variant is unsupported".to_string(),
             )),
         }

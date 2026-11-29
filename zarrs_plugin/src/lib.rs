@@ -14,8 +14,6 @@
 //!
 //! Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in the work by you, as defined in the Apache-2.0 license, shall be dual licensed as above, without any additional terms or conditions.
 
-use thiserror::Error;
-
 mod macros;
 
 pub use maybe_send_sync::{MaybeSend, MaybeSync};
@@ -37,12 +35,6 @@ pub use extension_aliases::{
     ExtensionAliases, ExtensionAliasesConfig, ExtensionAliasesV2, ExtensionAliasesV3,
 };
 
-mod extension_type;
-pub use extension_type::{
-    ExtensionType, ExtensionTypeChunkGrid, ExtensionTypeChunkKeyEncoding, ExtensionTypeCodec,
-    ExtensionTypeDataType, ExtensionTypeStorageTransformer,
-};
-
 /// Re-export of [`regex::Regex`] for use in extension alias configurations.
 pub use regex::Regex;
 
@@ -52,72 +44,3 @@ pub use paste;
 
 mod zarr_version;
 pub use zarr_version::{ZarrVersion, ZarrVersion2, ZarrVersion3, ZarrVersionTraits};
-
-/// An unsupported plugin error
-#[derive(Clone, Debug, Error)]
-#[error("{plugin_type} {name} is not supported")]
-pub struct PluginUnsupportedError {
-    name: String,
-    plugin_type: String,
-}
-
-impl PluginUnsupportedError {
-    /// Create a new [`PluginUnsupportedError`].
-    #[must_use]
-    pub fn new(name: String, plugin_type: String) -> Self {
-        Self { name, plugin_type }
-    }
-}
-
-/// An invalid plugin metadata error.
-#[derive(Clone, Debug, Error)]
-#[error("configuration is unsupported: {reason}")]
-// FIXME: Remove on next major release
-pub struct PluginConfigurationInvalidError {
-    reason: String,
-}
-
-impl PluginConfigurationInvalidError {
-    /// Create a new [`PluginConfigurationInvalidError`].
-    #[must_use]
-    pub fn new(reason: String) -> Self {
-        Self { reason }
-    }
-}
-
-/// A plugin creation error.
-#[derive(Clone, Debug, Error)]
-#[allow(missing_docs)]
-pub enum PluginCreateError {
-    /// An unsupported plugin.
-    #[error(transparent)]
-    Unsupported(#[from] PluginUnsupportedError),
-    /// Invalid name.
-    #[error("invalid name: {name}")]
-    NameInvalid { name: String },
-    /// Invalid configuration.
-    #[error(transparent)]
-    ConfigurationInvalid(#[from] PluginConfigurationInvalidError),
-    // ConfigurationInvalid(#[from] std::sync::Arc<serde_json::Error>), // FIXME: Remove on next major release
-    /// Other
-    #[error("{_0}")]
-    Other(String),
-}
-
-impl From<std::sync::Arc<serde_json::Error>> for PluginCreateError {
-    fn from(err: std::sync::Arc<serde_json::Error>) -> Self {
-        Self::ConfigurationInvalid(PluginConfigurationInvalidError::new(err.to_string()))
-    }
-}
-
-impl From<&str> for PluginCreateError {
-    fn from(err_string: &str) -> Self {
-        Self::Other(err_string.to_string())
-    }
-}
-
-impl From<String> for PluginCreateError {
-    fn from(err_string: String) -> Self {
-        Self::Other(err_string)
-    }
-}

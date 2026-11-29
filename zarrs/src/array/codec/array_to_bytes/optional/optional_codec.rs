@@ -6,7 +6,7 @@ use std::num::NonZeroU64;
 use std::sync::Arc;
 
 use zarrs_data_type::FillValue;
-use zarrs_plugin::{PluginCreateError, ZarrVersion};
+use zarrs_plugin::ZarrVersion;
 
 use super::{OptionalCodecConfiguration, OptionalCodecConfigurationV1};
 use crate::array::array_bytes_internal::offsets_from_usize;
@@ -54,20 +54,14 @@ impl OptionalCodec {
     /// Returns an error if the configuration is not supported.
     pub fn new_with_configuration(
         configuration: &OptionalCodecConfiguration,
-    ) -> Result<Self, PluginCreateError> {
+    ) -> Result<Self, CodecCreateError> {
         match configuration {
             OptionalCodecConfiguration::V1(configuration) => {
-                let mask_codecs = Arc::new(
-                    CodecChain::from_metadata(&configuration.mask_codecs)
-                        .map_err(|err| PluginCreateError::Other(err.to_string()))?,
-                );
-                let data_codecs = Arc::new(
-                    CodecChain::from_metadata(&configuration.data_codecs)
-                        .map_err(|err| PluginCreateError::Other(err.to_string()))?,
-                );
+                let mask_codecs = Arc::new(CodecChain::from_metadata(&configuration.mask_codecs)?);
+                let data_codecs = Arc::new(CodecChain::from_metadata(&configuration.data_codecs)?);
                 Ok(Self::new(mask_codecs, data_codecs))
             }
-            _ => Err(PluginCreateError::Other(
+            _ => Err(CodecCreateError::Other(
                 "this optional codec configuration variant is unsupported".to_string(),
             )),
         }

@@ -2,10 +2,9 @@
 
 use derive_more::From;
 
-use super::{StorageTransformer, try_create_storage_transformer};
+use super::{StorageTransformer, StorageTransformerCreateError, try_create_storage_transformer};
 use crate::node::NodePath;
 use zarrs_metadata::v3::MetadataV3;
-use zarrs_plugin::PluginCreateError;
 #[cfg(feature = "async")]
 use zarrs_storage::{
     AsyncListableStorage, AsyncReadableStorage, AsyncReadableWritableStorage, AsyncWritableStorage,
@@ -29,11 +28,11 @@ impl StorageTransformerChain {
     /// Create a storage transformer chain from configurations.
     ///
     /// # Errors
-    /// Returns [`PluginCreateError`] if there is a configuration issue or attempt to create an unregistered storage transformer.
+    /// Returns [`StorageTransformerCreateError`] if there is a configuration issue or attempt to create an unregistered storage transformer.
     pub fn from_metadata(
         metadatas: &[MetadataV3],
         path: &NodePath,
-    ) -> Result<Self, PluginCreateError> {
+    ) -> Result<Self, StorageTransformerCreateError> {
         let mut storage_transformers = Vec::with_capacity(metadatas.len());
         for metadata in metadatas {
             let storage_transformer = match try_create_storage_transformer(metadata, path) {

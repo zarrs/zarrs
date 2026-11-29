@@ -22,7 +22,7 @@ use zarrs_metadata_ext::codec::cast_value::{
     CastValueCodecConfiguration, CastValueCodecConfigurationV1, CastValueOutOfRangeMode,
     CastValueRoundingMode,
 };
-use zarrs_plugin::{PluginCreateError, ZarrVersion};
+use zarrs_plugin::ZarrVersion;
 
 use crate::array::{DataType, FillValue};
 use crate::write_copy_of_slice;
@@ -59,29 +59,27 @@ impl CastValueCodec {
     /// Create a new `cast_value` codec from configuration.
     ///
     /// # Errors
-    /// Returns [`PluginCreateError`] if the configuration is unsupported.
+    /// Returns [`CodecCreateError`] if the configuration is unsupported.
     pub fn new_with_configuration(
         configuration: &CastValueCodecConfiguration,
-    ) -> Result<Self, PluginCreateError> {
+    ) -> Result<Self, CodecCreateError> {
         match configuration {
             CastValueCodecConfiguration::V1(configuration) => {
                 let target_data_type = DataType::from_metadata(&configuration.data_type)?;
                 if !matches!(&target_data_type, DataType::Fixed(dt) if dt.size() > 0) {
-                    return Err(PluginCreateError::Other(format!(
+                    return Err(CodecCreateError::Other(format!(
                         "cast_value requires non-zero fixed-size data types, got {target_data_type}"
                     )));
                 }
-                let target = target_data_type
-                    .codec_castvalue()
-                    .map_err(|err| PluginCreateError::Other(err.to_string()))?;
+                let target = target_data_type.codec_castvalue()?;
                 validate_wrap_mode(&target_data_type, target, configuration.out_of_range)
-                    .map_err(|err| PluginCreateError::Other(err.to_string()))?;
+                    .map_err(CodecCreateError::other)?;
                 Ok(Self {
                     target_data_type,
                     configuration: configuration.clone(),
                 })
             }
-            _ => Err(PluginCreateError::Other(
+            _ => Err(CodecCreateError::Other(
                 "this cast_value codec configuration variant is unsupported".to_string(),
             )),
         }

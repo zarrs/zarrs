@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use zarrs_plugin::{ExtensionAliasesV3, PluginCreateError, ZarrVersion};
+use zarrs_plugin::{ExtensionAliasesV3, ZarrVersion};
 
 use super::packbits_partial_decoder::PackBitsPartialDecoder;
 use super::{
@@ -98,11 +98,11 @@ impl PackBitsCodec {
         padding_encoding: PackBitsPaddingEncoding,
         first_bit: Option<u64>,
         last_bit: Option<u64>,
-    ) -> Result<Self, PluginCreateError> {
+    ) -> Result<Self, CodecCreateError> {
         if let (Some(first_bit), Some(last_bit)) = (first_bit, last_bit)
             && last_bit < first_bit
         {
-            return Err(PluginCreateError::from(
+            return Err(CodecCreateError::from(
                 "packbits codec `last_bit` is less than `first_bit`",
             ));
         }
@@ -120,14 +120,14 @@ impl PackBitsCodec {
     /// Returns an error if the configuration is not supported.
     pub fn new_with_configuration(
         configuration: &PackBitsCodecConfiguration,
-    ) -> Result<Self, PluginCreateError> {
+    ) -> Result<Self, CodecCreateError> {
         match configuration {
             PackBitsCodecConfiguration::V1(configuration) => Self::new(
                 configuration.padding_encoding.unwrap_or_default(),
                 configuration.first_bit,
                 configuration.last_bit,
             ),
-            _ => Err(PluginCreateError::Other(
+            _ => Err(CodecCreateError::Other(
                 "this packbits codec configuration variant is unsupported".to_string(),
             )),
         }

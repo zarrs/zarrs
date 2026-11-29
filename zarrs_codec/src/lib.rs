@@ -95,8 +95,8 @@ use zarrs_data_type::{DataType, DataTypeFillValueError, FillValue};
 use zarrs_metadata::v2::MetadataV2;
 use zarrs_metadata::v3::MetadataV3;
 use zarrs_plugin::{
-    ExtensionAliases, ExtensionName, Plugin, PluginCreateError, PluginUnsupportedError,
-    RuntimePlugin, RuntimeRegistry, ZarrVersion, ZarrVersion2, ZarrVersion3,
+    ExtensionAliases, ExtensionName, Plugin, RuntimePlugin, RuntimeRegistry, ZarrVersion,
+    ZarrVersion2, ZarrVersion3,
 };
 
 /// A target for decoding array bytes into a preallocated output view.
@@ -658,7 +658,7 @@ impl Codec {
     /// Create a codec from metadata.
     ///
     /// # Errors
-    /// Returns [`PluginCreateError`] if the metadata is invalid or not associated with a registered codec plugin.
+    /// Returns [`CodecCreateError`] if the metadata is invalid or not associated with a registered codec plugin.
     pub fn from_metadata<'a>(
         metadata: impl Into<CodecMetadata<'a>>,
     ) -> Result<Self, CodecCreateError> {
@@ -696,11 +696,9 @@ impl Codec {
                 return plugin.create(metadata);
             }
         }
-        Err(PluginCreateError::Unsupported(PluginUnsupportedError::new(
-            metadata.name().to_string(),
-            "codec".to_string(),
-        ))
-        .into())
+        Err(CodecCreateError::Unsupported {
+            name: name.to_string(),
+        })
     }
 
     /// Create a codec from V2 metadata.
@@ -731,11 +729,9 @@ impl Codec {
                 return plugin.create(metadata);
             }
         }
-        Err(PluginCreateError::Unsupported(PluginUnsupportedError::new(
-            metadata.id().to_string(),
-            "codec".to_string(),
-        ))
-        .into())
+        Err(CodecCreateError::Unsupported {
+            name: name.to_string(),
+        })
     }
 
     /// Create the codec configuration.
@@ -852,9 +848,18 @@ impl SubsetOutOfBoundsError {
 /// unbound array codecs to a decoded data type and fill value.
 #[derive(Clone, Debug, Error)]
 pub enum CodecCreateError {
-    /// A plugin creation error.
+    /// The codec is not supported.
+    #[error("codec `{name}` is not supported")]
+    Unsupported {
+        /// The codec name.
+        name: String,
+    },
+    /// The codec configuration is invalid.
+    #[error("invalid codec configuration: {0}")]
+    ConfigurationInvalid(#[from] Arc<serde_json::Error>),
+    /// A data type creation error.
     #[error(transparent)]
-    PluginCreateError(#[from] PluginCreateError),
+    DataTypeCreateError(#[from] zarrs_data_type::DataTypeCreateError),
     /// Unsupported data type.
     #[error("{}", format_unsupported_data_type(.0, .1))]
     UnsupportedDataType(DataType, String),
@@ -897,12 +902,6 @@ impl From<&str> for CodecCreateError {
 impl From<String> for CodecCreateError {
     fn from(error: String) -> Self {
         Self::Other(error)
-    }
-}
-
-impl From<Arc<serde_json::Error>> for CodecCreateError {
-    fn from(error: Arc<serde_json::Error>) -> Self {
-        Self::PluginCreateError(PluginCreateError::from(error))
     }
 }
 

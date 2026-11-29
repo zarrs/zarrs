@@ -13,9 +13,50 @@ use derive_more::{Deref, From};
 use zarrs_metadata::Configuration;
 use zarrs_metadata::v3::MetadataV3;
 use zarrs_plugin::{
-    ExtensionAliases, ExtensionName, MaybeSend, MaybeSync, Plugin, PluginCreateError,
-    PluginUnsupportedError, RuntimePlugin, RuntimeRegistry, ZarrVersion, ZarrVersion3,
+    ExtensionAliases, ExtensionName, MaybeSend, MaybeSync, Plugin, RuntimePlugin, RuntimeRegistry,
+    ZarrVersion, ZarrVersion3,
 };
+
+/// A chunk key encoding creation error.
+#[derive(Clone, Debug, thiserror::Error)]
+pub enum ChunkKeyEncodingCreateError {
+    /// The chunk key encoding is not supported.
+    #[error("chunk key encoding `{name}` is not supported")]
+    Unsupported {
+        /// The chunk key encoding name.
+        name: String,
+    },
+    /// The chunk key encoding configuration is invalid.
+    #[error("invalid chunk key encoding configuration: {0}")]
+    ConfigurationInvalid(#[from] std::sync::Arc<serde_json::Error>),
+    /// Other.
+    #[error("{_0}")]
+    Other(String),
+}
+
+impl ChunkKeyEncodingCreateError {
+    /// Create a new [`ChunkKeyEncodingCreateError::Other`] from a displayable error or message.
+    #[must_use]
+    #[allow(
+        clippy::needless_pass_by_value,
+        reason = "taking `impl ToString` by value keeps `.map_err(Self::other)` and string literals ergonomic"
+    )]
+    pub fn other(error: impl ToString) -> Self {
+        Self::Other(error.to_string())
+    }
+}
+
+impl From<&str> for ChunkKeyEncodingCreateError {
+    fn from(error: &str) -> Self {
+        Self::Other(error.to_string())
+    }
+}
+
+impl From<String> for ChunkKeyEncodingCreateError {
+    fn from(error: String) -> Self {
+        Self::Other(error)
+    }
+}
 
 /// A chunk key encoding error.
 #[derive(Clone, Debug, thiserror::Error)]
@@ -65,7 +106,9 @@ impl<T: ChunkKeyEncodingTraits + 'static> From<Arc<T>> for ChunkKeyEncoding {
 
 /// A chunk key encoding plugin.
 #[derive(Deref)]
-pub struct ChunkKeyEncodingPlugin(Plugin<ChunkKeyEncoding, MetadataV3>);
+pub struct ChunkKeyEncodingPlugin(
+    Plugin<ChunkKeyEncoding, MetadataV3, ChunkKeyEncodingCreateError>,
+);
 inventory::collect!(ChunkKeyEncodingPlugin);
 
 impl ChunkKeyEncodingPlugin {
@@ -76,7 +119,8 @@ impl ChunkKeyEncodingPlugin {
 }
 
 /// A runtime chunk key encoding plugin for dynamic registration.
-pub type ChunkKeyEncodingRuntimePlugin = RuntimePlugin<ChunkKeyEncoding, MetadataV3>;
+pub type ChunkKeyEncodingRuntimePlugin =
+    RuntimePlugin<ChunkKeyEncoding, MetadataV3, ChunkKeyEncodingCreateError>;
 
 /// Global runtime registry for chunk key encoding plugins.
 pub static CHUNK_KEY_ENCODING_RUNTIME_REGISTRY: LazyLock<
@@ -141,8 +185,8 @@ impl ChunkKeyEncoding {
     ///
     /// # Errors
     ///
-    /// Returns [`PluginCreateError`] if the metadata is invalid or not associated with a registered chunk key encoding plugin.
-    pub fn from_metadata(metadata: &MetadataV3) -> Result<Self, PluginCreateError> {
+    /// Returns [`ChunkKeyEncodingCreateError`] if the metadata is invalid or not associated with a registered chunk key encoding plugin.
+    pub fn from_metadata(metadata: &MetadataV3) -> Result<Self, ChunkKeyEncodingCreateError> {
         let name = metadata.name();
 
         // Check runtime registry first (higher priority)
@@ -166,11 +210,9 @@ impl ChunkKeyEncoding {
                 return plugin.create(metadata);
             }
         }
-        Err(PluginUnsupportedError::new(
-            metadata.name().to_string(),
-            "chunk key encoding".to_string(),
-        )
-        .into())
+        Err(ChunkKeyEncodingCreateError::Unsupported {
+            name: name.to_string(),
+        })
     }
 }
 
@@ -188,8 +230,8 @@ pub trait ChunkKeyEncodingTraits: ExtensionName + core::fmt::Debug + MaybeSend +
     /// Create a chunk key encoding from Zarr V3 metadata.
     ///
     /// # Errors
-    /// Returns [`PluginCreateError`] if the plugin cannot be created.
-    fn create(metadata: &MetadataV3) -> Result<ChunkKeyEncoding, PluginCreateError>
+    /// Returns [`ChunkKeyEncodingCreateError`] if the plugin cannot be created.
+    fn create(metadata: &MetadataV3) -> Result<ChunkKeyEncoding, ChunkKeyEncodingCreateError>
     where
         Self: Sized;
 

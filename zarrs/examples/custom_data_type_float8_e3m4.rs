@@ -17,7 +17,7 @@ use zarrs_data_type::{
     DataTypeFillValueError, DataTypeFillValueMetadataError, DataTypePluginV3, DataTypeTraits,
     FillValue,
 };
-use zarrs_plugin::{PluginCreateError, ZarrVersion};
+use zarrs_plugin::ZarrVersion;
 
 /// A name for  the custom data type.
 const FLOAT8_E3M4: &str = "zarrs.test.float8_e3m4";
@@ -29,7 +29,7 @@ struct CustomDataTypeFloat8e3m4;
 zarrs_plugin::impl_extension_aliases!(CustomDataTypeFloat8e3m4, v3: FLOAT8_E3M4);
 
 impl zarrs_data_type::DataTypeTraitsV3 for CustomDataTypeFloat8e3m4 {
-    fn create(metadata: &MetadataV3) -> Result<DataType, PluginCreateError> {
+    fn create(metadata: &MetadataV3) -> Result<DataType, zarrs_data_type::DataTypeCreateError> {
         metadata.to_typed_configuration::<zarrs_metadata::EmptyConfiguration>()?;
         Ok(Arc::new(CustomDataTypeFloat8e3m4).into())
     }

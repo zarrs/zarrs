@@ -1,7 +1,5 @@
-use crate::PluginCreateError;
-
 /// A plugin.
-pub struct Plugin<TPlugin, TInput, TError = PluginCreateError, TMatch = str>
+pub struct Plugin<TPlugin, TInput, TError, TMatch = str>
 where
     TMatch: ?Sized,
 {
@@ -12,7 +10,7 @@ where
 }
 
 /// A plugin (two parameters).
-pub struct Plugin2<TPlugin, TInput1, TInput2, TError = PluginCreateError, TMatch = str>
+pub struct Plugin2<TPlugin, TInput1, TInput2, TError, TMatch = str>
 where
     TMatch: ?Sized,
 {

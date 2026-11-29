@@ -8,10 +8,10 @@ use std::sync::Arc;
 
 use std::num::NonZeroU64;
 
-use zarrs_data_type::DataType;
+use zarrs_data_type::{DataType, DataTypeCreateError};
 use zarrs_metadata::v3::MetadataV3;
 use zarrs_metadata::{Configuration, FillValueMetadata};
-use zarrs_plugin::{PluginCreateError, Regex, ZarrVersion};
+use zarrs_plugin::{Regex, ZarrVersion};
 
 use zarrs_metadata_ext::data_type::fixed_length_utf32::FixedLengthUTF32DataTypeConfigurationV1;
 
@@ -29,7 +29,7 @@ pub struct FixedLengthUTF32DataType {
 // We use a V3-only approach with configuration-based matching.
 
 impl zarrs_data_type::DataTypeTraitsV3 for FixedLengthUTF32DataType {
-    fn create(metadata: &MetadataV3) -> Result<DataType, PluginCreateError> {
+    fn create(metadata: &MetadataV3) -> Result<DataType, DataTypeCreateError> {
         let config: FixedLengthUTF32DataTypeConfigurationV1 = metadata.to_typed_configuration()?;
         Ok(Arc::new(FixedLengthUTF32DataType::new(config.length_bytes)?).into())
     }
@@ -38,11 +38,11 @@ impl zarrs_data_type::DataTypeTraitsV3 for FixedLengthUTF32DataType {
 impl zarrs_data_type::DataTypeTraitsV2 for FixedLengthUTF32DataType {
     fn create(
         metadata: &zarrs_metadata::v2::DataTypeMetadataV2,
-    ) -> Result<DataType, PluginCreateError> {
+    ) -> Result<DataType, DataTypeCreateError> {
         let name = match metadata {
             zarrs_metadata::v2::DataTypeMetadataV2::Simple(name) => name.as_str(),
             zarrs_metadata::v2::DataTypeMetadataV2::Structured(_) => {
-                return Err(PluginCreateError::Other(
+                return Err(DataTypeCreateError::Other(
                     "fixed_length_utf32 does not support structured types".into(),
                 ));
             }
@@ -54,7 +54,7 @@ impl zarrs_data_type::DataTypeTraitsV2 for FixedLengthUTF32DataType {
             if let Some(n_str) = stripped.strip_prefix('U') {
                 (n_str, true)
             } else {
-                return Err(PluginCreateError::NameInvalid {
+                return Err(DataTypeCreateError::NameInvalid {
                     name: name.to_string(),
                 });
             }
@@ -62,26 +62,28 @@ impl zarrs_data_type::DataTypeTraitsV2 for FixedLengthUTF32DataType {
             if let Some(n_str) = stripped.strip_prefix('U') {
                 (n_str, true)
             } else {
-                return Err(PluginCreateError::NameInvalid {
+                return Err(DataTypeCreateError::NameInvalid {
                     name: name.to_string(),
                 });
             }
         } else {
-            return Err(PluginCreateError::NameInvalid {
+            return Err(DataTypeCreateError::NameInvalid {
                 name: name.to_string(),
             });
         };
 
-        let n: u32 = n_str.parse().map_err(|_| PluginCreateError::NameInvalid {
-            name: name.to_string(),
-        })?;
+        let n: u32 = n_str
+            .parse()
+            .map_err(|_| DataTypeCreateError::NameInvalid {
+                name: name.to_string(),
+            })?;
 
         let length_bytes = n
             .checked_mul(4)
-            .ok_or_else(|| PluginCreateError::Other("length_bytes overflow".to_string()))?;
+            .ok_or_else(|| DataTypeCreateError::Other("length_bytes overflow".to_string()))?;
 
         let length_bytes = NonZeroU64::new(u64::from(length_bytes)).ok_or_else(|| {
-            PluginCreateError::Other(
+            DataTypeCreateError::Other(
                 "length_bytes must be at least 4 and a multiple of 4".to_string(),
             )
         })?;
@@ -160,17 +162,17 @@ impl FixedLengthUTF32DataType {
     /// `length_bytes` must be at least 4 and a multiple of 4.
     ///
     /// # Errors
-    /// Returns [`PluginCreateError`] if `length_bytes` is not a multiple of 4, is less than 4, or
+    /// Returns [`DataTypeCreateError`] if `length_bytes` is not a multiple of 4, is less than 4, or
     /// exceeds [`usize::MAX`].
-    pub fn new(length_bytes: NonZeroU64) -> Result<Self, PluginCreateError> {
+    pub fn new(length_bytes: NonZeroU64) -> Result<Self, DataTypeCreateError> {
         if length_bytes.get() < 4 || !length_bytes.get().is_multiple_of(4) {
-            return Err(PluginCreateError::Other(format!(
+            return Err(DataTypeCreateError::Other(format!(
                 "length_bytes must be at least 4 and a multiple of 4, got {}",
                 length_bytes.get()
             )));
         }
         if usize::try_from(length_bytes.get()).is_err() {
-            return Err(PluginCreateError::Other(format!(
+            return Err(DataTypeCreateError::Other(format!(
                 "length_bytes {} exceeds usize::MAX",
                 length_bytes.get()
             )));

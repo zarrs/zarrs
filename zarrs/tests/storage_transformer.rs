@@ -4,13 +4,13 @@ use std::error::Error;
 use std::sync::Arc;
 
 use zarrs::array::storage_transformer::{
-    StorageTransformer, StorageTransformerChain, StorageTransformerPlugin, StorageTransformerTraits,
+    StorageTransformer, StorageTransformerChain, StorageTransformerCreateError,
+    StorageTransformerPlugin, StorageTransformerTraits,
 };
 use zarrs::array::{Array, ArrayBuilder, data_type};
 use zarrs::metadata::Configuration;
 use zarrs::metadata::v3::MetadataV3;
 use zarrs::node::{NodePath, meta_key_v3};
-use zarrs::plugin::PluginCreateError;
 use zarrs::storage::store::MemoryStore;
 #[cfg(feature = "async")]
 use zarrs::storage::{
@@ -46,7 +46,7 @@ impl StorageTransformerTraits for UnusableStorageTransformer {
     fn create(
         _metadata: &MetadataV3,
         _path: &NodePath,
-    ) -> Result<StorageTransformer, PluginCreateError> {
+    ) -> Result<StorageTransformer, StorageTransformerCreateError> {
         Ok(Arc::new(Self))
     }
 

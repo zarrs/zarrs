@@ -1,8 +1,11 @@
 #![allow(missing_docs)]
 
-use zarrs_plugin::{Plugin, PluginCreateError};
+use zarrs_plugin::Plugin;
 
 struct TestPlugin;
+
+#[derive(Debug)]
+struct TestError;
 
 // plugin can be an arbitrary input, usually zarrs_metadata::MetadataV3.
 enum Input {
@@ -14,10 +17,10 @@ fn matches_name_test(name: &str) -> bool {
     name == "test"
 }
 
-fn create_test(input: &Input) -> Result<TestPlugin, PluginCreateError> {
+fn create_test(input: &Input) -> Result<TestPlugin, TestError> {
     match input {
         Input::Accept => Ok(TestPlugin),
-        Input::Reject => Err(PluginCreateError::from("rejected".to_string())),
+        Input::Reject => Err(TestError),
     }
 }
 

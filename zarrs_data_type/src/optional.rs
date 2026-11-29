@@ -3,7 +3,7 @@ use std::borrow::Cow;
 use crate::{DataType, DataTypeFillValueMetadataError, FillValue, OptionalDataTypeTraits};
 use zarrs_metadata::v3::MetadataV3;
 use zarrs_metadata::{Configuration, ConfigurationSerialize};
-use zarrs_plugin::{ExtensionName, PluginCreateError, ZarrVersion};
+use zarrs_plugin::{ExtensionName, ZarrVersion};
 
 /// The `optional` data type configuration (version 1.0).
 ///
@@ -49,7 +49,7 @@ zarrs_plugin::impl_extension_aliases!(OptionalDataType,
 );
 
 impl crate::DataTypeTraitsV3 for OptionalDataType {
-    fn create(metadata: &MetadataV3) -> Result<DataType, PluginCreateError> {
+    fn create(metadata: &MetadataV3) -> Result<DataType, crate::DataTypeCreateError> {
         let config: OptionalDataTypeConfigurationV1 = metadata.to_typed_configuration()?;
 
         // Create metadata for the inner data type

@@ -329,7 +329,7 @@ pub fn raw_bits(size_bytes: usize) -> DataType {
 /// Returns an error if `length_bytes` is not at least 4 or not a multiple of 4.
 pub fn fixed_length_utf32(
     length_bytes: NonZeroU64,
-) -> Result<DataType, zarrs_plugin::PluginCreateError> {
+) -> Result<DataType, zarrs_data_type::DataTypeCreateError> {
     Ok(Arc::new(FixedLengthUTF32DataType::new(length_bytes)?).into())
 }
 
@@ -413,7 +413,7 @@ mod tests {
         let metadata: MetadataV3 = serde_json::from_str(json).unwrap();
         assert_eq!(
             DataType::from_metadata(&metadata).unwrap_err().to_string(),
-            "data type unknown is not supported"
+            "data type `unknown` is not supported"
         );
     }
 

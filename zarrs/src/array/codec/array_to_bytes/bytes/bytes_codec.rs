@@ -10,7 +10,7 @@ use zarrs_codec::{
     SyncArrayPartialEncoderTraits, SyncBytesPartialDecoderTraits, SyncBytesPartialEncoderTraits,
     UnboundArrayToBytesCodecTraits, decode_into_array_bytes_target,
 };
-use zarrs_plugin::{ExtensionAliasesV3, PluginCreateError, ZarrVersion};
+use zarrs_plugin::{ExtensionAliasesV3, ZarrVersion};
 
 use super::{
     BytesCodecConfiguration, BytesCodecConfigurationV1, BytesDataTypeExt, BytesDataTypeTraitsArc,
@@ -77,10 +77,10 @@ impl BytesCodec {
     /// Returns an error if the configuration is not supported.
     pub fn new_with_configuration(
         configuration: &BytesCodecConfiguration,
-    ) -> Result<Self, PluginCreateError> {
+    ) -> Result<Self, CodecCreateError> {
         match configuration {
             BytesCodecConfiguration::V1(configuration) => Ok(Self::new(configuration.endian)),
-            _ => Err(PluginCreateError::Other(
+            _ => Err(CodecCreateError::Other(
                 "this bytes codec configuration variant is unsupported".to_string(),
             )),
         }

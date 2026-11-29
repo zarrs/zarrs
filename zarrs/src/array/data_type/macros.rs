@@ -262,7 +262,7 @@ macro_rules! _register_data_type_plugin_v3 {
         impl zarrs_data_type::DataTypeTraitsV3 for $marker {
             fn create(
                 metadata: &zarrs_metadata::v3::MetadataV3,
-            ) -> Result<zarrs_data_type::DataType, zarrs_plugin::PluginCreateError> {
+            ) -> Result<zarrs_data_type::DataType, zarrs_data_type::DataTypeCreateError> {
                 metadata.to_typed_configuration::<zarrs_metadata::EmptyConfiguration>()?;
                 Ok(std::sync::Arc::new($marker).into())
             }
@@ -289,7 +289,7 @@ macro_rules! _register_data_type_plugin_v2 {
         impl zarrs_data_type::DataTypeTraitsV2 for $marker {
             fn create(
                 _metadata: &zarrs_metadata::v2::DataTypeMetadataV2,
-            ) -> Result<zarrs_data_type::DataType, zarrs_plugin::PluginCreateError> {
+            ) -> Result<zarrs_data_type::DataType, zarrs_data_type::DataTypeCreateError> {
                 Ok(std::sync::Arc::new($marker).into())
             }
         }

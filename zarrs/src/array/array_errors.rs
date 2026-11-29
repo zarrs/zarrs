@@ -2,14 +2,13 @@ use serde_json::Value;
 use thiserror::Error;
 use zarrs_chunk_grid::ChunkGridCreateError;
 use zarrs_codec::{CodecCreateError, CodecError};
-use zarrs_data_type::FillValue;
+use zarrs_data_type::{DataTypeCreateError, FillValue};
 use zarrs_metadata::FillValueMetadata;
 
 use super::{ArrayBytesFixedDisjointViewCreateError, ArrayShape};
 use crate::array::{ArraySubset, ArraySubsetError, IncompatibleDimensionalityError};
 use crate::node::NodePathError;
-use zarrs_chunk_key_encoding::ChunkKeyEncodingError;
-use zarrs_plugin::PluginCreateError;
+use zarrs_chunk_key_encoding::{ChunkKeyEncodingCreateError, ChunkKeyEncodingError};
 use zarrs_storage::{StorageError, StoreKeyError};
 
 /// An array creation error.
@@ -23,7 +22,7 @@ pub enum ArrayCreateError {
     AdditionalFieldUnsupportedError(#[from] AdditionalFieldUnsupportedError),
     /// Unsupported data type.
     #[error(transparent)]
-    DataTypeCreateError(PluginCreateError),
+    DataTypeCreateError(DataTypeCreateError),
     /// Invalid fill value.
     #[error("invalid fill value for data type `{data_type_name}`: {fill_value}")]
     InvalidFillValue {
@@ -54,13 +53,13 @@ pub enum ArrayCreateError {
     CodecsCreateError(#[from] CodecCreateError),
     /// Storage transformer creation error.
     #[error(transparent)]
-    StorageTransformersCreateError(PluginCreateError),
+    StorageTransformersCreateError(crate::array::StorageTransformerCreateError),
     /// Chunk grid create error.
     #[error(transparent)]
     ChunkGridCreateError(#[from] ChunkGridCreateError),
     /// Chunk key encoding create error.
     #[error(transparent)]
-    ChunkKeyEncodingCreateError(PluginCreateError),
+    ChunkKeyEncodingCreateError(ChunkKeyEncodingCreateError),
     /// The dimensionality of the chunk grid does not match the array shape.
     #[error("chunk grid dimensionality {0} does not match array dimensionality {1}")]
     InvalidChunkGridDimensionality(usize, usize),

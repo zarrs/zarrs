@@ -6,7 +6,7 @@ use zarrs_codec::{
 
 use pco::standalone::guarantee::file_size;
 use pco::{ChunkConfig, DeltaSpec, ModeSpec, PagingSpec};
-use zarrs_plugin::{PluginCreateError, ZarrVersion};
+use zarrs_plugin::ZarrVersion;
 
 use super::{
     PcodecCodecConfiguration, PcodecCodecConfigurationV1, PcodecCompressionLevel,
@@ -90,7 +90,7 @@ impl PcodecCodec {
     /// Returns an error if the configuration is not supported.
     pub fn new_with_configuration(
         configuration: &PcodecCodecConfiguration,
-    ) -> Result<Self, PluginCreateError> {
+    ) -> Result<Self, CodecCreateError> {
         match configuration {
             PcodecCodecConfiguration::V1(configuration) => {
                 let chunk_config = configuration_to_chunk_config(configuration);
@@ -100,7 +100,7 @@ impl PcodecCodec {
                 let chunk_config = configuration_to_chunk_config(&configuration.to_v1());
                 Ok(Self { chunk_config })
             }
-            _ => Err(PluginCreateError::Other(
+            _ => Err(CodecCreateError::Other(
                 "this pcodec codec configuration variant is unsupported".to_string(),
             )),
         }

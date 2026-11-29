@@ -3,7 +3,7 @@ use std::mem::MaybeUninit;
 use std::sync::Arc;
 use zarrs_codec::InvalidBytesLengthError;
 
-use zarrs_plugin::{PluginCreateError, ZarrVersion};
+use zarrs_plugin::ZarrVersion;
 use zstd::zstd_safe;
 
 use super::{ZstdCodecConfiguration, ZstdCodecConfigurationV1, ZstdCodecOptions};
@@ -141,13 +141,13 @@ impl ZstdCodec {
     /// Returns an error if the configuration is not supported.
     pub fn new_with_configuration(
         configuration: &ZstdCodecConfiguration,
-    ) -> Result<Self, PluginCreateError> {
+    ) -> Result<Self, CodecCreateError> {
         let (compression, checksum) = match configuration {
             ZstdCodecConfiguration::V1(configuration) => {
                 (configuration.level, configuration.checksum)
             }
             ZstdCodecConfiguration::Numcodecs(configuration) => (configuration.level, false),
-            _ => Err(PluginCreateError::Other(
+            _ => Err(CodecCreateError::Other(
                 "this zstd codec configuration variant is unsupported".to_string(),
             ))?,
         };

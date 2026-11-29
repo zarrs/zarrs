@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `CastValueKernel::cast_into` casts into a (possibly uninitialised) output slice, which it writes in full on success, and `CastValueKernel::{source_size,target_size}` return the element sizes
 - Add `BytesDataTypeTraits::is_decode_passthrough()`
 - Add `FillValue::equals_all_bytes`, which checks bytes against a borrowed fill value byte pattern
+- Add `DataTypeCreateError` for data type creation failures
 
 ### Changed
 - **Breaking**: Make `DataType` a non-exhaustive enum with `Fixed`, `Variable`, and `Optional` variants backed by `FixedDataTypeTraits`, `VariableDataTypeTraits`, and `OptionalDataTypeTraits`, all extending `DataTypeTraits`
@@ -26,6 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `BytesDataTypeTraits::{encode,decode}` take and return `CowBytes` instead of `Cow<'a, [u8]>`
   - This matches `ArrayToBytesCodecTraits::{encode,decode}` and lets shared bytes pass through the `bytes` codec without a copy
 - **Breaking**: `PackBitsDataTypeTraits` requires `BytesDataTypeTraits`
+- **Breaking**: Data type creation (`DataType::from_metadata`, `DataTypeTraitsV{2,3}::create`, `DataType[Runtime]PluginV{2,3}`) returns `DataTypeCreateError` rather than `PluginCreateError`
 - **Breaking**: Bump MSRV to 1.92 (11 December, 2025)
 - **Breaking**: Require `{Codec}DataTypePlugin::arc_caster` and `{Codec}DataTypeExt::codec_{codec}_arc()`; `register_data_type_extension_codec!` supplies `arc_caster`
 - **Breaking**: `DataTypeTraits` requires `Any`, and `{Codec}DataTypeTraits` require `Debug`

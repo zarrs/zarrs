@@ -1,7 +1,7 @@
 use std::num::NonZeroU64;
 use std::sync::Arc;
 
-use zarrs_plugin::{PluginCreateError, ZarrVersion};
+use zarrs_plugin::ZarrVersion;
 
 use super::super::zfp::ZfpCodec;
 use crate::array::{BytesRepresentation, DataType, FillValue};
@@ -74,7 +74,7 @@ impl ZfpyCodec {
     /// Returns an error if the configuration is not supported.
     pub fn new_with_configuration(
         configuration: &ZfpyCodecConfiguration,
-    ) -> Result<Self, PluginCreateError> {
+    ) -> Result<Self, CodecCreateError> {
         match configuration {
             ZfpyCodecConfiguration::Numcodecs(configuration) => match configuration.mode {
                 ZfpyCodecConfigurationMode::FixedRate { rate } => Ok(Self::new_fixed_rate(rate)),
@@ -86,7 +86,7 @@ impl ZfpyCodec {
                 }
                 ZfpyCodecConfigurationMode::Reversible => Ok(Self::new_reversible()),
             },
-            _ => Err(PluginCreateError::Other(
+            _ => Err(CodecCreateError::Other(
                 "this zfpy codec configuration variant is unsupported".to_string(),
             ))?,
         }

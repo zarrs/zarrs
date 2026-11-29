@@ -1,7 +1,8 @@
 use std::mem::MaybeUninit;
 use std::sync::Arc;
 
-use zarrs_plugin::{PluginCreateError, ZarrVersion};
+use zarrs_codec::CodecCreateError;
+use zarrs_plugin::ZarrVersion;
 
 use super::{ShuffleCodecConfiguration, ShuffleCodecConfigurationV1};
 use crate::array::{BytesRepresentation, CowBytes};
@@ -31,17 +32,17 @@ impl ShuffleCodec {
     /// Returns an error if the configuration is not supported.
     pub fn new_with_configuration(
         configuration: &ShuffleCodecConfiguration,
-    ) -> Result<Self, PluginCreateError> {
+    ) -> Result<Self, CodecCreateError> {
         match configuration {
             ShuffleCodecConfiguration::V1(configuration) if configuration.elementsize == 0 => {
-                Err(PluginCreateError::Other(
+                Err(CodecCreateError::Other(
                     "the shuffle codec elementsize must be non-zero".to_string(),
                 ))
             }
             ShuffleCodecConfiguration::V1(configuration) => Ok(Self {
                 elementsize: configuration.elementsize,
             }),
-            _ => Err(PluginCreateError::Other(
+            _ => Err(CodecCreateError::Other(
                 "this shuffle codec configuration variant is unsupported".to_string(),
             )),
         }
