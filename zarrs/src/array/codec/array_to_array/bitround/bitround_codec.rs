@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use zarrs_plugin::{PluginCreateError, ZarrVersion};
+use zarrs_plugin::ZarrVersion;
 
 use super::{
     BitroundCodecConfiguration, BitroundCodecConfigurationV1, BitroundDataTypeExt,
@@ -51,12 +51,12 @@ impl BitroundCodec {
     /// Returns an error if the configuration is not supported.
     pub fn new_with_configuration(
         configuration: &BitroundCodecConfiguration,
-    ) -> Result<Self, PluginCreateError> {
+    ) -> Result<Self, CodecCreateError> {
         match configuration {
             BitroundCodecConfiguration::V1(configuration) => Ok(Self {
                 keepbits: configuration.keepbits,
             }),
-            _ => Err(PluginCreateError::Other(
+            _ => Err(CodecCreateError::Other(
                 "this bitround codec configuration variant is unsupported".to_string(),
             )),
         }

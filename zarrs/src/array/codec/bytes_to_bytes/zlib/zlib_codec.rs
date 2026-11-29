@@ -2,7 +2,8 @@ use crate::array::codec::bytes_to_bytes::{DecompressProgress, decompress_stream_
 use std::io::{Cursor, Read};
 use std::sync::Arc;
 
-use zarrs_plugin::{PluginCreateError, ZarrVersion};
+use zarrs_codec::CodecCreateError;
+use zarrs_plugin::ZarrVersion;
 
 use super::{ZlibCodecConfiguration, ZlibCodecConfigurationV1, ZlibCompressionLevel};
 use crate::array::{BytesRepresentation, CowBytes};
@@ -34,10 +35,10 @@ impl ZlibCodec {
     /// Returns an error if the configuration is not supported.
     pub fn new_with_configuration(
         configuration: &ZlibCodecConfiguration,
-    ) -> Result<Self, PluginCreateError> {
+    ) -> Result<Self, CodecCreateError> {
         match configuration {
             ZlibCodecConfiguration::V1(configuration) => Ok(Self::new(configuration.level)),
-            _ => Err(PluginCreateError::Other(
+            _ => Err(CodecCreateError::Other(
                 "this zlib codec configuration variant is unsupported".to_string(),
             )),
         }

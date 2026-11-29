@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use zarrs_plugin::{PluginCreateError, ZarrVersion};
+use zarrs_plugin::ZarrVersion;
 use zfp_rs::{ZfpBitStream, ZfpConfig, ZfpHeaderMask, ZfpScalarType};
 
 use super::{
@@ -106,10 +106,10 @@ impl ZfpCodec {
     /// Returns an error if the configuration is not supported.
     pub fn new_with_configuration(
         configuration: &ZfpCodecConfiguration,
-    ) -> Result<Self, PluginCreateError> {
+    ) -> Result<Self, CodecCreateError> {
         let configuration = match configuration {
             ZfpCodecConfiguration::V1(configuration) => configuration.clone(),
-            _ => Err(PluginCreateError::Other(
+            _ => Err(CodecCreateError::Other(
                 "this zfp codec configuration variant is unsupported".to_string(),
             ))?,
         };

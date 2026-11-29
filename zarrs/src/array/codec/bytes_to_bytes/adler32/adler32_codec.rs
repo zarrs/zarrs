@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
-use zarrs_plugin::{PluginCreateError, ZarrVersion};
+use zarrs_codec::CodecCreateError;
+use zarrs_plugin::ZarrVersion;
 
 use super::{Adler32CodecConfiguration, Adler32CodecConfigurationV1, CHECKSUM_SIZE};
 use crate::array::codec::bytes_to_bytes::into_owned_with_spare_capacity;
@@ -33,15 +34,15 @@ impl Adler32Codec {
     /// Create a new `adler32` codec.
     ///
     /// # Errors
-    /// Returns [`PluginCreateError`] if the configuration is not supported.
+    /// Returns [`CodecCreateError`] if the configuration is not supported.
     pub fn new_with_configuration(
         configuration: &Adler32CodecConfiguration,
-    ) -> Result<Self, PluginCreateError> {
+    ) -> Result<Self, CodecCreateError> {
         match configuration {
             Adler32CodecConfiguration::V1(configuration) => Ok(Self {
                 location: configuration.location,
             }),
-            _ => Err(PluginCreateError::Other(
+            _ => Err(CodecCreateError::Other(
                 "this adler32 codec configuration variant is unsupported".to_string(),
             )),
         }

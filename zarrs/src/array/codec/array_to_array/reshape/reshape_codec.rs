@@ -22,7 +22,6 @@ use zarrs_metadata::Configuration;
 use zarrs_metadata_ext::codec::reshape::{
     ReshapeCodecConfiguration, ReshapeCodecConfigurationV1, ReshapeShape,
 };
-use zarrs_plugin::PluginCreateError;
 
 use super::reshape_codec_grid_mapping::{decoded_subchunk_grid, encoded_chunk_grid};
 
@@ -44,15 +43,15 @@ impl ReshapeCodec {
     /// Create a new reshape codec from configuration.
     ///
     /// # Errors
-    /// Returns [`PluginCreateError`] if there is a configuration issue.
+    /// Returns [`CodecCreateError`] if there is a configuration issue.
     pub fn new_with_configuration(
         configuration: &ReshapeCodecConfiguration,
-    ) -> Result<Self, PluginCreateError> {
+    ) -> Result<Self, CodecCreateError> {
         match configuration {
             ReshapeCodecConfiguration::V1(configuration) => {
                 Ok(Self::new(configuration.shape.clone()))
             }
-            _ => Err(PluginCreateError::Other(
+            _ => Err(CodecCreateError::Other(
                 "this reshape codec configuration variant is unsupported".to_string(),
             )),
         }

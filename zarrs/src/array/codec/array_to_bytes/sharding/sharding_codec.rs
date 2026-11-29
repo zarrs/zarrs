@@ -45,7 +45,7 @@ use zarrs_codec::{
     AsyncBytesPartialEncoderTraits,
 };
 use zarrs_metadata::Configuration;
-use zarrs_plugin::{ExtensionAliasesV3, PluginCreateError, ZarrVersion};
+use zarrs_plugin::{ExtensionAliasesV3, ZarrVersion};
 
 /// Return the linearised (lexicographic) subchunk indices in the requested write order.
 fn subchunk_order_iterator(
@@ -246,20 +246,15 @@ impl ShardingCodec {
     ///
     /// # Errors
     ///
-    /// Returns [`PluginCreateError`] if there is a configuration issue.
+    /// Returns [`CodecCreateError`] if there is a configuration issue.
     pub fn new_with_configuration(
         configuration: &ShardingCodecConfiguration,
-    ) -> Result<Self, PluginCreateError> {
+    ) -> Result<Self, CodecCreateError> {
         match configuration {
             ShardingCodecConfiguration::V1(configuration) => {
-                let inner_codecs = Arc::new(
-                    CodecChain::from_metadata(&configuration.codecs)
-                        .map_err(|err| PluginCreateError::Other(err.to_string()))?,
-                );
-                let index_codecs = Arc::new(
-                    CodecChain::from_metadata(&configuration.index_codecs)
-                        .map_err(|err| PluginCreateError::Other(err.to_string()))?,
-                );
+                let inner_codecs = Arc::new(CodecChain::from_metadata(&configuration.codecs)?);
+                let index_codecs =
+                    Arc::new(CodecChain::from_metadata(&configuration.index_codecs)?);
                 Ok(Self::new(
                     configuration.chunk_shape.clone(),
                     inner_codecs,
@@ -267,7 +262,7 @@ impl ShardingCodec {
                     configuration.index_location,
                 ))
             }
-            _ => Err(PluginCreateError::Other(
+            _ => Err(CodecCreateError::Other(
                 "this sharding_indexed codec configuration variant is unsupported".to_string(),
             )),
         }

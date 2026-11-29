@@ -23,7 +23,6 @@ use zarrs_codec::{
 use zarrs_codec::{AsyncArrayPartialDecoderTraits, AsyncArrayPartialEncoderTraits};
 use zarrs_metadata::Configuration;
 use zarrs_metadata_ext::codec::transpose::TransposeCodecConfigurationV1;
-use zarrs_plugin::PluginCreateError;
 
 /// A Transpose codec implementation.
 #[derive(Clone, Debug)]
@@ -44,15 +43,15 @@ impl TransposeCodec {
     ///
     /// # Errors
     ///
-    /// Returns [`PluginCreateError`] if there is a configuration issue.
+    /// Returns [`CodecCreateError`] if there is a configuration issue.
     pub fn new_with_configuration(
         configuration: &TransposeCodecConfiguration,
-    ) -> Result<Self, PluginCreateError> {
+    ) -> Result<Self, CodecCreateError> {
         match configuration {
             TransposeCodecConfiguration::V1(configuration) => {
                 Ok(Self::new(configuration.order.clone()))
             }
-            _ => Err(PluginCreateError::Other(
+            _ => Err(CodecCreateError::Other(
                 "this transpose codec configuration variant is unsupported".to_string(),
             )),
         }

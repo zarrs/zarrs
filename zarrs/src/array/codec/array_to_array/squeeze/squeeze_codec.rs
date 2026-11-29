@@ -17,7 +17,6 @@ use zarrs_codec::{
 use zarrs_codec::{AsyncArrayPartialDecoderTraits, AsyncArrayPartialEncoderTraits};
 use zarrs_metadata::Configuration;
 use zarrs_metadata_ext::codec::squeeze::{SqueezeCodecConfiguration, SqueezeCodecConfigurationV0};
-use zarrs_plugin::PluginCreateError;
 
 /// A Squeeze codec implementation.
 // #[deprecated(since = "0.24.0", note = "The squeeze codec is superseded by the reshape codec")]
@@ -35,13 +34,13 @@ impl SqueezeCodec {
     /// Create a new squeeze codec from configuration.
     ///
     /// # Errors
-    /// Returns [`PluginCreateError`] if there is a configuration issue.
+    /// Returns [`CodecCreateError`] if there is a configuration issue.
     pub fn new_with_configuration(
         configuration: &SqueezeCodecConfiguration,
-    ) -> Result<Self, PluginCreateError> {
+    ) -> Result<Self, CodecCreateError> {
         match configuration {
             SqueezeCodecConfiguration::V0(_configuration) => Ok(Self::new()),
-            _ => Err(PluginCreateError::Other(
+            _ => Err(CodecCreateError::Other(
                 "this squeeze codec configuration variant is unsupported".to_string(),
             )),
         }

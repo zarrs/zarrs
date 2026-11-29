@@ -1,7 +1,8 @@
 use super::gdeflate_decode_into;
 use std::sync::Arc;
 
-use zarrs_plugin::{PluginCreateError, ZarrVersion};
+use zarrs_codec::CodecCreateError;
+use zarrs_plugin::ZarrVersion;
 
 use super::{
     GDEFLATE_STATIC_HEADER_LENGTH, GDeflateCodecConfiguration, GDeflateCodecConfigurationV0,
@@ -38,13 +39,13 @@ impl GDeflateCodec {
     /// Returns an error if the configuration is not supported.
     pub fn new_with_configuration(
         configuration: &GDeflateCodecConfiguration,
-    ) -> Result<Self, PluginCreateError> {
+    ) -> Result<Self, CodecCreateError> {
         match configuration {
             GDeflateCodecConfiguration::V0(configuration) => {
                 let compression_level = configuration.level;
                 Ok(Self { compression_level })
             }
-            _ => Err(PluginCreateError::Other(
+            _ => Err(CodecCreateError::Other(
                 "this gdeflate codec configuration variant is unsupported".to_string(),
             )),
         }

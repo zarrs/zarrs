@@ -10,12 +10,12 @@ use super::{
 };
 use crate::array::{BytesRepresentation, CowBytes};
 use zarrs_codec::{
-    BytesToBytesCodecDecodeInto, BytesToBytesCodecTraits, CodecError, CodecMetadataOptions,
-    CodecOptions, CodecTraits, ComputeResources, PartialDecoderCapability,
+    BytesToBytesCodecDecodeInto, BytesToBytesCodecTraits, CodecCreateError, CodecError,
+    CodecMetadataOptions, CodecOptions, CodecTraits, ComputeResources, PartialDecoderCapability,
     PartialEncoderCapability, RecommendedConcurrency,
 };
 use zarrs_metadata::Configuration;
-use zarrs_plugin::{PluginCreateError, ZarrVersion};
+use zarrs_plugin::ZarrVersion;
 
 /// A `gzip` codec implementation.
 #[derive(Clone, Debug)]
@@ -39,12 +39,12 @@ impl GzipCodec {
     /// Returns an error if the configuration is not supported.
     pub fn new_with_configuration(
         configuration: &GzipCodecConfiguration,
-    ) -> Result<Self, PluginCreateError> {
+    ) -> Result<Self, CodecCreateError> {
         match configuration {
             GzipCodecConfiguration::V1(configuration) => Ok(Self {
                 compression_level: configuration.level,
             }),
-            _ => Err(PluginCreateError::Other(
+            _ => Err(CodecCreateError::Other(
                 "this gzip codec configuration variant is unsupported".to_string(),
             )),
         }

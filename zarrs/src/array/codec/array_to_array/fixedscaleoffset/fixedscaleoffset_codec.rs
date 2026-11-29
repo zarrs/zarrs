@@ -1,7 +1,7 @@
 use std::mem::MaybeUninit;
 use std::sync::Arc;
 
-use zarrs_plugin::{ExtensionAliasesV3, PluginCreateError, ZarrVersion};
+use zarrs_plugin::{ExtensionAliasesV3, ZarrVersion};
 
 use super::{
     FixedScaleOffsetCodecConfiguration, FixedScaleOffsetCodecConfigurationNumcodecsF64,
@@ -18,7 +18,6 @@ use zarrs_codec::{
     PartialEncoderCapability, RecommendedConcurrency, UnboundArrayToArrayCodecTraits,
     decode_into_array_bytes_target,
 };
-use zarrs_data_type::DataTypeCreateError;
 use zarrs_metadata::Configuration;
 use zarrs_metadata::v2::DataTypeMetadataV2;
 
@@ -64,7 +63,7 @@ impl FixedScaleOffsetCodec {
         scale: f64,
         dtype_str: &str,
         astype_str: Option<&str>,
-    ) -> Result<Self, PluginCreateError> {
+    ) -> Result<Self, CodecCreateError> {
         // Add a byteorder to the data type name, byteorder may be omitted
         // FixedScaleOffsets permits `dtype` / `astype` with and without a byteoder character, but it is irrelevant
         let dtype = add_byteorder_to_dtype(dtype_str);
@@ -78,19 +77,16 @@ impl FixedScaleOffsetCodec {
 
         // Convert to a V3 data type
         let dtype_err = |_| {
-            PluginCreateError::Other(
+            CodecCreateError::Other(
                 "fixedscaleoffset cannot interpret Zarr V2 data type as V3 equivalent".to_string(),
             )
         };
-        let data_type_err = |err: DataTypeCreateError| PluginCreateError::Other(err.to_string());
         let dtype =
-            DataType::from_metadata(&data_type_metadata_v2_to_v3(&dtype).map_err(dtype_err)?)
-                .map_err(data_type_err)?;
+            DataType::from_metadata(&data_type_metadata_v2_to_v3(&dtype).map_err(dtype_err)?)?;
         let astype = if let Some(astype) = astype {
-            Some(
-                DataType::from_metadata(&data_type_metadata_v2_to_v3(&astype).map_err(dtype_err)?)
-                    .map_err(data_type_err)?,
-            )
+            Some(DataType::from_metadata(
+                &data_type_metadata_v2_to_v3(&astype).map_err(dtype_err)?,
+            )?)
         } else {
             None
         };
@@ -111,7 +107,7 @@ impl FixedScaleOffsetCodec {
     /// Returns an error if the configuration is not supported.
     pub fn new_with_configuration(
         configuration: &FixedScaleOffsetCodecConfiguration,
-    ) -> Result<Self, PluginCreateError> {
+    ) -> Result<Self, CodecCreateError> {
         match configuration {
             FixedScaleOffsetCodecConfiguration::NumcodecsF64(configuration) => Self::new(
                 configuration.offset,
@@ -126,7 +122,7 @@ impl FixedScaleOffsetCodec {
                 &configuration.dtype,
                 configuration.astype.as_deref(),
             ),
-            _ => Err(PluginCreateError::Other(
+            _ => Err(CodecCreateError::Other(
                 "this fixedscaleoffset codec configuration variant is unsupported".to_string(),
             )),
         }
