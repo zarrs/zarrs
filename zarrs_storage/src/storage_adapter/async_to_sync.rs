@@ -13,7 +13,7 @@ use crate::{
     AsyncListableStorageTraits, AsyncReadableStorageTraits, AsyncWritableStorageTraits, CowBytes,
     MaybeSend, MaybeSync, OffsetBytesIterator, StorageError, StoreKey, StoreKeys,
     StoreKeysPrefixes, StorePrefix, SyncListableStorageTraits, SyncMaybeBytesIterator,
-    SyncReadableStorageTraits, SyncWritableStorageTraits,
+    SyncReadableStorageTraits, SyncWritableStorageTraits, WritePayload,
 };
 
 /// Trait for an asynchronous runtime implementing `block_on`.
@@ -114,6 +114,10 @@ impl<TStorage: ?Sized + AsyncWritableStorageTraits, TBlockOn: AsyncToSyncBlockOn
 {
     fn set(&self, key: &StoreKey, value: CowBytes<'_>) -> Result<(), StorageError> {
         self.block_on(self.storage.set(key, value))
+    }
+
+    fn set_payload(&self, key: &StoreKey, value: WritePayload<'_>) -> Result<(), StorageError> {
+        self.block_on(self.storage.set_payload(key, value))
     }
 
     fn set_partial_many<'a>(

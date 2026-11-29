@@ -16,7 +16,7 @@ use zarrs::storage::{
     StorePrefix, SyncListableStorageTraits, SyncMaybeBytesIterator, SyncReadableStorageTraits,
     SyncWritableStorageTraits,
 };
-use zarrs_storage::CowBytes;
+use zarrs_storage::{CowBytes, WritePayload};
 
 /// A storage adapter that adds a fixed latency to every read and write request.
 ///
@@ -149,6 +149,11 @@ impl<TStorage: ?Sized + SyncWritableStorageTraits> SyncWritableStorageTraits
         self.storage.set(key, value)
     }
 
+    fn set_payload(&self, key: &StoreKey, value: WritePayload<'_>) -> Result<(), StorageError> {
+        let _guard = self.wait_sync();
+        self.storage.set_payload(key, value)
+    }
+
     fn set_partial_many<'a>(
         &'a self,
         key: &StoreKey,
@@ -231,6 +236,15 @@ impl<TStorage: ?Sized + AsyncWritableStorageTraits> AsyncWritableStorageTraits
     async fn set(&self, key: &StoreKey, value: CowBytes<'_>) -> Result<(), StorageError> {
         let _guard = self.wait_async().await;
         self.storage.set(key, value).await
+    }
+
+    async fn set_payload(
+        &self,
+        key: &StoreKey,
+        value: WritePayload<'_>,
+    ) -> Result<(), StorageError> {
+        let _guard = self.wait_async().await;
+        self.storage.set_payload(key, value).await
     }
 
     async fn set_partial_many<'a>(

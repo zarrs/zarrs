@@ -14,7 +14,7 @@ use crate::{
 use crate::{
     Bytes, CowBytes, MaybeBytes, MaybeSend, MaybeSync, OffsetBytesIterator, StorageError, StoreKey,
     StoreKeys, StoreKeysPrefixes, StorePrefix, SyncListableStorageTraits, SyncMaybeBytesIterator,
-    SyncReadableStorageTraits, SyncWritableStorageTraits,
+    SyncReadableStorageTraits, SyncWritableStorageTraits, WritePayload,
 };
 
 /// This trait combines `Write`, `MaybeSend`, and `MaybeSync`
@@ -234,6 +234,19 @@ impl<TStorage: ?Sized + SyncWritableStorageTraits> SyncWritableStorageTraits
         result
     }
 
+    fn set_payload(&self, key: &StoreKey, value: WritePayload<'_>) -> Result<(), StorageError> {
+        let len = value.len();
+        let result = self.storage.set_payload(key, value);
+        writeln!(
+            self.handle
+                .lock()
+                .map_err(|_| StorageError::from("usage log lock is poisoned"))?,
+            "{}set_payload({key}, len={len}) -> {result:?}",
+            (self.prefix_func)(),
+        )?;
+        result
+    }
+
     fn set_partial_many<'a>(
         &'a self,
         key: &StoreKey,
@@ -440,6 +453,23 @@ impl<TStorage: ?Sized + AsyncWritableStorageTraits> AsyncWritableStorageTraits
             "{}set({key}, len={}) -> {result:?}",
             (self.prefix_func)(),
             len
+        )?;
+        result
+    }
+
+    async fn set_payload(
+        &self,
+        key: &StoreKey,
+        value: WritePayload<'_>,
+    ) -> Result<(), StorageError> {
+        let len = value.len();
+        let result = self.storage.set_payload(key, value).await;
+        writeln!(
+            self.handle
+                .lock()
+                .map_err(|_| StorageError::from("usage log lock is poisoned"))?,
+            "{}set_payload({key}, len={len}) -> {result:?}",
+            (self.prefix_func)(),
         )?;
         result
     }

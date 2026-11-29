@@ -171,3 +171,137 @@ fn adapter_collection_errors_empty_and_missing() {
     assert_eq!(source.0.load(Ordering::SeqCst), 2);
     assert_eq!(*log.lock().unwrap(), Vec::<u8>::new());
 }
+
+#[test]
+fn adapters_forward_set_payload() {
+    use std::sync::Mutex;
+    use zarrs_storage::storage_adapter::performance_metrics::PerformanceMetricsStorageAdapter;
+    use zarrs_storage::{
+        AsyncWritableStorageTraits, CowBytes, OffsetBytesIterator, StorageHandle, StorePrefix,
+        SyncWritableStorageTraits, WritePayload,
+    };
+
+    struct PayloadSpy(Mutex<Vec<(StoreKey, usize, Vec<u8>)>>);
+
+    impl PayloadSpy {
+        fn record(&self, key: &StoreKey, value: WritePayload<'_>) {
+            let parts = match &value {
+                WritePayload::Single(_) => 1,
+                WritePayload::Vectored(parts) => parts.len(),
+            };
+            self.0
+                .lock()
+                .unwrap()
+                .push((key.clone(), parts, value.into_contiguous().to_vec()));
+        }
+    }
+
+    impl SyncWritableStorageTraits for PayloadSpy {
+        fn set(&self, _key: &StoreKey, _value: CowBytes<'_>) -> Result<(), StorageError> {
+            panic!("set_payload must be forwarded, not flattened to set");
+        }
+
+        fn set_payload(&self, key: &StoreKey, value: WritePayload<'_>) -> Result<(), StorageError> {
+            self.record(key, value);
+            Ok(())
+        }
+
+        fn set_partial_many<'a>(
+            &'a self,
+            _key: &StoreKey,
+            _offset_values: OffsetBytesIterator<'a>,
+        ) -> Result<(), StorageError> {
+            Ok(())
+        }
+
+        fn erase(&self, _key: &StoreKey) -> Result<(), StorageError> {
+            Ok(())
+        }
+
+        fn erase_prefix(&self, _prefix: &StorePrefix) -> Result<(), StorageError> {
+            Ok(())
+        }
+
+        fn supports_set_partial(&self) -> bool {
+            false
+        }
+    }
+
+    #[maybe_send_sync::async_trait]
+    impl AsyncWritableStorageTraits for PayloadSpy {
+        async fn set(&self, _key: &StoreKey, _value: CowBytes<'_>) -> Result<(), StorageError> {
+            panic!("set_payload must be forwarded, not flattened to set");
+        }
+
+        async fn set_payload(
+            &self,
+            key: &StoreKey,
+            value: WritePayload<'_>,
+        ) -> Result<(), StorageError> {
+            self.record(key, value);
+            Ok(())
+        }
+
+        async fn set_partial_many<'a>(
+            &'a self,
+            _key: &StoreKey,
+            _offset_values: OffsetBytesIterator<'a>,
+        ) -> Result<(), StorageError> {
+            Ok(())
+        }
+
+        async fn erase(&self, _key: &StoreKey) -> Result<(), StorageError> {
+            Ok(())
+        }
+
+        async fn erase_prefix(&self, _prefix: &StorePrefix) -> Result<(), StorageError> {
+            Ok(())
+        }
+
+        fn supports_set_partial(&self) -> bool {
+            false
+        }
+    }
+
+    let spy = Arc::new(PayloadSpy(Mutex::new(Vec::new())));
+    let key = StoreKey::new("k").unwrap();
+    let payload = || WritePayload::Vectored(vec![vec![1, 2].into(), vec![3].into()]);
+
+    let handle = StorageHandle::new(spy.clone());
+    SyncWritableStorageTraits::set_payload(&handle, &key, payload()).unwrap();
+
+    let metrics = PerformanceMetricsStorageAdapter::new(spy.clone());
+    SyncWritableStorageTraits::set_payload(&metrics, &key, payload()).unwrap();
+    assert_eq!(metrics.writes(), 1);
+    assert_eq!(metrics.bytes_written(), 3);
+
+    let log = Arc::new(Mutex::new(Vec::<u8>::new()));
+    let usage = UsageLogStorageAdapter::new(spy.clone(), log.clone(), String::new);
+    SyncWritableStorageTraits::set_payload(&usage, &key, payload()).unwrap();
+    assert!(String::from_utf8(log.lock().unwrap().clone())
+        .unwrap()
+        .contains("set_payload(k, len=3) -> Ok(())"));
+
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let s2a = Arc::new(SyncToAsyncStorageAdapter::new(
+        spy.clone(),
+        TokioSpawnBlocking,
+    ));
+    rt.block_on(AsyncWritableStorageTraits::set_payload(
+        s2a.as_ref(),
+        &key,
+        payload(),
+    ))
+    .unwrap();
+
+    let a2s = AsyncToSyncStorageAdapter::new(spy.clone(), TokioBlockOn(rt));
+    a2s.set_payload(&key, payload()).unwrap();
+
+    let recorded = spy.0.lock().unwrap();
+    assert_eq!(recorded.len(), 5);
+    for (k, parts, bytes) in recorded.iter() {
+        assert_eq!(k, &key);
+        assert_eq!(*parts, 2);
+        assert_eq!(bytes, &[1, 2, 3]);
+    }
+}

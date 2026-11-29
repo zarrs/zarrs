@@ -4,7 +4,8 @@ use crate::byte_range::ByteRange;
 #[cfg(feature = "async")]
 use crate::{AsyncListableStorageTraits, AsyncReadableStorageTraits, AsyncWritableStorageTraits};
 use crate::{
-    StorePrefix, SyncListableStorageTraits, SyncReadableStorageTraits, SyncWritableStorageTraits,
+    CowBytes, StorePrefix, SyncListableStorageTraits, SyncReadableStorageTraits,
+    SyncWritableStorageTraits, WritePayload,
 };
 
 #[allow(clippy::missing_errors_doc, clippy::missing_panics_doc)]
@@ -34,7 +35,15 @@ pub fn store_write<T: SyncWritableStorageTraits>(store: &T) -> Result<(), Box<dy
     store.set(&"a/d/e".try_into()?, vec![].into())?;
     store.set(&"a/f/g".try_into()?, vec![].into())?;
     store.set(&"a/f/h".try_into()?, vec![].into())?;
-    store.set(&"i/j/k".try_into()?, vec![0, 1].into())?;
+    let borrowed = [1u8];
+    store.set_payload(
+        &"i/j/k".try_into()?,
+        WritePayload::Vectored(vec![
+            vec![0].into(),
+            CowBytes::new(),
+            (&borrowed[..]).into(),
+        ]),
+    )?;
 
     store.set(&"erase".try_into()?, vec![].into())?;
     store.erase(&"erase".try_into()?)?;
@@ -208,7 +217,17 @@ pub async fn async_store_write<T: AsyncWritableStorageTraits>(
     store.set(&"a/d/e".try_into()?, vec![].into()).await?;
     store.set(&"a/f/g".try_into()?, vec![].into()).await?;
     store.set(&"a/f/h".try_into()?, vec![].into()).await?;
-    store.set(&"i/j/k".try_into()?, vec![0, 1].into()).await?;
+    let borrowed = [1u8];
+    store
+        .set_payload(
+            &"i/j/k".try_into()?,
+            WritePayload::Vectored(vec![
+                vec![0].into(),
+                CowBytes::new(),
+                (&borrowed[..]).into(),
+            ]),
+        )
+        .await?;
 
     store.set(&"erase".try_into()?, vec![].into()).await?;
     store.erase(&"erase".try_into()?).await?;

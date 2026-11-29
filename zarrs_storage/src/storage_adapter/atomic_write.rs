@@ -5,7 +5,7 @@ use std::sync::Arc;
 use crate::{
     CowBytes, OffsetBytesIterator, StorageError, StoreKey, StoreKeys, StoreKeysPrefixes,
     StorePrefix, SyncAtomicRenameStorageTraits, SyncListableStorageTraits, SyncMaybeBytesIterator,
-    SyncReadableStorageTraits, SyncWritableStorageTraits,
+    SyncReadableStorageTraits, SyncWritableStorageTraits, WritePayload,
 };
 
 /// A storage adapter that writes complete values to a temporary key before atomically renaming
@@ -53,14 +53,14 @@ impl<
         &self,
         key: &StoreKey,
         temporary_key: &StoreKey,
-        value: CowBytes<'_>,
+        value: WritePayload<'_>,
     ) -> Result<(), StorageError> {
         if self.storage.size_key(temporary_key)?.is_some() {
             return Err(StorageError::Other(format!(
                 "temporary key {temporary_key} already exists"
             )));
         }
-        self.storage.set(temporary_key, value)?;
+        self.storage.set_payload(temporary_key, value)?;
         self.storage.rename(temporary_key, key)
     }
 }
@@ -115,6 +115,11 @@ impl<
 {
     fn set(&self, key: &StoreKey, value: CowBytes<'_>) -> Result<(), StorageError> {
         let temporary_key = Self::temporary_key(key)?;
+        self.set_via_temporary_key(key, &temporary_key, value.into())
+    }
+
+    fn set_payload(&self, key: &StoreKey, value: WritePayload<'_>) -> Result<(), StorageError> {
+        let temporary_key = Self::temporary_key(key)?;
         self.set_via_temporary_key(key, &temporary_key, value)
     }
 
@@ -135,7 +140,7 @@ impl<
             bytes_out[offset..offset + value.len()].copy_from_slice(&value);
         }
 
-        self.set_via_temporary_key(key, &temporary_key, bytes_out.into())
+        self.set_via_temporary_key(key, &temporary_key, bytes_out.freeze().into())
     }
 
     fn erase(&self, key: &StoreKey) -> Result<(), StorageError> {

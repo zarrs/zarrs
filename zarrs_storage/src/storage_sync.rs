@@ -7,7 +7,7 @@ use super::{
     MaybeBytes, MaybeSend, MaybeSync, OffsetBytesIterator, StorageError, StoreKey, StoreKeys,
     StoreKeysPrefixes, StorePrefix, StorePrefixes, SyncMaybeBytesIterator,
 };
-use crate::CowBytes;
+use crate::{CowBytes, WritePayload};
 
 /// Readable storage traits.
 #[auto_impl(Arc)]
@@ -160,6 +160,17 @@ pub trait SyncWritableStorageTraits: MaybeSend + MaybeSync {
     /// # Errors
     /// Returns a [`StorageError`] on failure to store.
     fn set(&self, key: &StoreKey, value: CowBytes<'_>) -> Result<(), StorageError>;
+
+    /// Store a potentially non-contiguous [`WritePayload`] at a [`StoreKey`].
+    ///
+    /// The default implementation flattens `value` with [`WritePayload::into_contiguous`]
+    /// and delegates to [`set`](Self::set).
+    ///
+    /// # Errors
+    /// Returns a [`StorageError`] on failure to store.
+    fn set_payload(&self, key: &StoreKey, value: WritePayload<'_>) -> Result<(), StorageError> {
+        self.set(key, value.into_contiguous())
+    }
 
     /// Store bytes from an offset and value.
     ///

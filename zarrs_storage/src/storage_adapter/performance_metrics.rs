@@ -12,7 +12,7 @@ use crate::{
 use crate::{
     Bytes, CowBytes, MaybeBytes, OffsetBytesIterator, StorageError, StoreKey, StoreKeys,
     StoreKeysPrefixes, StorePrefix, SyncListableStorageTraits, SyncMaybeBytesIterator,
-    SyncReadableStorageTraits, SyncWritableStorageTraits,
+    SyncReadableStorageTraits, SyncWritableStorageTraits, WritePayload,
 };
 
 /// The performance metrics storage transformer. Accumulates metrics, such as bytes read and written.
@@ -186,6 +186,12 @@ impl<TStorage: ?Sized + SyncWritableStorageTraits> SyncWritableStorageTraits
         self.storage.set(key, value)
     }
 
+    fn set_payload(&self, key: &StoreKey, value: WritePayload<'_>) -> Result<(), StorageError> {
+        self.bytes_written.fetch_add(value.len(), Ordering::Relaxed);
+        self.writes.fetch_add(1, Ordering::Relaxed);
+        self.storage.set_payload(key, value)
+    }
+
     fn set_partial_many<'a>(
         &'a self,
         key: &StoreKey,
@@ -309,6 +315,16 @@ impl<TStorage: ?Sized + AsyncWritableStorageTraits> AsyncWritableStorageTraits
         self.bytes_written.fetch_add(value.len(), Ordering::Relaxed);
         self.writes.fetch_add(1, Ordering::Relaxed);
         self.storage.set(key, value).await
+    }
+
+    async fn set_payload(
+        &self,
+        key: &StoreKey,
+        value: WritePayload<'_>,
+    ) -> Result<(), StorageError> {
+        self.bytes_written.fetch_add(value.len(), Ordering::Relaxed);
+        self.writes.fetch_add(1, Ordering::Relaxed);
+        self.storage.set_payload(key, value).await
     }
 
     async fn set_partial_many<'a>(

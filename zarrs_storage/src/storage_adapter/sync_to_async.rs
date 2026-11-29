@@ -11,7 +11,7 @@ use crate::{
     AsyncListableStorageTraits, AsyncMaybeBytesIterator, AsyncReadableStorageTraits,
     AsyncWritableStorageTraits, Bytes, CowBytes, MaybeSend, MaybeSync, OffsetBytesIterator,
     StorageError, StoreKey, StoreKeys, StoreKeysPrefixes, StorePrefix, SyncListableStorageTraits,
-    SyncReadableStorageTraits, SyncWritableStorageTraits,
+    SyncReadableStorageTraits, SyncWritableStorageTraits, WritePayload,
 };
 
 /// Trait for spawning synchronous work onto an asynchronous runtime.
@@ -162,6 +162,33 @@ impl<
         // The value must outlive this method to cross onto the blocking thread.
         let value = value.into_static();
         self.spawn_blocking(move || storage.set(&key, value)).await
+    }
+
+    async fn set_payload(
+        &self,
+        key: &StoreKey,
+        value: WritePayload<'_>,
+    ) -> Result<(), StorageError> {
+        let key = key.clone();
+        let storage = self.storage.clone();
+        // The payload must outlive this method to cross onto the blocking thread.
+        // Flatten borrowed parts with one copy, rather than copying each part here and again
+        // when a store flattens the payload.
+        let value = match value {
+            WritePayload::Vectored(parts)
+                if parts
+                    .iter()
+                    .any(|part| matches!(part, CowBytes::Borrowed(_))) =>
+            {
+                WritePayload::Vectored(parts)
+                    .into_contiguous()
+                    .into_static()
+                    .into()
+            }
+            value => value.into_static(),
+        };
+        self.spawn_blocking(move || storage.set_payload(&key, value))
+            .await
     }
 
     async fn set_partial_many<'a>(

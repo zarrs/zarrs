@@ -10,7 +10,7 @@ use super::{
     MaybeBytes, StorageError, StoreKey, StorePrefix, SyncListableStorageTraits,
     SyncMaybeBytesIterator, SyncReadableStorageTraits, SyncWritableStorageTraits,
 };
-use crate::OffsetBytesIterator;
+use crate::{OffsetBytesIterator, WritePayload};
 
 /// A storage handle.
 ///
@@ -96,6 +96,10 @@ impl<TStorage: ?Sized + SyncWritableStorageTraits> SyncWritableStorageTraits
         value: super::CowBytes<'_>,
     ) -> Result<(), super::StorageError> {
         self.0.set(key, value)
+    }
+
+    fn set_payload(&self, key: &StoreKey, value: WritePayload<'_>) -> Result<(), StorageError> {
+        self.0.set_payload(key, value)
     }
 
     fn set_partial_many<'a>(
@@ -188,6 +192,14 @@ impl<TStorage: ?Sized + AsyncWritableStorageTraits> AsyncWritableStorageTraits
 {
     async fn set(&self, key: &StoreKey, value: super::CowBytes<'_>) -> Result<(), StorageError> {
         self.0.set(key, value).await
+    }
+
+    async fn set_payload(
+        &self,
+        key: &StoreKey,
+        value: WritePayload<'_>,
+    ) -> Result<(), StorageError> {
+        self.0.set_payload(key, value).await
     }
 
     async fn set_partial_many<'a>(

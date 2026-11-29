@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Implement `FromStr` for `StoreKey` and `StorePrefix`, preserving `TryFrom<&str>` support
 - Add `PerformanceMetricsStorageAdapter::size_queries`, the number of key size requests
 - Move `NodeName`, `NodeNameError`, `NodePath`, and `NodePathError` from `zarrs` into `zarrs_storage`
+- Add `WritePayload` and `{Sync,Async}WritableStorageTraits::set_payload` for non-contiguous writes, forwarded by `StorageHandle` and all storage adapters
 
 ### Changed
 - **Breaking**: Re-export `MaybeSend` and `MaybeSync` from the `maybe_send_sync` crate

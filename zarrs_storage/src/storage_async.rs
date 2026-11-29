@@ -10,7 +10,7 @@ use super::{
     StorePrefixes,
 };
 use crate::byte_range::ByteRange;
-use crate::{AsyncMaybeBytesIterator, CowBytes, MaybeBytes, OffsetBytesIterator};
+use crate::{AsyncMaybeBytesIterator, CowBytes, MaybeBytes, OffsetBytesIterator, WritePayload};
 
 /// Async readable storage traits.
 #[cfg_attr(feature = "async", maybe_send_sync::async_trait)]
@@ -164,6 +164,21 @@ pub trait AsyncWritableStorageTraits: MaybeSend + MaybeSync {
     /// # Errors
     /// Returns a [`StorageError`] on failure to store.
     async fn set(&self, key: &StoreKey, value: CowBytes<'_>) -> Result<(), StorageError>;
+
+    /// Store a potentially non-contiguous [`WritePayload`] at a [`StoreKey`].
+    ///
+    /// The default implementation flattens `value` with [`WritePayload::into_contiguous`]
+    /// and delegates to [`set`](Self::set).
+    ///
+    /// # Errors
+    /// Returns a [`StorageError`] on failure to store.
+    async fn set_payload(
+        &self,
+        key: &StoreKey,
+        value: WritePayload<'_>,
+    ) -> Result<(), StorageError> {
+        self.set(key, value.into_contiguous()).await
+    }
 
     /// Store bytes from an offset and value.
     ///

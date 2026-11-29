@@ -109,7 +109,10 @@ impl SyncWritableStorageTraits for MemoryStore {
         // The value is converted, and a replaced value dropped, outside of the lock.
         let value: Bytes = value.into();
         let replaced = {
-            let mut data_map = self.data_map.write().unwrap();
+            let mut data_map = self
+                .data_map
+                .write()
+                .map_err(|_| StorageError::from("memory store lock is poisoned"))?;
             if let Some(entry) = data_map.get_mut(key) {
                 Some(std::mem::replace(entry, value))
             } else {

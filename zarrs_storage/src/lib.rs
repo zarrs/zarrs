@@ -30,11 +30,13 @@ mod storage_value_io;
 pub mod store;
 mod store_key;
 mod store_prefix;
+mod write_payload;
 
 pub mod byte_range;
 use byte_range::{ByteOffset, InvalidByteRangeError};
 pub use cowbytes::CowBytes;
 pub use maybe_send_sync::{MaybeSend, MaybeSync};
+pub use write_payload::WritePayload;
 
 #[cfg(feature = "async")]
 mod storage_async;

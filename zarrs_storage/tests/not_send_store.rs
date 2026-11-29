@@ -21,7 +21,7 @@ maybe_send_sync::cfg_not_send! {
     use zarrs_storage::{
         async_store_set_partial_many, AsyncMaybeBytesIterator, AsyncReadableStorageTraits,
         AsyncReadableWritableStorageTraits, AsyncWritableStorageTraits, CowBytes, OffsetBytesIterator,
-        StorageError, StorageHandle, StoreKey, StorePrefix,
+        StorageError, StorageHandle, StoreKey, StorePrefix, WritePayload,
     };
 
     /// A store holding its values behind an [`Rc`], so neither it nor its futures and streams are `Send`.
@@ -92,7 +92,13 @@ maybe_send_sync::cfg_not_send! {
     async fn round_trip(store: Arc<dyn AsyncReadableWritableStorageTraits>) {
         let key = StoreKey::new("a/b").unwrap();
         store
-            .set(&key, CowBytes::from(vec![0u8, 1, 2, 3]))
+            .set_payload(
+                &key,
+                WritePayload::Vectored(vec![
+                    CowBytes::from(vec![0u8, 1]),
+                    CowBytes::from(&[2u8, 3][..]),
+                ]),
+            )
             .await
             .unwrap();
         store.set_partial(&key, 4, vec![4u8].into()).await.unwrap();
