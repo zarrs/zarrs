@@ -29,6 +29,53 @@ pub use data_type_plugin::{
 pub use fill_value::{DataTypeFillValueError, DataTypeFillValueMetadataError, FillValue};
 pub use optional::OptionalDataType;
 
+/// A data type creation error.
+#[derive(Clone, Debug, thiserror::Error)]
+pub enum DataTypeCreateError {
+    /// The data type is not supported.
+    #[error("data type `{name}` is not supported")]
+    Unsupported {
+        /// The data type name.
+        name: String,
+    },
+    /// The data type name is invalid.
+    #[error("invalid data type name `{name}`")]
+    NameInvalid {
+        /// The data type name.
+        name: String,
+    },
+    /// The data type configuration is invalid.
+    #[error("invalid data type configuration: {0}")]
+    ConfigurationInvalid(#[from] std::sync::Arc<serde_json::Error>),
+    /// Other.
+    #[error("{_0}")]
+    Other(String),
+}
+
+impl DataTypeCreateError {
+    /// Create a new [`DataTypeCreateError::Other`] from a displayable error or message.
+    #[must_use]
+    #[allow(
+        clippy::needless_pass_by_value,
+        reason = "taking `impl ToString` by value keeps `.map_err(Self::other)` and string literals ergonomic"
+    )]
+    pub fn other(error: impl ToString) -> Self {
+        Self::Other(error.to_string())
+    }
+}
+
+impl From<&str> for DataTypeCreateError {
+    fn from(error: &str) -> Self {
+        Self::Other(error.to_string())
+    }
+}
+
+impl From<String> for DataTypeCreateError {
+    fn from(error: String) -> Self {
+        Self::Other(error)
+    }
+}
+
 /// A data type error associated with codec incompatibility, or encode/decode failure.
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum DataTypeCodecError {

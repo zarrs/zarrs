@@ -65,7 +65,8 @@ impl CastValueCodec {
     ) -> Result<Self, PluginCreateError> {
         match configuration {
             CastValueCodecConfiguration::V1(configuration) => {
-                let target_data_type = DataType::from_metadata(&configuration.data_type)?;
+                let target_data_type = DataType::from_metadata(&configuration.data_type)
+                    .map_err(|err| PluginCreateError::Other(err.to_string()))?;
                 if !matches!(&target_data_type, DataType::Fixed(dt) if dt.size() > 0) {
                     return Err(PluginCreateError::Other(format!(
                         "cast_value requires non-zero fixed-size data types, got {target_data_type}"

@@ -15,7 +15,7 @@ use zarrs_data_type::{
     DataTypeFillValueError, DataTypeFillValueMetadataError, DataTypePluginV3, DataTypeTraits,
     FillValue,
 };
-use zarrs_plugin::{PluginCreateError, ZarrVersion};
+use zarrs_plugin::ZarrVersion;
 
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize, Deref)]
 struct CustomDataTypeVariableSizeElement(Option<f32>);
@@ -110,7 +110,7 @@ const CUSTOM_NAME: &str = "zarrs.test.CustomDataTypeVariableSize";
 zarrs_plugin::impl_extension_aliases!(CustomDataTypeVariableSize, v3: CUSTOM_NAME);
 
 impl zarrs_data_type::DataTypeTraitsV3 for CustomDataTypeVariableSize {
-    fn create(metadata: &MetadataV3) -> Result<DataType, PluginCreateError> {
+    fn create(metadata: &MetadataV3) -> Result<DataType, zarrs_data_type::DataTypeCreateError> {
         metadata.to_typed_configuration::<zarrs_metadata::EmptyConfiguration>()?;
         Ok(Arc::new(CustomDataTypeVariableSize).into())
     }

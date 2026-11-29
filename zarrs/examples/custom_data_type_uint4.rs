@@ -19,7 +19,7 @@ use zarrs_data_type::{
     DataTypeFillValueError, DataTypeFillValueMetadataError, DataTypePluginV3, DataTypeTraits,
     FillValue,
 };
-use zarrs_plugin::{PluginCreateError, ZarrVersion};
+use zarrs_plugin::ZarrVersion;
 
 /// A name for  the custom data type.
 const UINT4: &str = "zarrs.test.uint4";
@@ -31,7 +31,7 @@ struct CustomDataTypeUInt4;
 zarrs_plugin::impl_extension_aliases!(CustomDataTypeUInt4, v3: UINT4);
 
 impl zarrs_data_type::DataTypeTraitsV3 for CustomDataTypeUInt4 {
-    fn create(metadata: &MetadataV3) -> Result<DataType, PluginCreateError> {
+    fn create(metadata: &MetadataV3) -> Result<DataType, zarrs_data_type::DataTypeCreateError> {
         metadata.to_typed_configuration::<zarrs_metadata::EmptyConfiguration>()?;
         Ok(Arc::new(CustomDataTypeUInt4).into())
     }

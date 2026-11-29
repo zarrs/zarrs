@@ -73,7 +73,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `[async_]store_encoded_chunk`, `[async_]erase_chunk`, and `[async_]retrieve_encoded_chunk` no longer store, erase, or retrieve a key that does not belong to the chunk grid
 - **Breaking**: Make array dimensionality immutable; dimensionality-changing shape updates return `ArrayCreateError::ChangedDimensionality`
 - **Breaking**: Make `ArrayMutOps::set_dimension_names()` fallible, validate and persist names, and retain them when converting Zarr V2 arrays to V3
-- **Breaking**: `ArrayCreateError::CodecsCreateError` contains a `CodecCreateError` rather than a `PluginCreateError`, and `ArrayCreateError::ChunkGridCreateError` contains a `ChunkGridCreateError`
+- **Breaking**: `ArrayCreateError::CodecsCreateError` contains a `CodecCreateError` rather than a `PluginCreateError`, `ArrayCreateError::ChunkGridCreateError` contains a `ChunkGridCreateError`, and `ArrayCreateError::DataTypeCreateError` contains a `DataTypeCreateError`
   - Remove `ArrayCreateError::InvalidSubchunkShape`, superseded by `ChunkGridCreateError`
 - **Breaking**: `ArrayError::{InvalidArraySubset,InvalidChunkSubset}` box their `ArraySubset`, so array results stay small now that subsets are stored inline
 - **Breaking**: Remove the deprecated `_elements` / `_ndarray` method variants of `Array`, array extension traits, and `ChunkCache`; use the generic `store_*` and `retrieve_*` methods with `Vec<T>` or `ndarray::Array<T, D>` instead
@@ -304,11 +304,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Data types
 
-`zarrs_data_type` 0.9.0 → 0.10.0 (**Breaking**): a layout enum and specialized traits; cached codec support; `Any`/`Debug` trait bounds; in-place byte decoding; `CowBytes` encode/decode; `cast_value` codec traits; `PackBitsDataTypeTraits` requires `BytesDataTypeTraits`
+`zarrs_data_type` 0.9.0 → 0.10.0 (**Breaking**): a layout enum and specialized traits; cached codec support; `Any`/`Debug` trait bounds; in-place byte decoding; `CowBytes` encode/decode; `cast_value` codec traits; `PackBitsDataTypeTraits` requires `BytesDataTypeTraits`; `DataTypeCreateError`
 
 - **Breaking**: `DataType` is a non-exhaustive enum with `Fixed`, `Variable`, and `Optional` variants backed by specialized traits extending the common `DataTypeTraits`, which requires `into_data_type(self: Arc<Self>)`
   - Query byte sizes through `FixedDataTypeTraits::size` after matching; remove the common `size`, `DataType::fixed_size`, and optional sizing helpers, and traverse optional layers explicitly when needed
   - `is_fixed` and `is_variable` classify the variant, and `as_fixed`, `as_variable`, and `as_optional` return their trait objects, allowing external optional implementations
+- **Breaking**: `fixed_length_utf32` and `FixedLengthUTF32DataType::new` return a `DataTypeCreateError` rather than a `PluginCreateError`
 - `FixedLengthUTF32DataType::new` returns an error if `length_bytes` exceeds `usize::MAX`
 - Fix `optional` data type metadata without an inner data type `configuration` being rejected, as it is optional in the specification
 - Fix malformed fill values of the `optional` data type being accepted, which bound `data_codecs` with a fill value of the wrong size

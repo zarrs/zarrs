@@ -2,7 +2,7 @@ use serde_json::Value;
 use thiserror::Error;
 use zarrs_chunk_grid::ChunkGridCreateError;
 use zarrs_codec::{CodecCreateError, CodecError};
-use zarrs_data_type::FillValue;
+use zarrs_data_type::{DataTypeCreateError, FillValue};
 use zarrs_metadata::FillValueMetadata;
 
 use super::{ArrayBytesFixedDisjointViewCreateError, ArrayShape};
@@ -23,7 +23,7 @@ pub enum ArrayCreateError {
     AdditionalFieldUnsupportedError(#[from] AdditionalFieldUnsupportedError),
     /// Unsupported data type.
     #[error(transparent)]
-    DataTypeCreateError(PluginCreateError),
+    DataTypeCreateError(DataTypeCreateError),
     /// Invalid fill value.
     #[error("invalid fill value for data type `{data_type_name}`: {fill_value}")]
     InvalidFillValue {

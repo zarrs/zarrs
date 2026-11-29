@@ -6,12 +6,12 @@ use zarrs_plugin::{
     ExtensionAliases, Plugin, RuntimePlugin, RuntimeRegistry, ZarrVersion2, ZarrVersion3,
 };
 
-use crate::DataType;
 use crate::data_type::{DataTypeTraitsV2, DataTypeTraitsV3};
+use crate::{DataType, DataTypeCreateError};
 
 /// A Zarr V3 data type plugin.
 #[derive(derive_more::Deref)]
-pub struct DataTypePluginV3(Plugin<DataType, MetadataV3>);
+pub struct DataTypePluginV3(Plugin<DataType, MetadataV3, DataTypeCreateError>);
 
 inventory::collect!(DataTypePluginV3);
 
@@ -24,7 +24,7 @@ impl DataTypePluginV3 {
 
 /// A Zarr V2 data type plugin.
 #[derive(derive_more::Deref)]
-pub struct DataTypePluginV2(Plugin<DataType, DataTypeMetadataV2>);
+pub struct DataTypePluginV2(Plugin<DataType, DataTypeMetadataV2, DataTypeCreateError>);
 
 inventory::collect!(DataTypePluginV2);
 
@@ -36,10 +36,10 @@ impl DataTypePluginV2 {
 }
 
 /// A runtime V3 data type plugin for dynamic registration.
-pub type DataTypeRuntimePluginV3 = RuntimePlugin<DataType, MetadataV3>;
+pub type DataTypeRuntimePluginV3 = RuntimePlugin<DataType, MetadataV3, DataTypeCreateError>;
 
 /// A runtime V2 data type plugin for dynamic registration.
-pub type DataTypeRuntimePluginV2 = RuntimePlugin<DataType, DataTypeMetadataV2>;
+pub type DataTypeRuntimePluginV2 = RuntimePlugin<DataType, DataTypeMetadataV2, DataTypeCreateError>;
 
 /// Global runtime registry for V3 data type plugins.
 pub static DATA_TYPE_RUNTIME_REGISTRY_V3: LazyLock<RuntimeRegistry<DataTypeRuntimePluginV3>> =
@@ -110,7 +110,7 @@ mod tests {
 
     use zarrs_metadata::v3::MetadataV3;
     use zarrs_metadata::{Configuration, FillValueMetadata};
-    use zarrs_plugin::{PluginCreateError, ZarrVersion};
+    use zarrs_plugin::ZarrVersion;
 
     use super::*;
     use crate::{
@@ -127,7 +127,7 @@ mod tests {
     struct TestVoidDataType;
 
     impl DataTypeTraitsV3 for TestVoidDataType {
-        fn create(_metadata: &MetadataV3) -> Result<DataType, PluginCreateError> {
+        fn create(_metadata: &MetadataV3) -> Result<DataType, DataTypeCreateError> {
             Ok(Arc::new(TestVoidDataType).into())
         }
     }

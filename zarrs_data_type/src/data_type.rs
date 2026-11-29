@@ -6,14 +6,12 @@ use std::sync::Arc;
 use zarrs_metadata::v2::DataTypeMetadataV2;
 use zarrs_metadata::v3::MetadataV3;
 use zarrs_metadata::{Configuration, FillValueMetadata};
-use zarrs_plugin::{
-    ExtensionName, MaybeSend, MaybeSync, PluginCreateError, PluginUnsupportedError, ZarrVersion,
-};
+use zarrs_plugin::{ExtensionName, MaybeSend, MaybeSync, ZarrVersion};
 
 use crate::{
-    DATA_TYPE_RUNTIME_REGISTRY_V2, DATA_TYPE_RUNTIME_REGISTRY_V3, DataTypeFillValueError,
-    DataTypeFillValueMetadataError, DataTypePluginV2, DataTypePluginV3, FillValue,
-    OptionalDataType,
+    DATA_TYPE_RUNTIME_REGISTRY_V2, DATA_TYPE_RUNTIME_REGISTRY_V3, DataTypeCreateError,
+    DataTypeFillValueError, DataTypeFillValueMetadataError, DataTypePluginV2, DataTypePluginV3,
+    FillValue, OptionalDataType,
 };
 
 /// A data type implementing [`DataTypeTraits`].
@@ -131,10 +129,10 @@ impl DataType {
     /// Create a data type from metadata.
     ///
     /// # Errors
-    /// Returns [`PluginCreateError`] if the metadata is invalid or not associated with a registered codec plugin.
+    /// Returns [`DataTypeCreateError`] if the metadata is invalid or not associated with a registered data type plugin.
     pub fn from_metadata<'a>(
         metadata: impl Into<DataTypeMetadata<'a>>,
-    ) -> Result<Self, PluginCreateError> {
+    ) -> Result<Self, DataTypeCreateError> {
         match metadata.into() {
             DataTypeMetadata::V2(metadata) => Self::from_metadata_v2(metadata),
             DataTypeMetadata::V3(metadata) => Self::from_metadata_v3(metadata),
@@ -145,11 +143,11 @@ impl DataType {
     ///
     /// # Errors
     ///
-    /// Returns a [`PluginCreateError`] if the metadata is invalid or not associated with a registered data type plugin.
-    fn from_metadata_v3(metadata: &MetadataV3) -> Result<Self, PluginCreateError> {
+    /// Returns a [`DataTypeCreateError`] if the metadata is invalid or not associated with a registered data type plugin.
+    fn from_metadata_v3(metadata: &MetadataV3) -> Result<Self, DataTypeCreateError> {
         // Validate must_understand for V3
         if !metadata.must_understand() {
-            return Err(PluginCreateError::Other(
+            return Err(DataTypeCreateError::Other(
                 r#"data type must not have `"must_understand": false`"#.to_string(),
             ));
         }
@@ -177,15 +175,17 @@ impl DataType {
                 return plugin.create(metadata);
             }
         }
-        Err(PluginUnsupportedError::new(name.to_string(), "data type".to_string()).into())
+        Err(DataTypeCreateError::Unsupported {
+            name: name.to_string(),
+        })
     }
 
     /// Create a data type from V2 metadata.
     ///
     /// # Errors
     ///
-    /// Returns a [`PluginCreateError`] if the metadata is invalid or not associated with a registered data type plugin.
-    fn from_metadata_v2(metadata: &DataTypeMetadataV2) -> Result<Self, PluginCreateError> {
+    /// Returns a [`DataTypeCreateError`] if the metadata is invalid or not associated with a registered data type plugin.
+    fn from_metadata_v2(metadata: &DataTypeMetadataV2) -> Result<Self, DataTypeCreateError> {
         let name = match metadata {
             DataTypeMetadataV2::Simple(s) => s.as_str(),
             DataTypeMetadataV2::Structured(_) => "structured_v2", // special case name for V2 structured types
@@ -212,7 +212,9 @@ impl DataType {
                 return plugin.create(metadata);
             }
         }
-        Err(PluginUnsupportedError::new(name.to_string(), "data type".to_string()).into())
+        Err(DataTypeCreateError::Unsupported {
+            name: name.to_string(),
+        })
     }
 
     /// Returns true if this data type is of type `T`.
@@ -313,8 +315,8 @@ pub trait DataTypeTraitsV3 {
     /// Create a data type from Zarr V3 metadata.
     ///
     /// # Errors
-    /// Returns [`PluginCreateError`] if the plugin cannot be created.
-    fn create(metadata: &MetadataV3) -> Result<DataType, PluginCreateError>
+    /// Returns [`DataTypeCreateError`] if the plugin cannot be created.
+    fn create(metadata: &MetadataV3) -> Result<DataType, DataTypeCreateError>
     where
         Self: Sized;
 }
@@ -326,8 +328,8 @@ pub trait DataTypeTraitsV2 {
     /// Create a data type from Zarr V2 metadata.
     ///
     /// # Errors
-    /// Returns [`PluginCreateError`] if the plugin cannot be created.
-    fn create(metadata: &DataTypeMetadataV2) -> Result<DataType, PluginCreateError>
+    /// Returns [`DataTypeCreateError`] if the plugin cannot be created.
+    fn create(metadata: &DataTypeMetadataV2) -> Result<DataType, DataTypeCreateError>
     where
         Self: Sized;
 }

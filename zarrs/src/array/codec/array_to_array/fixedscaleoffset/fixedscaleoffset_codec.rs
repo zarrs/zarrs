@@ -18,6 +18,7 @@ use zarrs_codec::{
     PartialEncoderCapability, RecommendedConcurrency, UnboundArrayToArrayCodecTraits,
     decode_into_array_bytes_target,
 };
+use zarrs_data_type::DataTypeCreateError;
 use zarrs_metadata::Configuration;
 use zarrs_metadata::v2::DataTypeMetadataV2;
 
@@ -81,12 +82,15 @@ impl FixedScaleOffsetCodec {
                 "fixedscaleoffset cannot interpret Zarr V2 data type as V3 equivalent".to_string(),
             )
         };
+        let data_type_err = |err: DataTypeCreateError| PluginCreateError::Other(err.to_string());
         let dtype =
-            DataType::from_metadata(&data_type_metadata_v2_to_v3(&dtype).map_err(dtype_err)?)?;
+            DataType::from_metadata(&data_type_metadata_v2_to_v3(&dtype).map_err(dtype_err)?)
+                .map_err(data_type_err)?;
         let astype = if let Some(astype) = astype {
-            Some(DataType::from_metadata(
-                &data_type_metadata_v2_to_v3(&astype).map_err(dtype_err)?,
-            )?)
+            Some(
+                DataType::from_metadata(&data_type_metadata_v2_to_v3(&astype).map_err(dtype_err)?)
+                    .map_err(data_type_err)?,
+            )
         } else {
             None
         };
