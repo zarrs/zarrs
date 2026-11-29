@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased](https://github.com/zarrs/zarrs/compare/zarrs_filesystem-v0.3.14...HEAD)
 
+### Added
+- Add `WriteDurability` and `FilesystemStoreOptions::write_durability` to configure what a write guarantees after a power failure
+  - `None` skips synchronisation, `Ordered` calls `File::sync_data` before returning or renaming into place, and `Durable` (default) also synchronises the directory holding the file after creating, renaming or erasing it, and the parent of each directory created or erased for it
+
 ### Changed
 - Rename `FilesystemStore` to `SyncFilesystemStore` and keep `FilesystemStore` as an alias
 - **Breaking**: Bump `zarrs_storage` to 0.5.0
