@@ -19,5 +19,3 @@ workspace = true
 maybe_send_sync.workspace = true
 paste = "1.0.15"
 regex = "1.12.2"
-serde_json = "1.0.71"
-thiserror.workspace = true

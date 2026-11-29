@@ -12,7 +12,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - They are marker traits rather than aliases of `Send` and `Sync`, so they cannot be added to trait objects (e.g. `dyn Trait + MaybeSend`)
   - They are no-ops only on single-threaded wasm targets (`wasm32-unknown-unknown`, `wasm32v1-none`, `wasm32-unknown-emscripten` and `wasm32-wasip2`, without `atomics`), and require `Send` and `Sync` on other targets such as `wasm32-wasip1` and `wasm32-wasip1-threads`
   - They are implemented for unsized types, matching `Send` and `Sync`
-- Add `TError` and `TMatch` generics to `[Runtime]Plugin[2]`, defaulting to `PluginCreateError` and `str`, so plugins can return other error types and match on other than a name
+- **Breaking**: Add the required `TError` generic and the `TMatch` generic (defaulting to `str`) to `[Runtime]Plugin[2]`, so plugins return the creation error of their extension point and can match on other than a name
+
+### Removed
+- **Breaking**: Remove `PluginCreateError`, `PluginUnsupportedError` and `PluginConfigurationInvalidError`, superseded by the creation error of each extension point (e.g. `zarrs_codec::CodecCreateError`)
+- Remove the `serde_json` and `thiserror` dependencies
 
 ### Fixed
 - `RuntimeRegistry::with_plugins` releases its read lock before invoking the closure, so plugin factories can register or create nested extensions without deadlocking

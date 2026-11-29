@@ -2,7 +2,7 @@
 //!
 //! These types enable runtime registration of extension plugins.
 
-use crate::{MaybeSend, MaybeSync, PluginCreateError};
+use crate::{MaybeSend, MaybeSync};
 
 /// A runtime plugin (single input parameter).
 ///
@@ -10,7 +10,7 @@ use crate::{MaybeSend, MaybeSync, PluginCreateError};
 ///
 /// # Example
 /// ```ignore
-/// use zarrs_plugin::{RuntimePlugin, PluginCreateError};
+/// use zarrs_plugin::RuntimePlugin;
 ///
 /// let plugin = RuntimePlugin::new(
 ///     "my.custom.codec",
@@ -22,7 +22,7 @@ use crate::{MaybeSend, MaybeSync, PluginCreateError};
 /// );
 /// ```
 #[allow(clippy::type_complexity)]
-pub struct RuntimePlugin<TPlugin, TInput, TError = PluginCreateError, TMatch = str>
+pub struct RuntimePlugin<TPlugin, TInput, TError, TMatch = str>
 where
     TPlugin: MaybeSend + MaybeSync + 'static,
     TInput: ?Sized + 'static,
@@ -72,7 +72,7 @@ where
 ///
 /// This is the runtime equivalent of [`Plugin2`](crate::Plugin2).
 #[allow(clippy::type_complexity)]
-pub struct RuntimePlugin2<TPlugin, TInput1, TInput2, TError = PluginCreateError, TMatch = str>
+pub struct RuntimePlugin2<TPlugin, TInput1, TInput2, TError, TMatch = str>
 where
     TPlugin: MaybeSend + MaybeSync + 'static,
     TInput1: ?Sized + 'static,

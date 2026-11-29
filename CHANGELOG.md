@@ -42,6 +42,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Compute-target control moves out of `CodecOptions` and `Config`; arrays capture `Config::chunk_concurrent_minimum` at construction instead of storing it in `CodecOptions`
 - **Breaking**: Codecs are bound to the data type and fill value of an array at array creation, so invalid codec chains are rejected when an array is built or opened rather than on first use
   - Codec implementations are split into `UnboundArrayTo{Array,Bytes}CodecTraits` (created from metadata) and `ArrayTo{Array,Bytes}CodecTraits` (bound with `with_context`); see `zarrs_codec` 0.3.0
+- **Breaking**: Each extension point has its own creation error, replacing `zarrs_plugin::PluginCreateError`: `CodecCreateError`, `ChunkGridCreateError`, `DataTypeCreateError`, `ChunkKeyEncodingCreateError`, and `StorageTransformerCreateError`
 - **Breaking**: Encoded and raw bytes are `CowBytes` throughout, which removes copies on many store, codec, and `Tensor` paths, and `Tensor` may borrow its bytes
 - **Breaking**: Arrays have an immutable dimensionality, and chunk grids no longer support out-of-bounds chunks or _unlimited_ (zero-sized) dimensions; resize an array before extending it
 - New extensions:
@@ -350,7 +351,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 `zarrs_metadata_ext` 0.4.4 → 0.4.5: legacy `pcodec`/`zfp`/`zfpy` and `f64` `fixedscaleoffset` configurations.
 
-`zarrs_plugin` 0.4.1 → 0.5.0 (**Breaking**): defaulted error/match generics on `[Runtime]Plugin[2]`; `MaybeSend`/`MaybeSync` re-exported from `maybe_send_sync`
+`zarrs_plugin` 0.4.1 → 0.5.0 (**Breaking**): error/match generics on `[Runtime]Plugin[2]`; remove `PluginCreateError` and related errors; `MaybeSend`/`MaybeSync` re-exported from `maybe_send_sync`
 
 - Improve compatibility with other Zarr implementations:
   - Store codec and storage transformer metadata as objects with a `configuration` (empty if absent), including short-hand names, as required by `zarr-python` and `tensorstore`
