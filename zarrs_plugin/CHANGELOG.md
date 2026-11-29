@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 - **Breaking**: Remove `PluginCreateError`, `PluginUnsupportedError` and `PluginConfigurationInvalidError`, superseded by the creation error of each extension point (e.g. `zarrs_codec::CodecCreateError`)
+- **Breaking**: Remove `ExtensionType` and the `ExtensionType{ChunkGrid,ChunkKeyEncoding,Codec,DataType,StorageTransformer}` marker structs
 - Remove the `serde_json` and `thiserror` dependencies
 
 ### Fixed

@@ -35,12 +35,6 @@ pub use extension_aliases::{
     ExtensionAliases, ExtensionAliasesConfig, ExtensionAliasesV2, ExtensionAliasesV3,
 };
 
-mod extension_type;
-pub use extension_type::{
-    ExtensionType, ExtensionTypeChunkGrid, ExtensionTypeChunkKeyEncoding, ExtensionTypeCodec,
-    ExtensionTypeDataType, ExtensionTypeStorageTransformer,
-};
-
 /// Re-export of [`regex::Regex`] for use in extension alias configurations.
 pub use regex::Regex;
 

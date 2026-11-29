@@ -351,7 +351,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 `zarrs_metadata_ext` 0.4.4 → 0.4.5: legacy `pcodec`/`zfp`/`zfpy` and `f64` `fixedscaleoffset` configurations.
 
-`zarrs_plugin` 0.4.1 → 0.5.0 (**Breaking**): error/match generics on `[Runtime]Plugin[2]`; remove `PluginCreateError` and related errors; `MaybeSend`/`MaybeSync` re-exported from `maybe_send_sync`
+`zarrs_plugin` 0.4.1 → 0.5.0 (**Breaking**): error/match generics on `[Runtime]Plugin[2]`; remove `PluginCreateError`, its related errors, and `ExtensionType*`; `MaybeSend`/`MaybeSync` re-exported from `maybe_send_sync`
 
 - Improve compatibility with other Zarr implementations:
   - Store codec and storage transformer metadata as objects with a `configuration` (empty if absent), including short-hand names, as required by `zarr-python` and `tensorstore`
