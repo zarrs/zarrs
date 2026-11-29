@@ -186,8 +186,20 @@ fn regular_subchunk_grid(
     }
 }
 
+/// Precomputed subchunk and index layout for encoding a shard.
+pub(super) struct ShardEncodeLayout {
+    pub(super) chunks_per_shard: ChunkShape,
+    pub(super) subchunk_grid: RegularBoundedChunkGrid,
+    pub(super) index_shape: ChunkShape,
+    pub(super) index_encoded_size: u64,
+    pub(super) num_chunks: usize,
+}
+
 /// Return the subset of the subchunk with the raveled `subchunk_index`, clipped to the shard shape.
-fn subchunk_subset(subchunk_grid: &RegularBoundedChunkGrid, subchunk_index: usize) -> ArraySubset {
+pub(super) fn subchunk_subset(
+    subchunk_grid: &RegularBoundedChunkGrid,
+    subchunk_index: usize,
+) -> ArraySubset {
     let subchunk_indices = unravel_index(subchunk_index as u64, subchunk_grid.grid_shape())
         .expect("inbounds subchunk");
     subchunk_grid
@@ -581,13 +593,7 @@ impl ArrayToBytesCodecTraits for ShardingCodecBound {
 
         // Encode and write index
         let index_shape = sharding_index_shape(chunks_per_shard.as_slice());
-        let index_bytes = transmute_to_bytes_vec(new_index);
-        let encoded_index = self.index_codecs.encode(
-            ArrayBytes::from(index_bytes),
-            &index_shape,
-            options,
-            resources,
-        )?;
+        let encoded_index = self.encode_shard_index(new_index, &index_shape, options, resources)?;
 
         match self.index_location {
             ShardingIndexLocation::Start => {
@@ -845,6 +851,84 @@ impl ShardingCodecBound {
         &self.options
     }
 
+    /// Compute the subchunk and index layout for encoding a shard of `shard_shape`.
+    pub(super) fn encode_layout(
+        &self,
+        shard_shape: &[NonZeroU64],
+        subchunk_shape: &[NonZeroU64],
+    ) -> Result<ShardEncodeLayout, CodecError> {
+        let chunks_per_shard = calculate_chunks_per_shard(shard_shape, subchunk_shape)?;
+        let subchunk_grid = subchunk_grid(shard_shape, subchunk_shape)?;
+        let index_shape = sharding_index_shape(chunks_per_shard.as_slice());
+        let index_encoded_size =
+            compute_index_encoded_size(self.index_codecs.as_ref(), &index_shape)?;
+        let num_chunks = chunks_per_shard
+            .iter()
+            .map(|i| usize::try_from(i.get()).unwrap())
+            .product::<usize>();
+        Ok(ShardEncodeLayout {
+            chunks_per_shard,
+            subchunk_grid,
+            index_shape,
+            index_encoded_size,
+            num_chunks,
+        })
+    }
+
+    /// Encode a single subchunk, returning `Ok(None)` if it is composed entirely of the fill value.
+    pub(super) fn encode_subchunk_bytes<'a>(
+        &self,
+        bytes: ArrayBytes<'a>,
+        subchunk_shape: &[NonZeroU64],
+        options: &CodecOptions,
+        resources: &ComputeResources,
+    ) -> Result<Option<CowBytes<'a>>, CodecError> {
+        if bytes.is_fill_value(&self.fill_value) {
+            return Ok(None);
+        }
+        self.inner_codecs
+            .encode(bytes, subchunk_shape, options, resources)
+            .map(Some)
+    }
+
+    /// Encode a decoded shard index vector into its byte representation.
+    pub(super) fn encode_shard_index(
+        &self,
+        shard_index: Vec<u64>,
+        index_shape: &[NonZeroU64],
+        options: &CodecOptions,
+        resources: &ComputeResources,
+    ) -> Result<CowBytes<'static>, CodecError> {
+        let encoded = self.index_codecs.encode(
+            ArrayBytes::from(transmute_to_bytes_vec(shard_index)),
+            index_shape,
+            options,
+            resources,
+        )?;
+        Ok(encoded.into_static())
+    }
+
+    /// Write an encoded shard index into the start or end of `shard`'s spare capacity.
+    fn write_encoded_index_into_spare(
+        &self,
+        shard: &mut Vec<u8>,
+        shard_length: usize,
+        encoded_index: &[u8],
+    ) {
+        let shard_slice = shard.spare_capacity_mut();
+        match self.index_location {
+            ShardingIndexLocation::Start => {
+                crate::write_copy_of_slice(&mut shard_slice[..encoded_index.len()], encoded_index);
+            }
+            ShardingIndexLocation::End => {
+                crate::write_copy_of_slice(
+                    &mut shard_slice[shard_length - encoded_index.len()..shard_length],
+                    encoded_index,
+                );
+            }
+        }
+    }
+
     /// Computed the bounded size of an encoded shard from
     ///  - the chunk bytes representation, and
     ///  - the number of chunks per shard.
@@ -870,32 +954,21 @@ impl ShardingCodecBound {
         resources_inner: &ComputeResources,
     ) -> Option<Result<(usize, Bytes), CodecError>> {
         let data_type = self.inner_codecs.data_type();
-        let fill_value = &self.fill_value;
         let chunk_subset = subchunk_subset(subchunk_grid, chunk_index);
 
-        let bytes = decoded_value.extract_array_subset(
+        let bytes = match decoded_value.extract_array_subset(
             &chunk_subset,
             subchunk_grid.array_shape(),
             data_type,
-        );
-        let bytes = match bytes {
+        ) {
             Ok(bytes) => bytes,
             Err(err) => return Some(Err(err)),
         };
 
-        let is_fill_value = bytes.is_fill_value(fill_value);
-        if is_fill_value {
-            None
-        } else {
-            let chunk_shape = chunk_subset.chunk_shape().expect("nonempty subchunk");
-            let encoded_chunk =
-                self.inner_codecs
-                    .encode(bytes, &chunk_shape, options_inner, resources_inner);
-            match encoded_chunk {
-                Ok(encoded_chunk) => Some(Ok((chunk_index, encoded_chunk.into_bytes()))),
-                Err(err) => Some(Err(err)),
-            }
-        }
+        let chunk_shape = chunk_subset.chunk_shape().expect("nonempty subchunk");
+        self.encode_subchunk_bytes(bytes, &chunk_shape, options_inner, resources_inner)
+            .map(|opt| opt.map(|encoded| (chunk_index, encoded.into_bytes())))
+            .transpose()
     }
 
     /// Preallocate shard, encode and write chunks (in parallel), then truncate shard
@@ -910,25 +983,21 @@ impl ShardingCodecBound {
         resources: &ComputeResources,
     ) -> Result<Vec<u8>, CodecError> {
         // Calculate maximum possible shard size
-        let chunks_per_shard = calculate_chunks_per_shard(shard_shape, subchunk_shape)?;
-        let subchunk_grid = subchunk_grid(shard_shape, subchunk_shape)?;
-        let index_shape = sharding_index_shape(chunks_per_shard.as_slice());
-        let index_encoded_size =
-            compute_index_encoded_size(self.index_codecs.as_ref(), &index_shape)?;
+        let layout = self.encode_layout(shard_shape, subchunk_shape)?;
         let shard_size_bounded = Self::encoded_shard_bounded_size(
-            index_encoded_size,
+            layout.index_encoded_size,
             chunk_size_bounded,
-            chunks_per_shard.as_slice(),
+            layout.chunks_per_shard.as_slice(),
         );
 
         let shard_size_bounded = usize::try_from(shard_size_bounded).unwrap();
-        let index_encoded_size = usize::try_from(index_encoded_size).unwrap();
+        let index_encoded_size = usize::try_from(layout.index_encoded_size).unwrap();
 
         // Allocate an array for the shard
         let mut shard = Vec::with_capacity(shard_size_bounded);
 
         // Allocate the decoded shard index
-        let mut shard_index = vec![u64::MAX; index_shape.num_elements_usize()];
+        let mut shard_index = vec![u64::MAX; layout.index_shape.num_elements_usize()];
         let encoded_shard_offset: usize = match self.index_location {
             ShardingIndexLocation::Start => index_encoded_size,
             ShardingIndexLocation::End => 0,
@@ -941,10 +1010,8 @@ impl ShardingCodecBound {
             &self.inner_codecs.recommended_concurrency(subchunk_shape)?,
         );
 
-        let n_chunks = chunks_per_shard
-            .iter()
-            .map(|i| usize::try_from(i.get()).unwrap())
-            .product::<usize>();
+        let n_chunks = layout.num_chunks;
+        let subchunk_grid = layout.subchunk_grid;
         let shard_slice = UnsafeCellSlice::new(shard.spare_capacity_mut());
         // Encode the shards and update the shard index
         let subchunks_write_order = self.options.subchunk_write_order();
@@ -1056,30 +1123,9 @@ impl ShardingCodecBound {
         }
 
         // Encode and write array index
-        let shard_index_bytes: CowBytes = transmute_to_bytes_vec(shard_index).into();
-        let encoded_array_index = self.index_codecs.encode(
-            shard_index_bytes.into(),
-            &index_shape,
-            options,
-            &resources,
-        )?;
-        {
-            let shard_slice = shard.spare_capacity_mut();
-            match self.index_location {
-                ShardingIndexLocation::Start => {
-                    crate::write_copy_of_slice(
-                        &mut shard_slice[..encoded_array_index.len()],
-                        &encoded_array_index,
-                    );
-                }
-                ShardingIndexLocation::End => {
-                    crate::write_copy_of_slice(
-                        &mut shard_slice[shard_length - encoded_array_index.len()..shard_length],
-                        &encoded_array_index,
-                    );
-                }
-            }
-        }
+        let encoded_array_index =
+            self.encode_shard_index(shard_index, &layout.index_shape, options, &resources)?;
+        self.write_encoded_index_into_spare(&mut shard, shard_length, &encoded_array_index);
         // SAFETY: all elements have been initialised
         unsafe { shard.set_len(shard_length) };
         Ok(shard)
@@ -1097,18 +1143,10 @@ impl ShardingCodecBound {
         options: &CodecOptions,
         resources: &ComputeResources,
     ) -> Result<Vec<u8>, CodecError> {
-        let chunks_per_shard = calculate_chunks_per_shard(shard_shape, subchunk_shape)?;
-        let subchunk_grid = subchunk_grid(shard_shape, subchunk_shape)?;
-        let index_shape = sharding_index_shape(chunks_per_shard.as_slice());
-        let index_encoded_size =
-            compute_index_encoded_size(self.index_codecs.as_ref(), &index_shape)?;
-        let index_encoded_size = usize::try_from(index_encoded_size).unwrap();
-
-        // Find chunks that are not entirely the fill value and collect their decoded bytes
-        let n_chunks = chunks_per_shard
-            .iter()
-            .map(|i| usize::try_from(i.get()).unwrap())
-            .product::<usize>();
+        let layout = self.encode_layout(shard_shape, subchunk_shape)?;
+        let index_encoded_size = usize::try_from(layout.index_encoded_size).unwrap();
+        let n_chunks = layout.num_chunks;
+        let subchunk_grid = layout.subchunk_grid;
 
         // Calc self/internal concurrent limits
         let (shard_concurrent_limit, resources_inner) = split_compute_resources(
@@ -1153,7 +1191,7 @@ impl ShardingCodecBound {
         let mut shard = Vec::with_capacity(shard_length);
 
         // Allocate the decoded shard index
-        let mut shard_index = vec![u64::MAX; index_shape.num_elements_usize()];
+        let mut shard_index = vec![u64::MAX; layout.index_shape.num_elements_usize()];
         let encoded_shard_offset = match self.index_location {
             ShardingIndexLocation::Start => index_encoded_size,
             ShardingIndexLocation::End => 0,
@@ -1212,29 +1250,9 @@ impl ShardingCodecBound {
         }
 
         // Write shard index
-        let encoded_array_index = self.index_codecs.encode(
-            ArrayBytes::from(transmute_to_bytes_vec(shard_index)),
-            &index_shape,
-            options,
-            resources,
-        )?;
-        {
-            let shard_slice = shard.spare_capacity_mut();
-            match self.index_location {
-                ShardingIndexLocation::Start => {
-                    crate::write_copy_of_slice(
-                        &mut shard_slice[..encoded_array_index.len()],
-                        &encoded_array_index,
-                    );
-                }
-                ShardingIndexLocation::End => {
-                    crate::write_copy_of_slice(
-                        &mut shard_slice[shard_length - encoded_array_index.len()..],
-                        &encoded_array_index,
-                    );
-                }
-            }
-        }
+        let encoded_array_index =
+            self.encode_shard_index(shard_index, &layout.index_shape, options, resources)?;
+        self.write_encoded_index_into_spare(&mut shard, shard_length, &encoded_array_index);
         // SAFETY: all elements have been initialised
         unsafe { shard.set_len(shard_length) };
         Ok(shard)
