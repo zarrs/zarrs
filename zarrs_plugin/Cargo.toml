@@ -1,6 +1,6 @@
 [package]
 name = "zarrs_plugin"
-version = "0.4.2"
+version = "0.5.0"
 authors = ["Lachlan Deakin <ljdgit@gmail.com>"]
 edition = "2024"
 rust-version = "1.88"
@@ -16,6 +16,7 @@ categories = ["encoding"]
 workspace = true
 
 [dependencies]
+maybe_send_sync.workspace = true
 paste = "1.0.15"
 regex = "1.12.2"
 serde_json = "1.0.71"

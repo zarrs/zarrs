@@ -155,8 +155,7 @@ impl<TStorage: ?Sized + SyncReadableStorageTraits + 'static> SyncCachedArray for
 
 /// Dyn-compatible array facade for asynchronous cache reads.
 #[cfg(feature = "async")]
-#[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
-#[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
+#[maybe_send_sync::async_trait]
 pub trait AsyncCachedArray: CachedArrayMeta {
     async fn async_retrieve_encoded_chunk(
         &self,
@@ -187,8 +186,7 @@ pub trait AsyncCachedArray: CachedArrayMeta {
 }
 
 #[cfg(feature = "async")]
-#[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
-#[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
+#[maybe_send_sync::async_trait]
 impl<TStorage: ?Sized + AsyncReadableStorageTraits + 'static> AsyncCachedArray for Array<TStorage> {
     async fn async_retrieve_encoded_chunk(
         &self,
@@ -576,8 +574,7 @@ pub(crate) mod array_cache_sealed {
     ///
     /// See [`SyncArrayCacheOps`].
     #[cfg(feature = "async")]
-    #[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
-    #[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
+    #[maybe_send_sync::async_trait]
     pub trait AsyncArrayCacheOps: MaybeSend + MaybeSync {
         /// Return an asynchronous partial decoder of the chunk at `chunk_indices`, through the cache.
         async fn async_cached_partial_decoder(
@@ -685,8 +682,7 @@ pub(crate) mod array_cache_sealed {
     }
 
     #[cfg(feature = "async")]
-    #[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
-    #[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
+    #[maybe_send_sync::async_trait]
     impl<C: AsyncChunkCacheTraits + ?Sized> AsyncArrayCacheOps for C {
         async fn async_cached_partial_decoder(
             &self,
@@ -820,8 +816,7 @@ pub(crate) mod array_cache_sealed {
     #[cfg(feature = "async")]
     macro_rules! impl_AsyncArrayCacheOps_deref {
         ($ty:ty) => {
-            #[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
-            #[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
+            #[maybe_send_sync::async_trait]
             impl AsyncArrayCacheOps for $ty {
                 async fn async_cached_partial_decoder(
                     &self,

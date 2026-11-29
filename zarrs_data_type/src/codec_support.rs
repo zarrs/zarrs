@@ -29,13 +29,15 @@
 macro_rules! _define_data_type_support {
     ($name:ident) => {
         ::paste::paste! {
-            #[doc = "A shared [`" $name "DataTypeTraits`] of a data type, returned by [`" $name "DataTypeExt::codec_" $name:lower "_arc`]."]
-            #[cfg(not(target_arch = "wasm32"))]
-            pub type [<$name DataTypeTraitsArc>] = ::std::sync::Arc<dyn [<$name DataTypeTraits>] + ::core::marker::Send + ::core::marker::Sync>;
+            $crate::__private::maybe_send_sync::cfg_send! {
+                #[doc = "A shared [`" $name "DataTypeTraits`] of a data type, returned by [`" $name "DataTypeExt::codec_" $name:lower "_arc`]."]
+                pub type [<$name DataTypeTraitsArc>] = ::std::sync::Arc<dyn [<$name DataTypeTraits>] + ::core::marker::Send + ::core::marker::Sync>;
+            }
 
-            #[doc = "A shared [`" $name "DataTypeTraits`] of a data type, returned by [`" $name "DataTypeExt::codec_" $name:lower "_arc`]."]
-            #[cfg(target_arch = "wasm32")]
-            pub type [<$name DataTypeTraitsArc>] = ::std::sync::Arc<dyn [<$name DataTypeTraits>]>;
+            $crate::__private::maybe_send_sync::cfg_not_send! {
+                #[doc = "A shared [`" $name "DataTypeTraits`] of a data type, returned by [`" $name "DataTypeExt::codec_" $name:lower "_arc`]."]
+                pub type [<$name DataTypeTraitsArc>] = ::std::sync::Arc<dyn [<$name DataTypeTraits>]>;
+            }
 
             #[doc = "Plugin for registering `" $name:lower "` codec support for a data type."]
             ///

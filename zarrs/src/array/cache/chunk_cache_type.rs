@@ -217,8 +217,7 @@ where
 pub(super) struct SyncPartialDecoderAsAsync(Arc<dyn zarrs_codec::SyncArrayPartialDecoderTraits>);
 
 #[cfg(feature = "async")]
-#[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
-#[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
+#[maybe_send_sync::async_trait]
 impl zarrs_codec::AsyncArrayPartialDecoderSubchunkingTraits for SyncPartialDecoderAsAsync {
     async fn local_subchunk_grids(
         &self,
@@ -230,8 +229,7 @@ impl zarrs_codec::AsyncArrayPartialDecoderSubchunkingTraits for SyncPartialDecod
 }
 
 #[cfg(feature = "async")]
-#[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
-#[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
+#[maybe_send_sync::async_trait]
 impl zarrs_codec::AsyncArrayPartialDecoderTraits for SyncPartialDecoderAsAsync {
     fn data_type(&self) -> &zarrs_data_type::DataType {
         self.0.data_type()

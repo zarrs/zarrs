@@ -6,13 +6,21 @@
 //!
 //! This crate includes an in-memory store implementation. See [`zarrs` storage support](https://docs.rs/zarrs/latest/zarrs/index.html#storage-support) for a list of stores that implement the `zarrs_storage` API.
 //!
+//! ## Async stores
+//! With the `async` feature, implement the `Async*StorageTraits` with `#[maybe_send_sync::async_trait]`.
+//! This requires a direct dependency on [`maybe_send_sync`](https://docs.rs/maybe_send_sync) with the `async_trait` feature, under that name:
+//! ```toml
+//! maybe_send_sync = { version = "0.1.2", features = ["async_trait"] }
+//! ```
+//! The attribute applies `#[async_trait]`, or `#[async_trait(?Send)]` on wasm targets without threads where [`MaybeSend`] does not require [`Send`].
+//! Box the streams of `AsyncMaybeBytesIterator` with [`Box::pin`], which coerces to the `BoxStream` or `LocalBoxStream` it holds.
+//!
 //! ## Licence
 //! `zarrs_storage` is licensed under either of
 //! - the Apache License, Version 2.0 [LICENSE-APACHE](https://docs.rs/crate/zarrs_storage/latest/source/LICENCE-APACHE) or <http://www.apache.org/licenses/LICENSE-2.0> or
 //! - the MIT license [LICENSE-MIT](https://docs.rs/crate/zarrs_storage/latest/source/LICENCE-MIT) or <http://opensource.org/licenses/MIT>, at your option.
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
-mod maybe;
 pub mod storage_adapter;
 mod storage_handle;
 mod storage_sync;
@@ -24,7 +32,7 @@ mod store_prefix;
 pub mod byte_range;
 use byte_range::{ByteOffset, InvalidByteRangeError};
 pub use cowbytes::CowBytes;
-pub use maybe::{MaybeSend, MaybeSync};
+pub use maybe_send_sync::{MaybeSend, MaybeSync};
 
 #[cfg(feature = "async")]
 mod storage_async;
@@ -117,11 +125,24 @@ type SyncBytesIterator<'a> = Box<dyn Iterator<Item = Result<Bytes, StorageError>
 pub type SyncMaybeBytesIterator<'a> = Option<SyncBytesIterator<'a>>;
 
 #[cfg(feature = "async")]
-/// An asynchronous iterator of [`Bytes`].
-type AsyncBytesIterator<'a> = futures::stream::BoxStream<'a, Result<Bytes, StorageError>>;
+maybe_send_sync::cfg_send! {
+    /// An asynchronous iterator of [`Bytes`].
+    type AsyncBytesIterator<'a> = futures::stream::BoxStream<'a, Result<Bytes, StorageError>>;
+}
+
+#[cfg(feature = "async")]
+maybe_send_sync::cfg_not_send! {
+    /// An asynchronous iterator of [`Bytes`], which is not [`Send`] where
+    /// [`MaybeSend`] does not require it.
+    type AsyncBytesIterator<'a> = futures::stream::LocalBoxStream<'a, Result<Bytes, StorageError>>;
+}
 
 #[cfg(feature = "async")]
 /// An asynchronous iterator of [`Bytes`] which may be [`None`] indicating the bytes are not present.
+///
+/// The stream is a [`BoxStream`](futures::stream::BoxStream), or a
+/// [`LocalBoxStream`](futures::stream::LocalBoxStream) where [`MaybeSend`] does not require [`Send`].
+/// Box streams with [`Box::pin`], which coerces to either.
 pub type AsyncMaybeBytesIterator<'a> = Option<AsyncBytesIterator<'a>>;
 
 /// This trait combines [`Iterator<Item = (ByteOffset, T)>`] and [`MaybeSend`],

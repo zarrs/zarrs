@@ -114,11 +114,7 @@ impl ArrayCodecTraits for CountingCodec<dyn ArrayToBytesCodecTraits> {
     }
 }
 
-#[cfg_attr(
-    all(feature = "async", not(target_arch = "wasm32")),
-    async_trait::async_trait
-)]
-#[cfg_attr(all(feature = "async", target_arch = "wasm32"), async_trait::async_trait(?Send))]
+#[cfg_attr(feature = "async", maybe_send_sync::async_trait)]
 impl ArrayToBytesCodecTraits for CountingCodec<dyn ArrayToBytesCodecTraits> {
     fn into_dyn(self: Arc<Self>) -> Arc<dyn ArrayToBytesCodecTraits> {
         self
@@ -215,8 +211,7 @@ impl SyncArrayPartialDecoderTraits for CountingDecoder<dyn SyncArrayPartialDecod
 }
 
 #[cfg(feature = "async")]
-#[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
-#[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
+#[maybe_send_sync::async_trait]
 impl AsyncArrayPartialDecoderTraits for CountingDecoder<dyn AsyncArrayPartialDecoderTraits> {
     fn data_type(&self) -> &DataType {
         self.inner.data_type()

@@ -5,7 +5,7 @@ use std::sync::RwLock;
 
 use bytes::BytesMut;
 #[cfg(feature = "async")]
-use futures::{stream, StreamExt};
+use futures::stream;
 
 use crate::byte_range::{ByteRange, ByteRangeIterator, InvalidByteRangeError};
 #[cfg(feature = "async")]
@@ -222,8 +222,7 @@ impl SyncListableStorageTraits for MemoryStore {
 }
 
 #[cfg(feature = "async")]
-#[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
-#[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
+#[maybe_send_sync::async_trait]
 impl AsyncReadableStorageTraits for MemoryStore {
     async fn get(&self, key: &StoreKey) -> Result<MaybeBytes, StorageError> {
         SyncReadableStorageTraits::get(self, key)
@@ -238,7 +237,7 @@ impl AsyncReadableStorageTraits for MemoryStore {
             return Ok(None);
         };
         let result: Vec<_> = iter.collect();
-        Ok(Some(stream::iter(result).boxed()))
+        Ok(Some(Box::pin(stream::iter(result))))
     }
 
     async fn get_partial<'a>(
@@ -259,8 +258,7 @@ impl AsyncReadableStorageTraits for MemoryStore {
 }
 
 #[cfg(feature = "async")]
-#[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
-#[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
+#[maybe_send_sync::async_trait]
 impl AsyncWritableStorageTraits for MemoryStore {
     async fn set(&self, key: &StoreKey, value: CowBytes<'_>) -> Result<(), StorageError> {
         // Insert directly so new keys require only one lookup under the write lock.
@@ -297,8 +295,7 @@ impl AsyncWritableStorageTraits for MemoryStore {
 }
 
 #[cfg(feature = "async")]
-#[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
-#[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
+#[maybe_send_sync::async_trait]
 impl AsyncListableStorageTraits for MemoryStore {
     async fn list(&self) -> Result<StoreKeys, StorageError> {
         SyncListableStorageTraits::list(self)

@@ -41,6 +41,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Implement `From<CowBytes>` for `ArrayBytes`
 
 ### Changed
+- **Breaking**: Async codec and partial codec traits are `?Send` only on single-threaded wasm targets, rather than on every `wasm32` target
+  - Implement them with `#[maybe_send_sync::async_trait]`, from a direct `maybe_send_sync` dependency with the `async_trait` feature
+  - Replace the `async-trait` dependency with `maybe_send_sync`
 - **Breaking**: Prefix synchronous partial codec traits with `Sync` to match their `Async`-prefixed counterparts
   - Rename `{Array,Bytes}Partial{Decoder,Encoder}Traits` to `Sync*` and `ArrayPartialDecoderSubchunkingTraits` to `SyncArrayPartialDecoderSubchunkingTraits`
 - **Breaking**: Unify `ByteIntervalPartialDecoder` and `AsyncByteIntervalPartialDecoder` into a generic `ByteIntervalPartialDecoder<T: ?Sized>` supporting both sync and async partial decoding
@@ -90,7 +93,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking**: Rename `ArrayBytesDecodeIntoTarget` to `ArrayBytesTarget`; its variants own their `ArrayBytesFixedDisjointView`s rather than borrowing them, and `From<ArrayBytesFixedDisjointView>` replaces `From<&mut ArrayBytesFixedDisjointView>`
   - `ArrayBytesTarget::Optional` holds the new `ArrayBytesTargetOptional`, which can only be created with `with_optional_mask` and has read-only `data`/`mask` accessors and `into_parts`
   - `ArrayToBytesCodecTraits::decode_into`, `{Sync,Async}ArrayPartialDecoderTraits::partial_decode_into`, `copy_fill_value_into`, and `decode_into_array_bytes_target` take `&mut ArrayBytesTarget`, so targets are not moved through each layer of decoding
-- **Breaking**: Bump `zarrs_chunk_grid` to 0.6.0, `zarrs_data_type` to 0.10.0, and `zarrs_storage` to 0.5.0
+- **Breaking**: Bump `zarrs_chunk_grid` to 0.6.0, `zarrs_data_type` to 0.10.0, `zarrs_plugin` to 0.5.0, and `zarrs_storage` to 0.5.0
 - **Breaking**: Bump MSRV to 1.92 (11 December, 2025)
 - The default array-to-array and array-to-bytes partial encoders do not read the existing chunk if the update replaces the entire chunk
 - Only compile asynchronous dependencies when the `async` feature is enabled

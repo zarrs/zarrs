@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **Breaking**: Re-export `MaybeSend` and `MaybeSync` from the `maybe_send_sync` crate
+  - They are marker traits rather than aliases of `Send` and `Sync`, so they cannot be added to trait objects (e.g. `dyn Trait + MaybeSend`)
+  - They are no-ops only on single-threaded wasm targets (`wasm32-unknown-unknown`, `wasm32v1-none`, `wasm32-unknown-emscripten` and `wasm32-wasip2`, without `atomics`), and require `Send` and `Sync` on other targets such as `wasm32-wasip1` and `wasm32-wasip1-threads`
+  - They are implemented for unsized types, matching `Send` and `Sync`
 - Add `TError` and `TMatch` generics to `[Runtime]Plugin[2]`, defaulting to `PluginCreateError` and `str`, so plugins can return other error types and match on other than a name
 
 ### Fixed

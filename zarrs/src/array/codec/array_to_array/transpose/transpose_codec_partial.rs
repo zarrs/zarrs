@@ -177,8 +177,7 @@ where
 }
 
 #[cfg(feature = "async")]
-#[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
-#[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
+#[maybe_send_sync::async_trait]
 impl<T: ?Sized> AsyncArrayPartialDecoderSubchunkingTraits for TransposeCodecPartial<T>
 where
     T: AsyncArrayPartialDecoderSubchunkingTraits,
@@ -198,8 +197,7 @@ where
 }
 
 #[cfg(feature = "async")]
-#[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
-#[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
+#[maybe_send_sync::async_trait]
 impl<T: ?Sized> AsyncArrayPartialDecoderTraits for TransposeCodecPartial<T>
 where
     T: AsyncArrayPartialDecoderTraits,
@@ -244,8 +242,7 @@ where
 }
 
 #[cfg(feature = "async")]
-#[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
-#[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
+#[maybe_send_sync::async_trait]
 impl<T: ?Sized> AsyncArrayPartialEncoderTraits for TransposeCodecPartial<T>
 where
     T: AsyncArrayPartialEncoderTraits,

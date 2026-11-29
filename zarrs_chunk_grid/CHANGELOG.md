@@ -37,6 +37,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `ArraySubset::bound` computes the bounded start and shape in one pass
   - Remove temporary vectors from `ChunkGridTraits::{chunks_subset,chunks_in_array_subset,iter_chunk_indices,par_iter_chunk_indices}`
   - Reserve capacity for fallible indexer collections and optional chunk-shape conversion
+- **Breaking**: Bump `zarrs_plugin` to 0.5.0
 - Bump `zarrs_metadata` to 0.7.6 and `itertools` to 0.15.0
 
 ### Fixed

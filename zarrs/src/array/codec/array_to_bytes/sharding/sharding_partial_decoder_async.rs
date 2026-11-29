@@ -171,8 +171,7 @@ pub(crate) async fn partial_decode<T: AsyncBytesPartialDecoderTraits + ?Sized + 
     }
 }
 
-#[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
-#[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
+#[maybe_send_sync::async_trait]
 impl<T: AsyncBytesPartialDecoderTraits + ?Sized + 'static> AsyncArrayPartialDecoderSubchunkingTraits
     for ShardingPartialDecoder<T>
 {
@@ -188,8 +187,7 @@ impl<T: AsyncBytesPartialDecoderTraits + ?Sized + 'static> AsyncArrayPartialDeco
     }
 }
 
-#[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
-#[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
+#[maybe_send_sync::async_trait]
 impl<T: AsyncBytesPartialDecoderTraits + ?Sized + 'static> AsyncArrayPartialDecoderTraits
     for ShardingPartialDecoder<T>
 {

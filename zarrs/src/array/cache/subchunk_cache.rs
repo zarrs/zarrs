@@ -205,8 +205,7 @@ pub struct NoCache;
     ),
     async(
         feature = "async",
-        flavor = async_trait,
-        send = cfg(not(target_arch = "wasm32"))
+        attr = #[maybe_send_sync::async_trait]
     )
 )]
 impl AsyncArrayCacheOps for NoCache {

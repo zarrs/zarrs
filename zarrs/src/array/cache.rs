@@ -347,15 +347,19 @@ pub trait SyncChunkCacheTraits: MaybeSend + MaybeSync {
     }
 }
 
-/// A pinned, type-erased future used to initialise a missing entry in an [`AsyncChunkCacheTraits`].
-#[cfg(all(feature = "async", not(target_arch = "wasm32")))]
-pub type AsyncChunkCacheInit<'a, V> =
-    Pin<&'a mut (dyn Future<Output = Result<V, ArrayError>> + Send + 'a)>;
+#[cfg(feature = "async")]
+maybe_send_sync::cfg_send! {
+    /// A pinned, type-erased future used to initialise a missing entry in an [`AsyncChunkCacheTraits`].
+    pub type AsyncChunkCacheInit<'a, V> =
+        Pin<&'a mut (dyn Future<Output = Result<V, ArrayError>> + Send + 'a)>;
+}
 
-/// A pinned, type-erased future used to initialise a missing entry in an [`AsyncChunkCacheTraits`].
-#[cfg(all(feature = "async", target_arch = "wasm32"))]
-pub type AsyncChunkCacheInit<'a, V> =
-    Pin<&'a mut (dyn Future<Output = Result<V, ArrayError>> + 'a)>;
+#[cfg(feature = "async")]
+maybe_send_sync::cfg_not_send! {
+    /// A pinned, type-erased future used to initialise a missing entry in an [`AsyncChunkCacheTraits`].
+    pub type AsyncChunkCacheInit<'a, V> =
+        Pin<&'a mut (dyn Future<Output = Result<V, ArrayError>> + 'a)>;
+}
 
 /// An asynchronous chunk cache.
 ///
@@ -369,8 +373,7 @@ pub type AsyncChunkCacheInit<'a, V> =
 /// arrays; [`ArrayCached`](super::ArrayCached) is the entry point for cached
 /// array operations.
 #[cfg(feature = "async")]
-#[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
-#[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
+#[maybe_send_sync::async_trait]
 pub trait AsyncChunkCacheTraits: MaybeSend + MaybeSync {
     /// The value stored for each chunk.
     ///

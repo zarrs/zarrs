@@ -17,8 +17,7 @@ use crate::{
 ///
 /// Implement [`ArrayPartialDecoderNoSubchunkingTraits`] instead of this trait for a partial decoder
 /// without subchunks.
-#[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
-#[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
+#[maybe_send_sync::async_trait]
 pub trait AsyncArrayPartialDecoderSubchunkingTraits: MaybeSend + MaybeSync {
     /// Return the chunk-local subchunk grid hierarchy for this decoder.
     ///
@@ -54,8 +53,7 @@ pub trait AsyncArrayPartialDecoderSubchunkingTraits: MaybeSend + MaybeSync {
     }
 }
 
-#[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
-#[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
+#[maybe_send_sync::async_trait]
 impl<T> AsyncArrayPartialDecoderSubchunkingTraits for T
 where
     T: ArrayPartialDecoderNoSubchunkingTraits + MaybeSend + MaybeSync + ?Sized,
@@ -70,8 +68,7 @@ where
 }
 
 /// Asynchronous partial array decoder traits.
-#[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
-#[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
+#[maybe_send_sync::async_trait]
 pub trait AsyncArrayPartialDecoderTraits:
     AsyncArrayPartialDecoderSubchunkingTraits + Any + MaybeSend + MaybeSync
 {
@@ -145,8 +142,7 @@ pub trait AsyncArrayPartialDecoderTraits:
 }
 
 /// Asynchronous partial array encoder traits.
-#[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
-#[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
+#[maybe_send_sync::async_trait]
 pub trait AsyncArrayPartialEncoderTraits:
     AsyncArrayPartialDecoderTraits + Any + MaybeSend + MaybeSync
 {

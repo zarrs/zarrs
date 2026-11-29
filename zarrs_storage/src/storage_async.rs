@@ -13,11 +13,7 @@ use crate::byte_range::ByteRange;
 use crate::{AsyncMaybeBytesIterator, CowBytes, MaybeBytes, OffsetBytesIterator};
 
 /// Async readable storage traits.
-#[cfg_attr(
-    all(feature = "async", not(target_arch = "wasm32")),
-    async_trait::async_trait
-)]
-#[cfg_attr(all(feature = "async", target_arch = "wasm32"), async_trait::async_trait(?Send))]
+#[cfg_attr(feature = "async", maybe_send_sync::async_trait)]
 #[auto_impl(Arc)]
 pub trait AsyncReadableStorageTraits: MaybeSend + MaybeSync {
     /// Retrieve the value (bytes) associated with a given [`StoreKey`].
@@ -85,11 +81,7 @@ pub trait AsyncReadableStorageTraits: MaybeSend + MaybeSync {
 }
 
 /// Async listable storage traits.
-#[cfg_attr(
-    all(feature = "async", not(target_arch = "wasm32")),
-    async_trait::async_trait
-)]
-#[cfg_attr(all(feature = "async", target_arch = "wasm32"), async_trait::async_trait(?Send))]
+#[cfg_attr(feature = "async", maybe_send_sync::async_trait)]
 #[auto_impl(Arc)]
 pub trait AsyncListableStorageTraits: MaybeSend + MaybeSync {
     /// Retrieve all [`StoreKeys`] in the store.
@@ -164,11 +156,7 @@ pub async fn async_store_set_partial_many<T: AsyncReadableWritableStorageTraits>
 }
 
 /// Async writable storage traits.
-#[cfg_attr(
-    all(feature = "async", not(target_arch = "wasm32")),
-    async_trait::async_trait
-)]
-#[cfg_attr(all(feature = "async", target_arch = "wasm32"), async_trait::async_trait(?Send))]
+#[cfg_attr(feature = "async", maybe_send_sync::async_trait)]
 #[auto_impl(Arc)]
 pub trait AsyncWritableStorageTraits: MaybeSend + MaybeSync {
     /// Store bytes at a [`StoreKey`].
@@ -236,11 +224,7 @@ pub trait AsyncWritableStorageTraits: MaybeSend + MaybeSync {
 }
 
 /// A supertrait of [`AsyncReadableStorageTraits`] and [`AsyncWritableStorageTraits`].
-#[cfg_attr(
-    all(feature = "async", not(target_arch = "wasm32")),
-    async_trait::async_trait
-)]
-#[cfg_attr(all(feature = "async", target_arch = "wasm32"), async_trait::async_trait(?Send))]
+#[cfg_attr(feature = "async", maybe_send_sync::async_trait)]
 pub trait AsyncReadableWritableStorageTraits:
     AsyncReadableStorageTraits + AsyncWritableStorageTraits
 {

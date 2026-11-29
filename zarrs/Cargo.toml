@@ -32,7 +32,7 @@ zlib = ["dep:flate2"] # Enable the zlib codec
 zstd = ["dep:zstd"] # Enable the zstd codec
 ndarray = ["dep:ndarray"] # Adds ndarray utility functions to Array
 dlpack =["dep:dlpark"] # Adds DLPack interoperability to Tensor
-async = ["dep:async-generic", "dep:async-trait", "dep:futures", "zarrs_storage/async", "zarrs_codec/async"] # Enable experimental async API
+async = ["dep:async-generic", "dep:futures", "maybe_send_sync/async_trait", "zarrs_storage/async", "zarrs_codec/async"] # Enable experimental async API
 jiff = ["dep:jiff"] # Adds support for jiff time array elements
 chrono = ["dep:chrono"] # Adds support for chrono time array elements
 float8 = ["dep:float8"] # Deprecated: Adds support for float8 array elements (use microfloat instead)
@@ -49,7 +49,6 @@ crate-type = ["lib"]
 bench = false
 
 [dependencies]
-async-trait = { version = "0.1.74", optional = true }
 bytemuck = { version = "1.14.0", features = ["extern_crate_alloc", "must_cast", "min_const_generics"] }
 bytes.workspace = true
 bzip2 = { version = "0.6.1", optional = true }
@@ -62,6 +61,7 @@ half.workspace = true
 inherent = "1.0.13"
 inventory.workspace = true
 itertools = "0.15.0"
+maybe_send_sync.workspace = true
 ndarray = { version = "0.17.1", optional = true }
 num.workspace = true
 paste = "1.0.15"

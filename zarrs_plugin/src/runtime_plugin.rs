@@ -120,39 +120,3 @@ where
         (self.match_fn)(r#match)
     }
 }
-
-// SAFETY: On WASM, execution is single-threaded, so Send/Sync are safe.
-// The boxed closures require Send + Sync bounds which are auto-traits on WASM
-// (everything is Send + Sync in single-threaded execution).
-#[cfg(target_arch = "wasm32")]
-mod wasm_impls {
-    use super::{RuntimePlugin, RuntimePlugin2};
-
-    unsafe impl<TPlugin: 'static, TInput: ?Sized + 'static, TError: 'static, TMatch: ?Sized> Send
-        for RuntimePlugin<TPlugin, TInput, TError, TMatch>
-    {
-    }
-    unsafe impl<TPlugin: 'static, TInput: ?Sized + 'static, TError: 'static, TMatch: ?Sized> Sync
-        for RuntimePlugin<TPlugin, TInput, TError, TMatch>
-    {
-    }
-
-    unsafe impl<
-        TPlugin: 'static,
-        TInput1: ?Sized + 'static,
-        TInput2: ?Sized + 'static,
-        TError: 'static,
-        TMatch: ?Sized,
-    > Send for RuntimePlugin2<TPlugin, TInput1, TInput2, TError, TMatch>
-    {
-    }
-    unsafe impl<
-        TPlugin: 'static,
-        TInput1: ?Sized + 'static,
-        TInput2: ?Sized + 'static,
-        TError: 'static,
-        TMatch: ?Sized,
-    > Sync for RuntimePlugin2<TPlugin, TInput1, TInput2, TError, TMatch>
-    {
-    }
-}

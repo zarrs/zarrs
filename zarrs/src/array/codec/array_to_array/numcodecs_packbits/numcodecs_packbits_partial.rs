@@ -160,8 +160,7 @@ impl<T: SyncArrayPartialEncoderTraits + ?Sized> SyncBytesPartialEncoderTraits
 }
 
 #[cfg(feature = "async")]
-#[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
-#[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
+#[maybe_send_sync::async_trait]
 impl<T: AsyncArrayPartialDecoderTraits + ?Sized> AsyncBytesPartialDecoderTraits
     for NumcodecsPackBitsPartial<T>
 {
@@ -208,8 +207,7 @@ impl<T: AsyncArrayPartialDecoderTraits + ?Sized> AsyncBytesPartialDecoderTraits
 }
 
 #[cfg(feature = "async")]
-#[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
-#[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
+#[maybe_send_sync::async_trait]
 impl<T: AsyncArrayPartialEncoderTraits + ?Sized> AsyncBytesPartialEncoderTraits
     for NumcodecsPackBitsPartial<T>
 {
@@ -331,8 +329,7 @@ impl<T: SyncArrayPartialDecoderTraits + ?Sized, D: SyncArrayPartialDecoderTraits
 }
 
 #[cfg(feature = "async")]
-#[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
-#[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
+#[maybe_send_sync::async_trait]
 impl<
     T: AsyncArrayPartialDecoderSubchunkingTraits + ?Sized,
     D: AsyncArrayPartialDecoderTraits + ?Sized,
@@ -353,8 +350,7 @@ impl<
 }
 
 #[cfg(feature = "async")]
-#[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
-#[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
+#[maybe_send_sync::async_trait]
 impl<T: AsyncArrayPartialDecoderTraits + ?Sized, D: AsyncArrayPartialDecoderTraits + ?Sized>
     AsyncArrayPartialDecoderTraits for NumcodecsPackBitsPartialDecoder<T, D>
 {

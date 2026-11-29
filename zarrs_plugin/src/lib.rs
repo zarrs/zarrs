@@ -18,8 +18,7 @@ use thiserror::Error;
 
 mod macros;
 
-mod maybe;
-pub use maybe::{MaybeSend, MaybeSync};
+pub use maybe_send_sync::{MaybeSend, MaybeSync};
 
 mod plugin;
 pub use plugin::{Plugin, Plugin2};

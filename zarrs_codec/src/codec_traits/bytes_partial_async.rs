@@ -10,8 +10,7 @@ use zarrs_storage::{
 use crate::{CodecError, CodecOptions, CowBytes, Resources};
 
 /// Asynchronous partial bytes decoder traits.
-#[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
-#[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
+#[maybe_send_sync::async_trait]
 pub trait AsyncBytesPartialDecoderTraits: Any + MaybeSend + MaybeSync {
     /// Returns whether the chunk exists.
     ///
@@ -78,8 +77,7 @@ pub trait AsyncBytesPartialDecoderTraits: Any + MaybeSend + MaybeSync {
 }
 
 /// Asynhronous partial bytes encoder traits.
-#[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
-#[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
+#[maybe_send_sync::async_trait]
 pub trait AsyncBytesPartialEncoderTraits:
     AsyncBytesPartialDecoderTraits + Any + MaybeSend + MaybeSync
 {
@@ -135,8 +133,7 @@ pub trait AsyncBytesPartialEncoderTraits:
     fn supports_partial_encode(&self) -> bool;
 }
 
-#[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
-#[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
+#[maybe_send_sync::async_trait]
 impl AsyncBytesPartialDecoderTraits for CowBytes<'static> {
     async fn exists(&self) -> Result<bool, StorageError> {
         Ok(true)
@@ -165,8 +162,7 @@ impl AsyncBytesPartialDecoderTraits for CowBytes<'static> {
     }
 }
 
-#[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
-#[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
+#[maybe_send_sync::async_trait]
 impl AsyncBytesPartialDecoderTraits for Vec<u8> {
     async fn exists(&self) -> Result<bool, StorageError> {
         Ok(true)
@@ -195,8 +191,7 @@ impl AsyncBytesPartialDecoderTraits for Vec<u8> {
     }
 }
 
-#[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
-#[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
+#[maybe_send_sync::async_trait]
 impl<TStorage: AsyncReadableStorageTraits + 'static> AsyncBytesPartialDecoderTraits
     for (TStorage, StoreKey)
 {
@@ -232,8 +227,7 @@ impl<TStorage: AsyncReadableStorageTraits + 'static> AsyncBytesPartialDecoderTra
     }
 }
 
-#[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
-#[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
+#[maybe_send_sync::async_trait]
 impl<TStorage: AsyncReadableWritableStorageTraits + 'static> AsyncBytesPartialEncoderTraits
     for (TStorage, StoreKey)
 {

@@ -282,8 +282,7 @@ impl AsyncShardingPartialEncoder {
     }
 }
 
-#[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
-#[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
+#[maybe_send_sync::async_trait]
 impl AsyncArrayPartialDecoderSubchunkingTraits for AsyncShardingPartialEncoder {
     async fn local_subchunk_grids(
         &self,
@@ -294,8 +293,7 @@ impl AsyncArrayPartialDecoderSubchunkingTraits for AsyncShardingPartialEncoder {
     }
 }
 
-#[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
-#[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
+#[maybe_send_sync::async_trait]
 impl AsyncArrayPartialDecoderTraits for AsyncShardingPartialEncoder {
     fn data_type(&self) -> &DataType {
         self.inner_codecs.data_type()
@@ -336,8 +334,7 @@ impl AsyncArrayPartialDecoderTraits for AsyncShardingPartialEncoder {
     }
 }
 
-#[cfg_attr(target_arch = "wasm32", async_trait::async_trait(?Send))]
-#[cfg_attr(not(target_arch = "wasm32"), async_trait::async_trait)]
+#[maybe_send_sync::async_trait]
 impl AsyncArrayPartialEncoderTraits for AsyncShardingPartialEncoder {
     async fn erase(&self) -> Result<(), super::CodecError> {
         let mut shard_index = self.shard_index.lock().await;

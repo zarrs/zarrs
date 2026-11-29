@@ -116,11 +116,7 @@ pub fn try_create_storage_transformer(
 }
 
 /// A storage transformer extension (Zarr V3 only).
-#[cfg_attr(
-    all(feature = "async", not(target_arch = "wasm32")),
-    async_trait::async_trait
-)]
-#[cfg_attr(all(feature = "async", target_arch = "wasm32"), async_trait::async_trait(?Send))]
+#[cfg_attr(feature = "async", maybe_send_sync::async_trait)]
 pub trait StorageTransformerTraits:
     ExtensionName + core::fmt::Debug + MaybeSend + MaybeSync
 {
