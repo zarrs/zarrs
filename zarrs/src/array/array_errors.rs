@@ -9,7 +9,6 @@ use super::{ArrayBytesFixedDisjointViewCreateError, ArrayShape};
 use crate::array::{ArraySubset, ArraySubsetError, IncompatibleDimensionalityError};
 use crate::node::NodePathError;
 use zarrs_chunk_key_encoding::{ChunkKeyEncodingCreateError, ChunkKeyEncodingError};
-use zarrs_plugin::PluginCreateError;
 use zarrs_storage::{StorageError, StoreKeyError};
 
 /// An array creation error.
@@ -54,7 +53,7 @@ pub enum ArrayCreateError {
     CodecsCreateError(#[from] CodecCreateError),
     /// Storage transformer creation error.
     #[error(transparent)]
-    StorageTransformersCreateError(PluginCreateError),
+    StorageTransformersCreateError(crate::array::StorageTransformerCreateError),
     /// Chunk grid create error.
     #[error(transparent)]
     ChunkGridCreateError(#[from] ChunkGridCreateError),

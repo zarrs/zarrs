@@ -12,15 +12,12 @@ mod storage_transformer_chain;
 use std::sync::{Arc, LazyLock};
 
 pub use storage_transformer_chain::StorageTransformerChain;
-use zarrs_plugin::{
-    ExtensionAliases, Plugin2, PluginUnsupportedError, RuntimePlugin2, RuntimeRegistry,
-    ZarrVersion3,
-};
+use zarrs_plugin::{ExtensionAliases, Plugin2, RuntimePlugin2, RuntimeRegistry, ZarrVersion3};
 
 use crate::node::NodePath;
 use zarrs_metadata::Configuration;
 use zarrs_metadata::v3::MetadataV3;
-use zarrs_plugin::{ExtensionName, PluginCreateError};
+use zarrs_plugin::ExtensionName;
 #[cfg(feature = "async")]
 use zarrs_storage::{
     AsyncListableStorage, AsyncReadableStorage, AsyncReadableWritableStorage, AsyncWritableStorage,
@@ -30,12 +27,55 @@ use zarrs_storage::{
     SyncReadableWritableStorage, SyncWritableStorage,
 };
 
+/// A storage transformer creation error.
+#[derive(Clone, Debug, thiserror::Error)]
+pub enum StorageTransformerCreateError {
+    /// The storage transformer is not supported.
+    #[error("storage transformer `{name}` is not supported")]
+    Unsupported {
+        /// The storage transformer name.
+        name: String,
+    },
+    /// The storage transformer configuration is invalid.
+    #[error("invalid storage transformer configuration: {0}")]
+    ConfigurationInvalid(#[from] std::sync::Arc<serde_json::Error>),
+    /// Other.
+    #[error("{_0}")]
+    Other(String),
+}
+
+impl StorageTransformerCreateError {
+    /// Create a new [`StorageTransformerCreateError::Other`] from a displayable error or message.
+    #[must_use]
+    #[allow(
+        clippy::needless_pass_by_value,
+        reason = "taking `impl ToString` by value keeps `.map_err(Self::other)` and string literals ergonomic"
+    )]
+    pub fn other(error: impl ToString) -> Self {
+        Self::Other(error.to_string())
+    }
+}
+
+impl From<&str> for StorageTransformerCreateError {
+    fn from(error: &str) -> Self {
+        Self::Other(error.to_string())
+    }
+}
+
+impl From<String> for StorageTransformerCreateError {
+    fn from(error: String) -> Self {
+        Self::Other(error)
+    }
+}
+
 /// An [`Arc`] wrapped storage transformer.
 pub type StorageTransformer = Arc<dyn StorageTransformerTraits>;
 
 /// A storage transformer plugin.
 #[derive(derive_more::Deref)]
-pub struct StorageTransformerPlugin(Plugin2<StorageTransformer, MetadataV3, NodePath>);
+pub struct StorageTransformerPlugin(
+    Plugin2<StorageTransformer, MetadataV3, NodePath, StorageTransformerCreateError>,
+);
 inventory::collect!(StorageTransformerPlugin);
 
 impl StorageTransformerPlugin {
@@ -46,7 +86,8 @@ impl StorageTransformerPlugin {
 }
 
 /// A runtime storage transformer plugin for dynamic registration.
-pub type StorageTransformerRuntimePlugin = RuntimePlugin2<StorageTransformer, MetadataV3, NodePath>;
+pub type StorageTransformerRuntimePlugin =
+    RuntimePlugin2<StorageTransformer, MetadataV3, NodePath, StorageTransformerCreateError>;
 
 /// Global runtime registry for storage transformer plugins.
 pub static STORAGE_TRANSFORMER_RUNTIME_REGISTRY: LazyLock<
@@ -80,11 +121,11 @@ pub fn unregister_storage_transformer(handle: &StorageTransformerRuntimeRegistry
 ///
 /// # Errors
 ///
-/// Returns [`PluginCreateError`] if the metadata is invalid or not associated with a registered storage transformer plugin.
+/// Returns [`StorageTransformerCreateError`] if the metadata is invalid or not associated with a registered storage transformer plugin.
 pub fn try_create_storage_transformer(
     metadata: &MetadataV3,
     path: &NodePath,
-) -> Result<StorageTransformer, PluginCreateError> {
+) -> Result<StorageTransformer, StorageTransformerCreateError> {
     let name = metadata.name();
 
     // Check runtime registry first (higher priority)
@@ -108,11 +149,9 @@ pub fn try_create_storage_transformer(
             return plugin.create(metadata, path);
         }
     }
-    Err(PluginUnsupportedError::new(
-        metadata.name().to_string(),
-        "storage transformer".to_string(),
-    )
-    .into())
+    Err(StorageTransformerCreateError::Unsupported {
+        name: name.to_string(),
+    })
 }
 
 /// A storage transformer extension (Zarr V3 only).
@@ -123,11 +162,11 @@ pub trait StorageTransformerTraits:
     /// Create a storage transformer from metadata and path.
     ///
     /// # Errors
-    /// Returns [`PluginCreateError`] if the plugin cannot be created.
+    /// Returns [`StorageTransformerCreateError`] if the plugin cannot be created.
     fn create(
         metadata: &MetadataV3,
         path: &NodePath,
-    ) -> Result<StorageTransformer, PluginCreateError>
+    ) -> Result<StorageTransformer, StorageTransformerCreateError>
     where
         Self: Sized;
 

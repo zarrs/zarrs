@@ -73,7 +73,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `[async_]store_encoded_chunk`, `[async_]erase_chunk`, and `[async_]retrieve_encoded_chunk` no longer store, erase, or retrieve a key that does not belong to the chunk grid
 - **Breaking**: Make array dimensionality immutable; dimensionality-changing shape updates return `ArrayCreateError::ChangedDimensionality`
 - **Breaking**: Make `ArrayMutOps::set_dimension_names()` fallible, validate and persist names, and retain them when converting Zarr V2 arrays to V3
-- **Breaking**: `ArrayCreateError::CodecsCreateError` contains a `CodecCreateError` rather than a `PluginCreateError`, `ArrayCreateError::ChunkGridCreateError` contains a `ChunkGridCreateError`, `ArrayCreateError::DataTypeCreateError` contains a `DataTypeCreateError`, and `ArrayCreateError::ChunkKeyEncodingCreateError` contains a `ChunkKeyEncodingCreateError`
+- **Breaking**: `ArrayCreateError` variants hold the creation error of their extension point rather than a `PluginCreateError`
+  - `CodecsCreateError` holds a `CodecCreateError`, `ChunkGridCreateError` a `ChunkGridCreateError`, `DataTypeCreateError` a `DataTypeCreateError`, `ChunkKeyEncodingCreateError` a `ChunkKeyEncodingCreateError`, and `StorageTransformersCreateError` a `StorageTransformerCreateError`
   - Remove `ArrayCreateError::InvalidSubchunkShape`, superseded by `ChunkGridCreateError`
 - **Breaking**: `ArrayError::{InvalidArraySubset,InvalidChunkSubset}` box their `ArraySubset`, so array results stay small now that subsets are stored inline
 - **Breaking**: Remove the deprecated `_elements` / `_ndarray` method variants of `Array`, array extension traits, and `ChunkCache`; use the generic `store_*` and `retrieve_*` methods with `Vec<T>` or `ndarray::Array<T, D>` instead
@@ -339,6 +340,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 `zarrs_storage` 0.4.5 → 0.5.0 (**Breaking**): `Sync`-prefixed sync storage traits/aliases, `MemoryStore` supports both sync and async (removing `AsyncMemoryStore`), `set`/`set_partial` take `CowBytes`, `MaybeSend`/`MaybeSync` re-exported from `maybe_send_sync`, async traits implemented with `#[maybe_send_sync::async_trait]`; size-query metrics; `zarrs_filesystem` 0.3.14 → 0.4.0 (**Breaking**): rename `FilesystemStore` to `SyncFilesystemStore` (with `FilesystemStore` alias), no per-key serialisation, byte-range fixes
 
+- **Breaking**: Storage transformer creation (`try_create_storage_transformer`, `StorageTransformerTraits::create`, `StorageTransformerChain::from_metadata`, `StorageTransformer[Runtime]Plugin`) returns the new `StorageTransformerCreateError` rather than `PluginCreateError`
 - Fix partial encoding to check whether the storage transformed by the storage transformers of an array supports partial sets, rather than the underlying store
 - Fix `[async_]erase_metadata` to erase array metadata through the storage transformers of the array, consistent with `[async_]store_metadata`
 

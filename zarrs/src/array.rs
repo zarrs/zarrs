@@ -112,7 +112,9 @@ pub use self::element::{Element, ElementError, ElementOwned};
 pub use self::element_order::ElementOrder;
 pub use self::from_array_bytes::FromArrayBytes;
 pub use self::into_array_bytes::IntoArrayBytes;
-pub use self::storage_transformer::{StorageTransformerChain, StorageTransformerTraits};
+pub use self::storage_transformer::{
+    StorageTransformerChain, StorageTransformerCreateError, StorageTransformerTraits,
+};
 pub use self::tensor::{Tensor, TensorError};
 
 /// Convert a [`ChunkShape`] reference to an [`ArrayShape`].
