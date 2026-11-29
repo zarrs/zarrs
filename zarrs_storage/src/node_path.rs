@@ -1,8 +1,7 @@
 use derive_more::Display;
 use thiserror::Error;
 
-use super::NodeName;
-use zarrs_storage::{StorePrefix, StorePrefixError};
+use super::{NodeName, StorePrefix, StorePrefixError};
 
 /// A Zarr hierarchy node path.
 ///

@@ -163,6 +163,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking**: `node::data_key` takes the chunk key as a `&str` and returns `Result<StoreKey, StoreKeyError>`
 - Add `GroupOpenOptions` and `Group::new_with_metadata_opt`
 - Implement `Clone`, `Copy`, `Debug`, and `Default` for `MetadataRetrieveVersion`, and `Copy` for `GroupMetadataOptions`
+- Move `NodeName`, `NodeNameError`, `NodePath`, and `NodePathError` into `zarrs_storage` (re-exported at `zarrs::node`)
 - `NodePath` stores a `String` internally instead of `std::path::PathBuf`, preserving component-wise ordering across platforms
   - Implement `FromStr` for `NodePath`, preserving `TryFrom<&str>` support
 - Retrieve child-node metadata concurrently in asynchronous hierarchy discovery
@@ -340,7 +341,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Storage
 
-`zarrs_storage` 0.4.5 → 0.5.0 (**Breaking**): `Sync`-prefixed sync storage traits/aliases, `MemoryStore` supports both sync and async (removing `AsyncMemoryStore`), `set`/`set_partial` take `CowBytes`, `MaybeSend`/`MaybeSync` re-exported from `maybe_send_sync`, async traits implemented with `#[maybe_send_sync::async_trait]`, byte ranges extracted to `zarrs_byte_range` (re-exported as `zarrs_storage::byte_range`), size-query metrics; `zarrs_filesystem` 0.3.14 → 0.4.0 (**Breaking**): rename `FilesystemStore` to `SyncFilesystemStore` (with `FilesystemStore` alias), no per-key serialisation, byte-range fixes
+`zarrs_storage` 0.4.5 → 0.5.0 (**Breaking**): `Sync`-prefixed sync storage traits/aliases, `MemoryStore` supports both sync and async (removing `AsyncMemoryStore`), `set`/`set_partial` take `CowBytes`, `MaybeSend`/`MaybeSync` re-exported from `maybe_send_sync`, async traits implemented with `#[maybe_send_sync::async_trait]`, byte ranges extracted to `zarrs_byte_range` (re-exported as `zarrs_storage::byte_range`), `NodeName`/`NodePath` moved from `zarrs`, size-query metrics; `zarrs_filesystem` 0.3.14 → 0.4.0 (**Breaking**): rename `FilesystemStore` to `SyncFilesystemStore` (with `FilesystemStore` alias), no per-key serialisation, byte-range fixes
 
 - **Breaking**: Storage transformer creation (`try_create_storage_transformer`, `StorageTransformerTraits::create`, `StorageTransformerChain::from_metadata`, `StorageTransformer[Runtime]Plugin`) returns the new `StorageTransformerCreateError` rather than `PluginCreateError`
 - Fix partial encoding to check whether the storage transformed by the storage transformers of an array supports partial sets, rather than the underlying store

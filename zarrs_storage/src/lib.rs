@@ -21,6 +21,8 @@
 //! - the MIT license [LICENSE-MIT](https://docs.rs/crate/zarrs_storage/latest/source/LICENCE-MIT) or <http://opensource.org/licenses/MIT>, at your option.
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
+mod node_name;
+mod node_path;
 pub mod storage_adapter;
 mod storage_handle;
 mod storage_sync;
@@ -43,6 +45,8 @@ pub mod store_test;
 
 use std::sync::Arc;
 
+pub use node_name::{NodeName, NodeNameError};
+pub use node_path::{NodePath, NodePathError};
 pub use storage_value_io::StorageValueIO;
 pub use store_key::{StoreKey, StoreKeyError, StoreKeys};
 pub use store_prefix::{StorePrefix, StorePrefixError, StorePrefixes};

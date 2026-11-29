@@ -6,11 +6,7 @@
 //!
 //! The [`Node::hierarchy_tree`] function can be used to create a string representation of a the hierarchy below a node.
 
-mod node_name;
-pub use node_name::{NodeName, NodeNameError};
-
-mod node_path;
-pub use node_path::{NodePath, NodePathError};
+pub use zarrs_storage::{NodeName, NodeNameError, NodePath, NodePathError};
 
 mod node_sync;
 pub(crate) use node_sync::get_all_nodes_of;
