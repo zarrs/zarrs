@@ -14,9 +14,8 @@ use zarrs_storage::byte_range::{ByteRange, ByteRangeIterator, InvalidByteRangeEr
 use zarrs_storage::{
     Bytes, CowBytes, MaybeBytes, MultipartCapabilities, MultipartPatch, OffsetBytesIterator,
     StorageError, StoreKey, StoreKeyError, StoreKeys, StoreKeysPrefixes, StorePrefix,
-    StorePrefixes, SyncAtomicRenameStorageTraits, SyncListableStorageTraits,
-    SyncMaybeBytesIterator, SyncMultipartWriter, SyncReadableStorageTraits,
-    SyncWritableStorageTraits, WriteHints, WritePayload,
+    StorePrefixes, SyncListableStorageTraits, SyncMaybeBytesIterator, SyncMultipartWriter,
+    SyncReadableStorageTraits, SyncWritableStorageTraits, WriteHints, WritePayload,
 };
 
 #[cfg(target_os = "linux")]
@@ -809,26 +808,6 @@ impl SyncWritableStorageTraits for SyncFilesystemStore {
 
     fn flush(&self) -> Result<(), StorageError> {
         // Only writes with `WriteDurability::Durable` are durable when they return.
-        Ok(())
-    }
-}
-
-impl SyncAtomicRenameStorageTraits for SyncFilesystemStore {
-    fn rename(&self, source: &StoreKey, destination: &StoreKey) -> Result<(), StorageError> {
-        if source == destination {
-            return Ok(());
-        }
-
-        // The filesystem rename supplies atomicity of the path replacement itself, including across
-        // processes. The handle cache is invalidated first so that a later read opens the renamed
-        // file; a read of either key already in flight may still cache the pre-rename file, which
-        // is why a read must not overlap a rename (see `open_or_cached`).
-        self.invalidate_handle(source);
-        self.invalidate_handle(destination);
-
-        let source_path = self.key_to_fspath(source);
-        let destination_path = self.key_to_fspath(destination);
-        std::fs::rename(source_path, destination_path)?;
         Ok(())
     }
 }

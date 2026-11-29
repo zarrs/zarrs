@@ -32,7 +32,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Implement them with `#[maybe_send_sync::async_trait]`, from a direct `maybe_send_sync` dependency with the `async_trait` feature
   - `AsyncMaybeBytesIterator` is a `LocalBoxStream` where `MaybeSend` does not require `Send`, so stores whose streams are not `Send` are supported there
 - **Breaking**: Prefix synchronous storage traits and type aliases with `Sync` to match their `Async`-prefixed counterparts
-  - Rename `{Readable,Writable,Listable,ReadableWritable,ReadableListable,ReadableWritableListable}Storage[Traits]` to `Sync*`, `AtomicRenameStorageTraits` to `SyncAtomicRenameStorageTraits`, and `MaybeBytesIterator` to `SyncMaybeBytesIterator`
+  - Rename `{Readable,Writable,Listable,ReadableWritable,ReadableListable,ReadableWritableListable}Storage[Traits]` to `Sync*`, and `MaybeBytesIterator` to `SyncMaybeBytesIterator`
 - **Breaking**: Unify `MemoryStore` and `AsyncMemoryStore`: `MemoryStore` now implements `Async{Readable,Writable,Listable}StorageTraits` behind the `async` feature, and `AsyncMemoryStore` is removed
 - **Breaking**: `{Sync,Async}WritableStorageTraits::{set,set_partial}` and `OffsetBytesIterator` take `CowBytes` instead of `Bytes`, so stores can write borrowed data
   - Add the `cowbytes` dependency, re-exported as `zarrs_storage::CowBytes`
@@ -60,6 +60,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `PerformanceMetricsStorageAdapter` counts async erase operations, and `reset` resets `keys_erased`
 - Make sync and async `UsageLogStorageAdapter` output consistent and fix malformed sync `erase_many` log messages
 - Fix compilation of the storage adapter tests in default all-targets checks
+
+### Removed
+- **Breaking**: Remove `AtomicWriteStorageAdapter` and `AtomicRenameStorageTraits` in favour of store-native atomic writes (e.g. `SyncFilesystemStore` atomic writes enabled by default)
 
 ## [0.4.5](https://github.com/zarrs/zarrs/releases/tag/zarrs_storage-v0.4.5) - 2026-07-23
 

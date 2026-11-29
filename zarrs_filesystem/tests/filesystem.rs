@@ -1,12 +1,10 @@
 #![allow(missing_docs, clippy::cast_possible_truncation)]
 
 use std::error::Error;
-use std::sync::Arc;
 
 use zarrs_filesystem::{
     FilesystemStoreOptions, SyncFilesystemStore, WriteAtomicity, WriteDurability,
 };
-use zarrs_storage::storage_adapter::atomic_write::AtomicWriteStorageAdapter;
 use zarrs_storage::{
     Bytes, CowBytes, StoreKey, StorePrefix, SyncListableStorageTraits, SyncReadableStorageTraits,
     SyncWritableStorageTraits, WritePayload,
@@ -161,75 +159,6 @@ fn filesystem_sync_errors() -> Result<(), Box<dyn Error>> {
         store.set(&key, Bytes::from_static(b"value").into())?;
         store.set_partial(&key, 0, Bytes::from_static(b"part").into())?;
     }
-    Ok(())
-}
-
-#[test]
-fn atomic_write_adapter() -> Result<(), Box<dyn Error>> {
-    let path = tempfile::TempDir::new()?;
-    let mut options = FilesystemStoreOptions::default();
-    options.file_handle_cache_size(2);
-    let store = Arc::new(SyncFilesystemStore::new_with_options(path.path(), options)?.sorted());
-    let store = AtomicWriteStorageAdapter::new(store);
-    let key = "a/b".try_into()?;
-    let temporary_key = AtomicWriteStorageAdapter::<SyncFilesystemStore>::temporary_key(&key)?;
-
-    store.set(&key, Bytes::from_static(b"first").into())?;
-    assert_eq!(store.get(&key)?, Some(Bytes::from_static(b"first")));
-    assert!(!store.list()?.contains(&temporary_key));
-
-    store.set(&key, Bytes::from_static(b"second").into())?;
-    assert_eq!(store.get(&key)?, Some(Bytes::from_static(b"second")));
-    assert!(!store.list()?.contains(&temporary_key));
-
-    store.set_partial(&key, 1, Bytes::from_static(b"X").into())?;
-    assert_eq!(store.get(&key)?, Some(Bytes::from_static(b"sXcond")));
-    assert!(!store.list()?.contains(&temporary_key));
-
-    store.set(&temporary_key, Bytes::from_static(b"incomplete").into())?;
-    let error = store
-        .set(&key, Bytes::from_static(b"third").into())
-        .unwrap_err();
-    assert_eq!(
-        error.to_string(),
-        format!("temporary key {temporary_key} already exists")
-    );
-    assert_eq!(store.get(&key)?, Some(Bytes::from_static(b"sXcond")));
-    assert_eq!(
-        store.get(&temporary_key)?,
-        Some(Bytes::from_static(b"incomplete"))
-    );
-
-    let error = store
-        .set(&StoreKey::root(), Bytes::from_static(b"root").into())
-        .unwrap_err();
-    assert_eq!(
-        error.to_string(),
-        "atomic writes do not support the root store key"
-    );
-    assert!(!path.path().join(".tmp").exists());
-    Ok(())
-}
-
-#[test]
-fn atomic_write_adapter_leaves_temporary_key_on_rename_failure() -> Result<(), Box<dyn Error>> {
-    let path = tempfile::TempDir::new()?;
-    let store = Arc::new(SyncFilesystemStore::new(path.path())?.sorted());
-    let adapter = AtomicWriteStorageAdapter::new(store.clone());
-    let key = "a/b".try_into()?;
-    let temporary_key = AtomicWriteStorageAdapter::<SyncFilesystemStore>::temporary_key(&key)?;
-
-    std::fs::create_dir_all(store.key_to_fspath(&key))?;
-
-    assert!(adapter
-        .set(&key, Bytes::from_static(b"replacement").into())
-        .is_err());
-    assert!(store.key_to_fspath(&key).is_dir());
-    assert_eq!(
-        store.get(&temporary_key)?,
-        Some(Bytes::from_static(b"replacement"))
-    );
-    assert!(store.list()?.contains(&temporary_key));
     Ok(())
 }
 
