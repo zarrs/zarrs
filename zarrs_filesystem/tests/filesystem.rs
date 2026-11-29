@@ -666,6 +666,102 @@ fn filesystem_atomic_write_long_file_name() -> Result<(), Box<dyn Error>> {
     let key = StoreKey::new(format!("c/{}", "é".repeat(120)))?;
     store.set(&key, Bytes::from_static(b"value").into())?;
     assert_eq!(store.get(&key)?.unwrap(), Bytes::from_static(b"value"));
+    let mut writer = store.set_multipart(&key)?;
+    writer.write(Bytes::from_static(b"multipart").into())?;
+    writer.finish()?;
+    assert_eq!(store.get(&key)?.unwrap(), Bytes::from_static(b"multipart"));
     assert_eq!(files_on_disk(path.path()).len(), 1);
+    Ok(())
+}
+
+#[test]
+#[cfg_attr(miri, ignore)]
+fn filesystem_multipart() -> Result<(), Box<dyn Error>> {
+    use zarrs_storage::MultipartPatch;
+
+    let path = tempfile::TempDir::new()?;
+    let store = SyncFilesystemStore::new(path.path())?.sorted();
+    let hints = store.write_hints();
+    assert!(hints.multipart.supported);
+    assert_eq!(hints.multipart.patch, MultipartPatch::Anywhere);
+    assert_eq!(hints.multipart.min_part_size, 0);
+    assert!(hints.multipart.preferred_part_size > 0);
+    zarrs_storage::store_test::store_multipart(&store)?;
+    assert_eq!(files_on_disk(path.path()), Vec::<String>::new());
+    Ok(())
+}
+
+#[test]
+#[cfg_attr(miri, ignore)]
+fn filesystem_multipart_staging_file_and_patch_interleaved() -> Result<(), Box<dyn Error>> {
+    let path = tempfile::TempDir::new()?;
+    let mut options = FilesystemStoreOptions::default();
+    options.file_handle_cache_size(4);
+    let store = SyncFilesystemStore::new_with_options(path.path(), options)?.sorted();
+    let key: StoreKey = "a/b".try_into()?;
+    store.set(&key, Bytes::from_static(b"old").into())?;
+    assert_eq!(store.get(&key)?, Some(Bytes::from_static(b"old")));
+
+    // Many parts (> 64 slices) plus patch followed by another write
+    let parts: Vec<Vec<u8>> = (0..200u8).map(|i| vec![i; usize::from(i % 3)]).collect();
+    let mut expected: Vec<u8> = parts.concat();
+    let mut writer = store.set_multipart(&key)?;
+    writer.write_payload(WritePayload::Vectored(
+        parts.iter().map(Into::into).collect(),
+    ))?;
+    writer.patch(0, Bytes::from_static(b"HEAD").into())?;
+    expected[..4].copy_from_slice(b"HEAD");
+    writer.write(Bytes::from_static(b"end").into())?;
+    expected.extend_from_slice(b"end");
+
+    // The staging file is hidden from listing and size, and the old value is intact
+    let files = files_on_disk(path.path());
+    assert_eq!(files.len(), 2);
+    assert!(files
+        .iter()
+        .any(|file| file.starts_with("a/.b.") && file.ends_with(".zarrs.tmp")));
+    assert_eq!(store.list()?, vec![key.clone()]);
+    assert_eq!(store.list_prefix(&"a/".try_into()?)?, vec![key.clone()]);
+    assert_eq!(
+        store.list_dir(&"a/".try_into()?)?.keys(),
+        &vec![key.clone()]
+    );
+    assert_eq!(store.size()?, 3);
+    assert_eq!(store.get(&key)?, Some(Bytes::from_static(b"old")));
+
+    writer.finish()?;
+    assert_eq!(files_on_disk(path.path()), vec!["a/b".to_string()]);
+    assert_eq!(store.get(&key)?, Some(Bytes::from(expected)));
+
+    // Dropping a writer removes the staging file synchronously and leaves the committed value intact
+    let mut dropped = store.set_multipart(&key)?;
+    dropped.write(Bytes::from_static(b"discard").into())?;
+    assert_eq!(files_on_disk(path.path()).len(), 2);
+    drop(dropped);
+    assert_eq!(files_on_disk(path.path()), vec!["a/b".to_string()]);
+    Ok(())
+}
+
+#[test]
+#[cfg_attr(miri, ignore)]
+fn filesystem_multipart_finish_failure_removes_staging_file() -> Result<(), Box<dyn Error>> {
+    let path = tempfile::TempDir::new()?;
+    let store = SyncFilesystemStore::new(path.path())?.sorted();
+    let key: StoreKey = "a/b".try_into()?;
+    std::fs::create_dir_all(store.key_to_fspath(&key).join("c"))?;
+    let mut writer = store.set_multipart(&key)?;
+    writer.write(Bytes::from_static(b"value").into())?;
+    assert!(writer.finish().is_err());
+    assert_eq!(files_on_disk(path.path()), Vec::<String>::new());
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[cfg_attr(miri, ignore)]
+fn direct_io_multipart_unsupported() -> Result<(), Box<dyn Error>> {
+    let store = create_direct_io_fs()?;
+    assert!(!store.write_hints().multipart.supported);
+    zarrs_storage::store_test::store_multipart(&store)?;
     Ok(())
 }

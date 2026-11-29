@@ -8,7 +8,10 @@ use std::sync::Arc;
 
 use zarrs_storage::{StorageError, StoreKey, WritePayload};
 
-use crate::{create_parent_dirs, evict_handle, HandleCache, SyncFilesystemStore, WriteDurability};
+use crate::{
+    create_parent_dirs, evict_handle, ignore_not_found, HandleCache, SyncFilesystemStore,
+    WriteDurability,
+};
 
 /// The suffix of the temporary staging file used by atomic and multipart writes.
 pub(crate) const STAGING_SUFFIX: &str = ".zarrs.tmp";
@@ -71,7 +74,7 @@ pub(crate) fn write_payload_vectored(
 }
 
 /// A unique sibling temporary file `.<name>.<pid>.<counter>.zarrs.tmp` that atomically replaces
-/// the destination on [`commit`](Self::commit), and is unlinked on drop.
+/// the destination on [`commit`](Self::commit), and is unlinked on [`remove`](Self::remove) or drop.
 pub(crate) struct StagingFile {
     // Declared before `path`, so the file is closed before it is unlinked on drop.
     file: File,
@@ -92,6 +95,12 @@ impl StagingPath {
     /// Keep the file at the path, e.g. after it is renamed away.
     fn disarm(mut self) {
         self.armed = false;
+    }
+
+    /// Unlink the file, if it still exists.
+    fn remove(mut self) -> std::io::Result<()> {
+        self.armed = false;
+        ignore_not_found(std::fs::remove_file(&self.path))
     }
 }
 
@@ -175,5 +184,12 @@ impl StagingFile {
         }
         durability.sync_parent_dir(&key_path)?;
         Ok(())
+    }
+
+    /// Close and unlink the staging file.
+    pub(crate) fn remove(self) -> std::io::Result<()> {
+        let Self { file, path, .. } = self;
+        drop(file);
+        path.remove()
     }
 }

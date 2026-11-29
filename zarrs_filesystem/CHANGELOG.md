@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `list`, `list_prefix`, `list_dir`, and `size` exclude `.zarrs.tmp` temporary files, and `size` no longer panics if a file disappears concurrently
   - `set_partial_many` remains in-place and non-atomic
 - Implement `SyncWritableStorageTraits::write_hints` on `SyncFilesystemStore`
+- Implement `SyncWritableStorageTraits::set_multipart` on `SyncFilesystemStore` (when `direct_io` is disabled), staging parts into `.zarrs.tmp` files with vectored writes, arbitrary offset `patch` (`MultipartPatch::Anywhere`), configured durability, and atomic `rename` on `finish`
 
 ### Changed
 - Rename `FilesystemStore` to `SyncFilesystemStore` and keep `FilesystemStore` as an alias

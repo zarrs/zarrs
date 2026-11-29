@@ -12,16 +12,19 @@ use thiserror::Error;
 use walkdir::WalkDir;
 use zarrs_storage::byte_range::{ByteRange, ByteRangeIterator, InvalidByteRangeError};
 use zarrs_storage::{
-    Bytes, CowBytes, MaybeBytes, OffsetBytesIterator, StorageError, StoreKey, StoreKeyError,
-    StoreKeys, StoreKeysPrefixes, StorePrefix, StorePrefixes, SyncAtomicRenameStorageTraits,
-    SyncListableStorageTraits, SyncMaybeBytesIterator, SyncReadableStorageTraits,
+    Bytes, CowBytes, MaybeBytes, MultipartCapabilities, MultipartPatch, OffsetBytesIterator,
+    StorageError, StoreKey, StoreKeyError, StoreKeys, StoreKeysPrefixes, StorePrefix,
+    StorePrefixes, SyncAtomicRenameStorageTraits, SyncListableStorageTraits,
+    SyncMaybeBytesIterator, SyncMultipartWriter, SyncReadableStorageTraits,
     SyncWritableStorageTraits, WriteHints, WritePayload,
 };
 
 #[cfg(target_os = "linux")]
 mod direct_io;
+mod multipart;
 mod staging;
 use lru::LruCache;
+use multipart::{FilesystemMultipartWriter, MULTIPART_PREFERRED_PART_SIZE};
 use positioned_io::{RandomAccessFile, ReadAt, WriteAt};
 use staging::{is_staging_file, StagingFile};
 use std::fs::OpenOptions;
@@ -117,6 +120,13 @@ fn dir_or_current(dir: &Path) -> &Path {
     }
 }
 
+pub(crate) fn ignore_not_found(result: std::io::Result<()>) -> std::io::Result<()> {
+    match result {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    }
+}
+
 #[cfg(unix)]
 fn sync_dir(dir: &Path) -> std::io::Result<()> {
     std::fs::File::open(dir_or_current(dir))?.sync_all()
@@ -178,7 +188,7 @@ pub enum WriteAtomicity {
     /// Fewest metadata operations (no rename), but a failed write or a crash can leave a partly
     /// written value.
     None,
-    /// Replace whole values (`set`, `set_payload`) atomically.
+    /// Replace whole values (`set`, `set_payload`, multipart writes) atomically.
     ///
     /// Partial writes ([`SyncWritableStorageTraits::set_partial_many`]) stay in place and
     /// non-atomic.
@@ -738,9 +748,28 @@ impl SyncWritableStorageTraits for SyncFilesystemStore {
     }
 
     fn write_hints(&self) -> WriteHints {
+        let multipart = if self.options.direct_io {
+            MultipartCapabilities::default()
+        } else {
+            MultipartCapabilities::default()
+                .with_supported(true)
+                .with_patch(MultipartPatch::Anywhere)
+                .with_min_part_size(0)
+                .with_preferred_part_size(MULTIPART_PREFERRED_PART_SIZE)
+        };
         WriteHints::default()
             .with_supports_set_partial(true)
             .with_atomic_replace(self.options.write_atomicity != WriteAtomicity::None)
+            .with_multipart(multipart)
+    }
+
+    fn set_multipart(&self, key: &StoreKey) -> Result<Box<dyn SyncMultipartWriter>, StorageError> {
+        if self.options.direct_io {
+            return Err(StorageError::Unsupported(
+                "multipart writes are not supported with direct I/O".to_string(),
+            ));
+        }
+        Ok(Box::new(FilesystemMultipartWriter::new(self, key)?))
     }
 
     fn flush(&self) -> Result<(), StorageError> {
