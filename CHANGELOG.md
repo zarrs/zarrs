@@ -167,6 +167,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Add `NodePath::as_utf8_path()` for direct access to `camino::Utf8Path`
   - Implement `FromStr` for `NodePath`, preserving `TryFrom<&str>` support
 - Retrieve child-node metadata concurrently in asynchronous hierarchy discovery
+- Fix `Hierarchy::tree_of` listing sibling nodes that share a name prefix (e.g. `/ab` under `/a`)
 
 ### Codecs
 
