@@ -10,7 +10,7 @@ use super::{
     MaybeBytes, StorageError, StoreKey, StorePrefix, SyncListableStorageTraits,
     SyncMaybeBytesIterator, SyncReadableStorageTraits, SyncWritableStorageTraits,
 };
-use crate::{OffsetBytesIterator, WritePayload};
+use crate::{OffsetBytesIterator, WriteHints, WritePayload};
 
 /// A storage handle.
 ///
@@ -125,6 +125,10 @@ impl<TStorage: ?Sized + SyncWritableStorageTraits> SyncWritableStorageTraits
     fn supports_set_partial(&self) -> bool {
         self.0.supports_set_partial()
     }
+
+    fn write_hints(&self) -> WriteHints {
+        self.0.write_hints()
+    }
 }
 
 #[cfg(feature = "async")]
@@ -224,6 +228,10 @@ impl<TStorage: ?Sized + AsyncWritableStorageTraits> AsyncWritableStorageTraits
 
     fn supports_set_partial(&self) -> bool {
         self.0.supports_set_partial()
+    }
+
+    fn write_hints(&self) -> WriteHints {
+        self.0.write_hints()
     }
 }
 

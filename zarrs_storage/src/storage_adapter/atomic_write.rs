@@ -5,7 +5,7 @@ use std::sync::Arc;
 use crate::{
     CowBytes, OffsetBytesIterator, StorageError, StoreKey, StoreKeys, StoreKeysPrefixes,
     StorePrefix, SyncAtomicRenameStorageTraits, SyncListableStorageTraits, SyncMaybeBytesIterator,
-    SyncReadableStorageTraits, SyncWritableStorageTraits, WritePayload,
+    SyncReadableStorageTraits, SyncWritableStorageTraits, WriteHints, WritePayload,
 };
 
 /// A storage adapter that writes complete values to a temporary key before atomically renaming
@@ -153,6 +153,10 @@ impl<
 
     fn supports_set_partial(&self) -> bool {
         false
+    }
+
+    fn write_hints(&self) -> WriteHints {
+        WriteHints::default().with_atomic_replace(true)
     }
 }
 

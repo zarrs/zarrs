@@ -305,3 +305,101 @@ fn adapters_forward_set_payload() {
         assert_eq!(bytes, &[1, 2, 3]);
     }
 }
+
+#[test]
+fn adapters_forward_write_hints() {
+    use std::sync::Mutex;
+    use zarrs_storage::storage_adapter::performance_metrics::PerformanceMetricsStorageAdapter;
+    use zarrs_storage::{
+        AsyncWritableStorageTraits, CowBytes, MultipartCapabilities, MultipartPatch,
+        OffsetBytesIterator, StorageHandle, StorePrefix, SyncWritableStorageTraits, WriteHints,
+    };
+
+    struct HintedStore(WriteHints);
+
+    impl SyncWritableStorageTraits for HintedStore {
+        fn set(&self, _key: &StoreKey, _value: CowBytes<'_>) -> Result<(), StorageError> {
+            Ok(())
+        }
+        fn set_partial_many<'a>(
+            &'a self,
+            _key: &StoreKey,
+            _offset_values: OffsetBytesIterator<'a>,
+        ) -> Result<(), StorageError> {
+            Ok(())
+        }
+        fn erase(&self, _key: &StoreKey) -> Result<(), StorageError> {
+            Ok(())
+        }
+        fn erase_prefix(&self, _prefix: &StorePrefix) -> Result<(), StorageError> {
+            Ok(())
+        }
+        fn supports_set_partial(&self) -> bool {
+            self.0.supports_set_partial
+        }
+        fn write_hints(&self) -> WriteHints {
+            self.0
+        }
+    }
+
+    #[maybe_send_sync::async_trait]
+    impl AsyncWritableStorageTraits for HintedStore {
+        async fn set(&self, _key: &StoreKey, _value: CowBytes<'_>) -> Result<(), StorageError> {
+            Ok(())
+        }
+        async fn set_partial_many<'a>(
+            &'a self,
+            _key: &StoreKey,
+            _offset_values: OffsetBytesIterator<'a>,
+        ) -> Result<(), StorageError> {
+            Ok(())
+        }
+        async fn erase(&self, _key: &StoreKey) -> Result<(), StorageError> {
+            Ok(())
+        }
+        async fn erase_prefix(&self, _prefix: &StorePrefix) -> Result<(), StorageError> {
+            Ok(())
+        }
+        fn supports_set_partial(&self) -> bool {
+            self.0.supports_set_partial
+        }
+        fn write_hints(&self) -> WriteHints {
+            self.0
+        }
+    }
+
+    let expected = WriteHints::default()
+        .with_supports_set_partial(true)
+        .with_atomic_replace(true)
+        .with_multipart(
+            MultipartCapabilities::default()
+                .with_supported(true)
+                .with_patch(MultipartPatch::Prefix(5 * 1024 * 1024))
+                .with_min_part_size(5 * 1024 * 1024)
+                .with_preferred_part_size(8 * 1024 * 1024),
+        );
+    let inner = Arc::new(HintedStore(expected));
+
+    let handle = StorageHandle::new(inner.clone());
+    assert_eq!(SyncWritableStorageTraits::write_hints(&handle), expected);
+    assert_eq!(AsyncWritableStorageTraits::write_hints(&handle), expected);
+
+    let metrics = PerformanceMetricsStorageAdapter::new(inner.clone());
+    assert_eq!(SyncWritableStorageTraits::write_hints(&metrics), expected);
+    assert_eq!(AsyncWritableStorageTraits::write_hints(&metrics), expected);
+
+    let usage = UsageLogStorageAdapter::new(
+        inner.clone(),
+        Arc::new(Mutex::new(Vec::<u8>::new())),
+        String::new,
+    );
+    assert_eq!(SyncWritableStorageTraits::write_hints(&usage), expected);
+    assert_eq!(AsyncWritableStorageTraits::write_hints(&usage), expected);
+
+    let s2a = SyncToAsyncStorageAdapter::new(inner.clone(), TokioSpawnBlocking);
+    assert_eq!(s2a.write_hints(), expected);
+
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let a2s = AsyncToSyncStorageAdapter::new(inner, TokioBlockOn(rt));
+    assert_eq!(a2s.write_hints(), expected);
+}

@@ -14,7 +14,7 @@ use crate::{
 use crate::{
     Bytes, CowBytes, MaybeBytes, MaybeSend, MaybeSync, OffsetBytesIterator, StorageError, StoreKey,
     StoreKeys, StoreKeysPrefixes, StorePrefix, SyncListableStorageTraits, SyncMaybeBytesIterator,
-    SyncReadableStorageTraits, SyncWritableStorageTraits, WritePayload,
+    SyncReadableStorageTraits, SyncWritableStorageTraits, WriteHints, WritePayload,
 };
 
 /// This trait combines `Write`, `MaybeSend`, and `MaybeSync`
@@ -302,6 +302,10 @@ impl<TStorage: ?Sized + SyncWritableStorageTraits> SyncWritableStorageTraits
     fn supports_set_partial(&self) -> bool {
         self.storage.supports_set_partial()
     }
+
+    fn write_hints(&self) -> WriteHints {
+        self.storage.write_hints()
+    }
 }
 
 #[cfg(feature = "async")]
@@ -529,6 +533,10 @@ impl<TStorage: ?Sized + AsyncWritableStorageTraits> AsyncWritableStorageTraits
 
     fn supports_set_partial(&self) -> bool {
         self.storage.supports_set_partial()
+    }
+
+    fn write_hints(&self) -> WriteHints {
+        self.storage.write_hints()
     }
 }
 

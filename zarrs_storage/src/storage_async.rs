@@ -10,7 +10,9 @@ use super::{
     StorePrefixes,
 };
 use crate::byte_range::ByteRange;
-use crate::{AsyncMaybeBytesIterator, CowBytes, MaybeBytes, OffsetBytesIterator, WritePayload};
+use crate::{
+    AsyncMaybeBytesIterator, CowBytes, MaybeBytes, OffsetBytesIterator, WriteHints, WritePayload,
+};
 
 /// Async readable storage traits.
 #[cfg_attr(feature = "async", maybe_send_sync::async_trait)]
@@ -236,6 +238,14 @@ pub trait AsyncWritableStorageTraits: MaybeSend + MaybeSync {
     /// If this returns `true`, the store can efficiently handle `set_partial` and `set_partial_many` operations.
     /// If this returns `false`, partial sets will fall back to a full read and write operation.
     fn supports_set_partial(&self) -> bool;
+
+    /// Returns consolidated write and multipart capabilities of this store.
+    fn write_hints(&self) -> WriteHints {
+        WriteHints {
+            supports_set_partial: self.supports_set_partial(),
+            ..Default::default()
+        }
+    }
 }
 
 /// A supertrait of [`AsyncReadableStorageTraits`] and [`AsyncWritableStorageTraits`].

@@ -16,7 +16,7 @@ use crate::{
 use crate::{
     Bytes, CowBytes, MaybeBytes, OffsetBytesIterator, StorageError, StoreKey, StoreKeys,
     StoreKeysPrefixes, StorePrefix, SyncListableStorageTraits, SyncMaybeBytesIterator,
-    SyncReadableStorageTraits, SyncWritableStorageTraits,
+    SyncReadableStorageTraits, SyncWritableStorageTraits, WriteHints,
 };
 
 /// An in-memory store.
@@ -167,6 +167,12 @@ impl SyncWritableStorageTraits for MemoryStore {
     fn supports_set_partial(&self) -> bool {
         true
     }
+
+    fn write_hints(&self) -> WriteHints {
+        WriteHints::default()
+            .with_supports_set_partial(true)
+            .with_atomic_replace(true)
+    }
 }
 
 impl SyncListableStorageTraits for MemoryStore {
@@ -294,6 +300,10 @@ impl AsyncWritableStorageTraits for MemoryStore {
 
     fn supports_set_partial(&self) -> bool {
         true
+    }
+
+    fn write_hints(&self) -> WriteHints {
+        SyncWritableStorageTraits::write_hints(self)
     }
 }
 

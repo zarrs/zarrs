@@ -12,7 +12,7 @@ use crate::{
 use crate::{
     Bytes, CowBytes, MaybeBytes, OffsetBytesIterator, StorageError, StoreKey, StoreKeys,
     StoreKeysPrefixes, StorePrefix, SyncListableStorageTraits, SyncMaybeBytesIterator,
-    SyncReadableStorageTraits, SyncWritableStorageTraits, WritePayload,
+    SyncReadableStorageTraits, SyncWritableStorageTraits, WriteHints, WritePayload,
 };
 
 /// The performance metrics storage transformer. Accumulates metrics, such as bytes read and written.
@@ -227,6 +227,10 @@ impl<TStorage: ?Sized + SyncWritableStorageTraits> SyncWritableStorageTraits
     fn supports_set_partial(&self) -> bool {
         self.storage.supports_set_partial()
     }
+
+    fn write_hints(&self) -> WriteHints {
+        self.storage.write_hints()
+    }
 }
 
 #[cfg(feature = "async")]
@@ -362,6 +366,10 @@ impl<TStorage: ?Sized + AsyncWritableStorageTraits> AsyncWritableStorageTraits
 
     fn supports_set_partial(&self) -> bool {
         self.storage.supports_set_partial()
+    }
+
+    fn write_hints(&self) -> WriteHints {
+        self.storage.write_hints()
     }
 }
 

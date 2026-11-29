@@ -11,7 +11,7 @@ use crate::{
     AsyncListableStorageTraits, AsyncMaybeBytesIterator, AsyncReadableStorageTraits,
     AsyncWritableStorageTraits, Bytes, CowBytes, MaybeSend, MaybeSync, OffsetBytesIterator,
     StorageError, StoreKey, StoreKeys, StoreKeysPrefixes, StorePrefix, SyncListableStorageTraits,
-    SyncReadableStorageTraits, SyncWritableStorageTraits, WritePayload,
+    SyncReadableStorageTraits, SyncWritableStorageTraits, WriteHints, WritePayload,
 };
 
 /// Trait for spawning synchronous work onto an asynchronous runtime.
@@ -230,5 +230,9 @@ impl<
 
     fn supports_set_partial(&self) -> bool {
         self.storage.supports_set_partial()
+    }
+
+    fn write_hints(&self) -> WriteHints {
+        self.storage.write_hints()
     }
 }

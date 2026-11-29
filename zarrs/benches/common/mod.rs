@@ -16,7 +16,7 @@ use zarrs::storage::{
     StorePrefix, SyncListableStorageTraits, SyncMaybeBytesIterator, SyncReadableStorageTraits,
     SyncWritableStorageTraits,
 };
-use zarrs_storage::{CowBytes, WritePayload};
+use zarrs_storage::{CowBytes, WriteHints, WritePayload};
 
 /// A storage adapter that adds a fixed latency to every read and write request.
 ///
@@ -176,6 +176,10 @@ impl<TStorage: ?Sized + SyncWritableStorageTraits> SyncWritableStorageTraits
     fn supports_set_partial(&self) -> bool {
         self.storage.supports_set_partial()
     }
+
+    fn write_hints(&self) -> WriteHints {
+        self.storage.write_hints()
+    }
 }
 
 #[cfg(feature = "async")]
@@ -268,6 +272,10 @@ impl<TStorage: ?Sized + AsyncWritableStorageTraits> AsyncWritableStorageTraits
 
     fn supports_set_partial(&self) -> bool {
         self.storage.supports_set_partial()
+    }
+
+    fn write_hints(&self) -> WriteHints {
+        self.storage.write_hints()
     }
 }
 

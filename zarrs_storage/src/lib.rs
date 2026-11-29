@@ -21,6 +21,7 @@
 //! - the MIT license [LICENSE-MIT](https://docs.rs/crate/zarrs_storage/latest/source/LICENCE-MIT) or <http://opensource.org/licenses/MIT>, at your option.
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
+mod hints;
 mod node_name;
 mod node_path;
 pub mod storage_adapter;
@@ -35,6 +36,7 @@ mod write_payload;
 pub mod byte_range;
 use byte_range::{ByteOffset, InvalidByteRangeError};
 pub use cowbytes::CowBytes;
+pub use hints::{MultipartCapabilities, MultipartPatch, WriteHints};
 pub use maybe_send_sync::{MaybeSend, MaybeSync};
 pub use write_payload::WritePayload;
 
