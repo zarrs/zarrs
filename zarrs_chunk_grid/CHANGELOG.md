@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Add `ContiguousLinearisedIndices::new_strided` for the contiguous runs of a strided grid of elements (e.g. a transposed or column-major layout), returning `StridedIndicesError` on element-count or index overflow
 - Implement `Clone` for `ContiguousIndices[Into]Iterator`, `LinearisedIndices[Into]Iterator` and `ContiguousLinearisedIndices[Into]Iterator`
 - Implement `Debug`, `PartialEq`, and `Eq` for `LinearisedIndices` and `ContiguousLinearisedIndices`
+- Add a default `rayon` feature gating `ParIndicesIterator`, `ParIndicesIntoIterator`, `ChunkGridTraits::par_iter_chunk_indices`, and the `IntoParallelIterator` / `IntoParallelRefIterator` implementations on `Indices`
 
 ### Changed
 - **Breaking**: `ArrayIndices` is a `TinyVec<[u64; 4]>` rather than a `Vec<u64>`, and `ArrayIndicesTinyVec` is removed

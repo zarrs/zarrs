@@ -12,7 +12,10 @@
 //! [`contiguous_linearised_indices`](crate::ArraySubset::contiguous_linearised_indices) or [`contiguous_linearised_indices`](crate::Indexer::iter_contiguous_linearised_indices).
 //!
 //! All iterators support [`into_iter()`](IntoIterator::into_iter) ([`IntoIterator`]).
-//! The [`Indices`] iterator also supports [`rayon`]'s [`into_par_iter()`](rayon::iter::IntoParallelIterator::into_par_iter) ([`IntoParallelIterator`](rayon::iter::IntoParallelIterator)).
+#![cfg_attr(
+    feature = "rayon",
+    doc = "The [`Indices`] iterator also supports [`rayon`]'s [`into_par_iter()`](rayon::iter::IntoParallelIterator::into_par_iter) ([`IntoParallelIterator`](rayon::iter::IntoParallelIterator))."
+)]
 
 mod contiguous_indices_iterator;
 mod contiguous_linearised_indices_iterator;
@@ -28,9 +31,9 @@ pub use contiguous_linearised_indices_iterator::{
     ContiguousLinearisedIndices, ContiguousLinearisedIndicesIntoIterator,
     ContiguousLinearisedIndicesIterator,
 };
-pub use indices_iterator::{
-    Indices, IndicesIntoIterator, IndicesIterator, ParIndicesIntoIterator, ParIndicesIterator,
-};
+pub use indices_iterator::{Indices, IndicesIntoIterator, IndicesIterator};
+#[cfg(feature = "rayon")]
+pub use indices_iterator::{ParIndicesIntoIterator, ParIndicesIterator};
 pub use linearised_indices_iterator::{
     LinearisedIndices, LinearisedIndicesIntoIterator, LinearisedIndicesIterator,
 };
@@ -39,6 +42,7 @@ pub use strided_indices::StridedIndicesError;
 #[cfg(test)]
 mod tests {
     use crate::ArrayIndices;
+    #[cfg(feature = "rayon")]
     use rayon::iter::{IntoParallelIterator, IntoParallelRefIterator, ParallelIterator};
 
     use super::{ContiguousLinearisedIndices, StridedIndicesError};
@@ -65,11 +69,14 @@ mod tests {
             ArrayIndices::Heap(vec![2, 2]),
         ];
         assert_eq!(indices.iter().collect::<Vec<_>>(), expected);
-        assert_eq!(indices.par_iter().collect::<Vec<_>>(), expected);
-        assert_eq!(indices.par_iter().collect::<Vec<_>>(), expected);
         assert_eq!(indices.clone().into_iter().collect::<Vec<_>>(), expected);
-        assert_eq!((&indices).into_par_iter().collect::<Vec<_>>(), expected);
-        assert_eq!(indices.into_par_iter().collect::<Vec<_>>(), expected);
+        #[cfg(feature = "rayon")]
+        {
+            assert_eq!(indices.par_iter().collect::<Vec<_>>(), expected);
+            assert_eq!(indices.par_iter().collect::<Vec<_>>(), expected);
+            assert_eq!((&indices).into_par_iter().collect::<Vec<_>>(), expected);
+            assert_eq!(indices.into_par_iter().collect::<Vec<_>>(), expected);
+        }
     }
 
     #[test]
@@ -238,6 +245,7 @@ mod tests {
     /// Every iterator matches enumerating the elements of random subsets without an iterator.
     #[test]
     fn array_subset_iters_match_brute_force() {
+        #[cfg(feature = "rayon")]
         use rayon::iter::IndexedParallelIterator;
 
         // A linear congruential generator, for reproducible pseudo-random cases
@@ -284,6 +292,7 @@ mod tests {
                 indices.clone().into_iter().collect::<Vec<_>>(),
                 expected_indices
             );
+            #[cfg(feature = "rayon")]
             assert_eq!(
                 indices.par_iter().with_max_len(1).collect::<Vec<_>>(),
                 expected_indices

@@ -93,7 +93,7 @@ simd-adler32 = { version = "0.3.7", optional = true }
 itoa = "1.0.15"
 log = "0.4.28"
 base64 = "0.23.1"
-zarrs_chunk_grid.workspace = true
+zarrs_chunk_grid = { workspace = true, features = ["rayon"] }
 zarrs_codec.workspace = true
 zstd = { version = "0.14.4", features = ["experimental"], optional = true } # experimental: bulk decompression bounds
 

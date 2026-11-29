@@ -6,6 +6,7 @@
 //!  - the MIT license [LICENSE-MIT](https://docs.rs/crate/zarrs_chunk_grid/latest/source/LICENCE-MIT) or <http://opensource.org/licenses/MIT>, at your option.
 //!
 //! Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in the work by you, as defined in the Apache-2.0 license, shall be dual licensed as above, without any additional terms or conditions.
+#![cfg_attr(docsrs, feature(doc_cfg))]
 
 mod array_subset_traits;
 pub use array_subset_traits::ArraySubsetTraits;
@@ -43,7 +44,9 @@ pub(crate) fn zero_indices(len: usize) -> ArrayIndices {
 
 use std::num::NonZeroU64;
 
-use iterators::{IndicesIntoIterator, ParIndicesIntoIterator};
+use iterators::IndicesIntoIterator;
+#[cfg(feature = "rayon")]
+use iterators::ParIndicesIntoIterator;
 
 use zarrs_metadata::Configuration;
 use zarrs_metadata::v3::MetadataV3;
@@ -479,6 +482,7 @@ pub unsafe trait ChunkGridTraits:
     }
 
     /// Return a parallel iterator over the chunk indices of the chunk grid.
+    #[cfg(feature = "rayon")]
     fn par_iter_chunk_indices(&self) -> ParIndicesIntoIterator {
         let shape = self.grid_shape();
         let n_chunks = shape.iter().product::<u64>();

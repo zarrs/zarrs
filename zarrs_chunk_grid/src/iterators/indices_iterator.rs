@@ -1,6 +1,8 @@
 use std::iter::FusedIterator;
 
+#[cfg(feature = "rayon")]
 use rayon::iter::plumbing::{Consumer, Producer, ProducerCallback, UnindexedConsumer, bridge};
+#[cfg(feature = "rayon")]
 use rayon::iter::{
     IndexedParallelIterator, IntoParallelIterator, IntoParallelRefIterator, ParallelIterator,
 };
@@ -87,6 +89,7 @@ impl<'a> IntoIterator for &'a Indices {
     }
 }
 
+#[cfg(feature = "rayon")]
 impl<'a> IntoParallelRefIterator<'a> for &'a Indices {
     type Item = ArrayIndices;
     type Iter = ParIndicesIterator<'a>;
@@ -99,6 +102,7 @@ impl<'a> IntoParallelRefIterator<'a> for &'a Indices {
     }
 }
 
+#[cfg(feature = "rayon")]
 impl<'a> IntoParallelIterator for &'a Indices {
     type Item = ArrayIndices;
     type Iter = ParIndicesIterator<'a>;
@@ -120,6 +124,7 @@ impl IntoIterator for Indices {
     }
 }
 
+#[cfg(feature = "rayon")]
 impl IntoParallelIterator for Indices {
     type Item = ArrayIndices;
     type Iter = ParIndicesIntoIterator;
@@ -279,6 +284,7 @@ impl_indices_iterator!(IndicesIntoIterator);
 /// Parallel indices iterator.
 ///
 /// See [`Indices`].
+#[cfg(feature = "rayon")]
 pub struct ParIndicesIterator<'a> {
     pub(crate) subset: &'a ArraySubset,
     pub(crate) range: std::ops::Range<usize>,
@@ -287,11 +293,13 @@ pub struct ParIndicesIterator<'a> {
 /// Parallel indices iterator.
 ///
 /// See [`Indices`].
+#[cfg(feature = "rayon")]
 pub struct ParIndicesIntoIterator {
     pub(crate) subset: ArraySubset,
     pub(crate) range: std::ops::Range<usize>,
 }
 
+#[cfg(feature = "rayon")]
 macro_rules! impl_par_chunks_iterator {
     ($iterator_type:ty) => {
         impl ParallelIterator for $iterator_type {
@@ -325,9 +333,12 @@ macro_rules! impl_par_chunks_iterator {
     };
 }
 
+#[cfg(feature = "rayon")]
 impl_par_chunks_iterator!(ParIndicesIterator<'_>);
+#[cfg(feature = "rayon")]
 impl_par_chunks_iterator!(ParIndicesIntoIterator);
 
+#[cfg(feature = "rayon")]
 impl<'a> Producer for ParIndicesIterator<'a> {
     type Item = ArrayIndices;
     type IntoIter = IndicesIterator<'a>;
@@ -349,6 +360,7 @@ impl<'a> Producer for ParIndicesIterator<'a> {
     }
 }
 
+#[cfg(feature = "rayon")]
 impl Producer for ParIndicesIntoIterator {
     type Item = ArrayIndices;
     type IntoIter = IndicesIntoIterator;
@@ -386,6 +398,7 @@ mod tests {
         assert_eq!(iter.next(), Some(ArrayIndices::Heap(vec![2, 5])));
         assert_eq!(iter.next(), None);
 
+        #[cfg(feature = "rayon")]
         assert_eq!(
             indices.into_par_iter().map(|v| v[0] + v[1]).sum::<u64>(),
             22
