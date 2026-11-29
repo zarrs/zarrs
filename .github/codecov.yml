@@ -64,3 +64,7 @@ component_management:
       name: zarrs_storage
       paths:
         - zarrs_storage/**
+    - component_id: zarrs_storage_transformer
+      name: zarrs_storage_transformer
+      paths:
+        - zarrs_storage_transformer/**

@@ -3,14 +3,13 @@
 use derive_more::From;
 
 use super::{StorageTransformer, StorageTransformerCreateError, try_create_storage_transformer};
-use crate::node::NodePath;
 use zarrs_metadata::v3::MetadataV3;
 #[cfg(feature = "async")]
 use zarrs_storage::{
     AsyncListableStorage, AsyncReadableStorage, AsyncReadableWritableStorage, AsyncWritableStorage,
 };
 use zarrs_storage::{
-    StorageError, SyncListableStorage, SyncReadableStorage, SyncReadableWritableStorage,
+    NodePath, StorageError, SyncListableStorage, SyncReadableStorage, SyncReadableWritableStorage,
     SyncWritableStorage,
 };
 

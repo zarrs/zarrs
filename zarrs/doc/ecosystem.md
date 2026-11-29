@@ -29,6 +29,8 @@ A hierarchical overview of these crates can be found in the [The `zarrs` Book].
   - Re-exports items under [`zarrs::array`](crate::array) and [`zarrs::array::codec`](crate::array::codec).
 - [`zarrs_data_type`]: The data type extension API.
   - Re-exports items under [`zarrs::array`](crate::array) and [`zarrs::array::data_type`](crate::array::data_type).
+- [`zarrs_storage_transformer`]: The storage transformer extension API.
+  - Re-exports [`zarrs::array::storage_transformer`](crate::array::storage_transformer).
 
 #### Stores
 - [`zarrs_filesystem`]: A filesystem store.
@@ -69,6 +71,7 @@ A hierarchical overview of these crates can be found in the [The `zarrs` Book].
 [`zarrs_plugin`]: https://docs.rs/zarrs_plugin/latest/zarrs_plugin/
 [`zarrs_registry`]: https://docs.rs/zarrs_registry/latest/zarrs_registry/
 [`zarrs_storage`]: https://docs.rs/zarrs_storage/latest/zarrs_storage/
+[`zarrs_storage_transformer`]: https://docs.rs/zarrs_storage_transformer/latest/zarrs_storage_transformer/
 [`zarrs_filesystem`]: https://docs.rs/zarrs_filesystem/latest/zarrs_filesystem/
 [`zarrs_http`]: https://docs.rs/zarrs_http/latest/zarrs_http/
 [`zarrs_object_store`]: https://docs.rs/zarrs_object_store/latest/zarrs_object_store/

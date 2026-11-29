@@ -13,6 +13,7 @@ members = [
     "zarrs_metadata_ext",
     "zarrs_plugin",
     "zarrs_storage",
+    "zarrs_storage_transformer",
     "zarrs_filesystem",
     "zarrs_conformance",
     "zarrs_regression_testing",
@@ -81,6 +82,10 @@ path = "zarrs_plugin"
 [workspace.dependencies.zarrs_storage]
 version = "0.5.0"
 path = "zarrs_storage"
+
+[workspace.dependencies.zarrs_storage_transformer]
+version = "0.1.0"
+path = "zarrs_storage_transformer"
 
 [workspace.dependencies.zarrs_filesystem]
 version = "0.4.0"
