@@ -31,6 +31,7 @@ futures = { version = "0.3.29", optional = true }
 itertools = "0.15.0"
 maybe_send_sync.workspace = true
 thiserror.workspace = true
+zarrs_byte_range.workspace = true
 
 [dev-dependencies]
 chrono = "0.4"

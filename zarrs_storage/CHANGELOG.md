@@ -37,6 +37,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `MemoryStore` and `StorageHandle` implement `get_partial` directly, rather than through `get_partial_many` (which allocates an iterator of byte ranges and of values)
 - Avoid copying partially written values in `UsageLogStorageAdapter::set_partial_many`
 - Reserve capacity for byte-range extraction, concatenation, and sync/async adapter result collections
+- Move byte range types and extraction utilities into the `zarrs_byte_range` crate, re-exported as `zarrs_storage::byte_range`
 - Bump `itertools` to 0.15.0
 - Remove the `unsafe_cell_slice` dependency
 

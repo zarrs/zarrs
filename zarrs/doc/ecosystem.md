@@ -17,6 +17,8 @@ A hierarchical overview of these crates can be found in the [The `zarrs` Book].
   - Re-exports [`zarrs::metadata_ext`](crate::metadata_ext).
 - [`zarrs_plugin`]: The plugin API.
   - Re-exports [`zarrs::plugin`](crate::plugin).
+- [`zarrs_byte_range`]: Byte range types and extraction utilities.
+  - Re-exports [`zarrs::storage::byte_range`](crate::storage::byte_range).
 - [`zarrs_storage`]: The storage API.
   - Re-exports [`zarrs::storage`](crate::storage).
 - [`zarrs_chunk_grid`]: The chunk grid extension API.
@@ -58,6 +60,7 @@ A hierarchical overview of these crates can be found in the [The `zarrs` Book].
 [The `zarrs` Book]: https://book.zarrs.dev
 
 [`zarrs`]: https://docs.rs/zarrs/latest/zarrs/
+[`zarrs_byte_range`]: https://docs.rs/zarrs_byte_range/latest/zarrs_byte_range/
 [`zarrs_chunk_grid`]: https://docs.rs/zarrs_chunk_grid/latest/zarrs_chunk_grid/
 [`zarrs_codec`]: https://docs.rs/zarrs_codec/latest/zarrs_codec/
 [`zarrs_data_type`]: https://docs.rs/zarrs_data_type/latest/zarrs_data_type/

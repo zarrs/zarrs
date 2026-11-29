@@ -4,6 +4,7 @@ resolver = "2"
 
 members = [
     "zarrs",
+    "zarrs_byte_range",
     "zarrs_chunk_grid",
     "zarrs_chunk_key_encoding",
     "zarrs_codec",
@@ -44,6 +45,10 @@ missing_panics_doc = "warn"
 missing_errors_doc = "warn"
 # wildcard_enum_match_arm = "warn"
 single_range_in_vec_init = "allow"
+
+[workspace.dependencies.zarrs_byte_range]
+version = "0.1.0"
+path = "zarrs_byte_range"
 
 [workspace.dependencies.zarrs_chunk_grid]
 version = "0.6.0"

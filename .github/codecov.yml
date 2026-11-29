@@ -24,6 +24,10 @@ component_management:
       name: zarrs
       paths:
         - zarrs/**
+    - component_id: zarrs_byte_range
+      name: zarrs_byte_range
+      paths:
+        - zarrs_byte_range/**
     - component_id: zarrs_chunk_grid
       name: zarrs_chunk_grid
       paths:
