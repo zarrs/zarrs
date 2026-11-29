@@ -1,5 +1,92 @@
 //! Storage capability and optimization hints.
 
+/// How nearby byte ranges of the same key should be coalesced and large spans split.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
+pub struct ReadCoalescing {
+    /// Maximum byte gap between adjacent ranges that may be merged into one request.
+    pub max_gap: u64,
+    /// Maximum total byte length of a coalesced range request.
+    pub max_coalesced_bytes: u64,
+}
+
+impl ReadCoalescing {
+    /// Create a new [`ReadCoalescing`] hint.
+    #[must_use]
+    pub const fn new(max_gap: u64, max_coalesced_bytes: u64) -> Self {
+        Self {
+            max_gap,
+            max_coalesced_bytes,
+        }
+    }
+}
+
+/// Consolidated read capability and optimization hints of a store.
+#[non_exhaustive]
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Default)]
+pub struct ReadHints {
+    /// True if `get_partial` / `get_partial_many` avoids reading the whole value.
+    pub supports_get_partial: bool,
+    /// True if partial reads return `total_size` without extra I/O.
+    pub reports_size_on_partial_read: bool,
+    /// True if conditional `if_match` reads are supported for multi-request snapshot consistency.
+    pub supports_conditional_read: bool,
+    /// Optional range coalescing hint (e.g. 4 KiB / 16 MiB local FS; 64 KiB / 16 MiB object stores; `None` in memory).
+    pub coalescing: Option<ReadCoalescing>,
+    /// Minimum decoded chunk size (bytes) at which ranged parallel whole-chunk reads are worthwhile.
+    ///
+    /// `None` disables ranged whole-chunk reads (e.g. `MemoryStore`).
+    pub ranged_read_min_bytes: Option<u64>,
+    /// Optional speculative metadata prefetch size (bytes) for initial header/footer reads.
+    pub prefetch_bytes: Option<u64>,
+}
+
+impl ReadHints {
+    /// Set whether partial reads avoid reading the whole value.
+    #[must_use]
+    pub const fn with_supports_get_partial(mut self, supports_get_partial: bool) -> Self {
+        self.supports_get_partial = supports_get_partial;
+        self
+    }
+
+    /// Set whether partial reads report `total_size` at zero extra I/O cost.
+    #[must_use]
+    pub const fn with_reports_size_on_partial_read(
+        mut self,
+        reports_size_on_partial_read: bool,
+    ) -> Self {
+        self.reports_size_on_partial_read = reports_size_on_partial_read;
+        self
+    }
+
+    /// Set whether conditional `if_match` reads are supported.
+    #[must_use]
+    pub const fn with_supports_conditional_read(mut self, supports_conditional_read: bool) -> Self {
+        self.supports_conditional_read = supports_conditional_read;
+        self
+    }
+
+    /// Set the range coalescing hint.
+    #[must_use]
+    pub const fn with_coalescing(mut self, coalescing: Option<ReadCoalescing>) -> Self {
+        self.coalescing = coalescing;
+        self
+    }
+
+    /// Set the minimum chunk size for ranged whole-chunk reads.
+    #[must_use]
+    pub const fn with_ranged_read_min_bytes(mut self, ranged_read_min_bytes: Option<u64>) -> Self {
+        self.ranged_read_min_bytes = ranged_read_min_bytes;
+        self
+    }
+
+    /// Set the speculative metadata prefetch size.
+    #[must_use]
+    pub const fn with_prefetch_bytes(mut self, prefetch_bytes: Option<u64>) -> Self {
+        self.prefetch_bytes = prefetch_bytes;
+        self
+    }
+}
+
 /// Patch capability of a store's multipart writer before `finish`.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Default)]
 pub enum MultipartPatch {
@@ -149,5 +236,23 @@ mod tests {
         );
         assert_eq!(hints.multipart.min_part_size, 5 * 1024 * 1024);
         assert_eq!(hints.multipart.preferred_part_size, 8 * 1024 * 1024);
+    }
+
+    #[test]
+    fn read_hints_builders() {
+        let coalescing = ReadCoalescing::new(64 * 1024, 16 * 1024 * 1024);
+        let hints = ReadHints::default()
+            .with_supports_get_partial(true)
+            .with_reports_size_on_partial_read(true)
+            .with_supports_conditional_read(true)
+            .with_coalescing(Some(coalescing))
+            .with_ranged_read_min_bytes(Some(16 * 1024 * 1024))
+            .with_prefetch_bytes(Some(64 * 1024));
+        assert!(hints.supports_get_partial);
+        assert!(hints.reports_size_on_partial_read);
+        assert!(hints.supports_conditional_read);
+        assert_eq!(hints.coalescing, Some(coalescing));
+        assert_eq!(hints.ranged_read_min_bytes, Some(16 * 1024 * 1024));
+        assert_eq!(hints.prefetch_bytes, Some(64 * 1024));
     }
 }

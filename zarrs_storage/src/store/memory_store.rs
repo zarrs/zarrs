@@ -14,7 +14,7 @@ use crate::{
     AsyncWritableStorageTraits,
 };
 use crate::{
-    Bytes, CowBytes, MaybeBytes, OffsetBytesIterator, StorageError, StoreKey, StoreKeys,
+    Bytes, CowBytes, MaybeBytes, OffsetBytesIterator, ReadHints, StorageError, StoreKey, StoreKeys,
     StoreKeysPrefixes, StorePrefix, SyncListableStorageTraits, SyncMaybeBytesIterator,
     SyncReadableStorageTraits, SyncWritableStorageTraits, WriteHints,
 };
@@ -100,6 +100,10 @@ impl SyncReadableStorageTraits for MemoryStore {
 
     fn supports_get_partial(&self) -> bool {
         true
+    }
+
+    fn read_hints(&self) -> ReadHints {
+        ReadHints::default().with_supports_get_partial(true)
     }
 }
 
@@ -268,6 +272,10 @@ impl AsyncReadableStorageTraits for MemoryStore {
 
     fn supports_get_partial(&self) -> bool {
         true
+    }
+
+    fn read_hints(&self) -> ReadHints {
+        SyncReadableStorageTraits::read_hints(self)
     }
 }
 

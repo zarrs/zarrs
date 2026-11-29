@@ -48,6 +48,13 @@ fn create_direct_io_fs() -> Result<(tempfile::TempDir, SyncFilesystemStore), Box
 fn filesystem() -> Result<(), Box<dyn Error>> {
     let path = tempfile::TempDir::new()?;
     let store = SyncFilesystemStore::new(path.path())?.sorted();
+    let read_hints = store.read_hints();
+    assert!(read_hints.supports_get_partial);
+    assert_eq!(
+        read_hints.coalescing,
+        Some(zarrs_storage::ReadCoalescing::new(4 * 1024, 1024 * 1024))
+    );
+    assert!(read_hints.ranged_read_min_bytes.is_none());
     // let store = SyncFilesystemStore::new("tests/data/store")?.sorted();
     zarrs_storage::store_test::store_write(&store)?;
     zarrs_storage::store_test::store_read(&store)?;

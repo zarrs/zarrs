@@ -11,7 +11,7 @@ use super::{
     SyncMaybeBytesIterator, SyncMultipartWriter, SyncReadableStorageTraits,
     SyncWritableStorageTraits,
 };
-use crate::{OffsetBytesIterator, WriteHints, WritePayload};
+use crate::{OffsetBytesIterator, ReadHints, WriteHints, WritePayload};
 
 /// A storage handle.
 ///
@@ -55,6 +55,10 @@ impl<TStorage: ?Sized + SyncReadableStorageTraits> SyncReadableStorageTraits
 
     fn supports_get_partial(&self) -> bool {
         self.0.supports_get_partial()
+    }
+
+    fn read_hints(&self) -> ReadHints {
+        self.0.read_hints()
     }
 }
 
@@ -163,6 +167,10 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits> AsyncReadableStorageTraits
 
     fn supports_get_partial(&self) -> bool {
         self.0.supports_get_partial()
+    }
+
+    fn read_hints(&self) -> ReadHints {
+        self.0.read_hints()
     }
 }
 

@@ -16,7 +16,7 @@ use crate::{
     AsyncReadableStorageTraits, AsyncWritableStorageTraits,
 };
 use crate::{
-    CowBytes, MaybeBytes, OffsetBytesIterator, StorageError, StoreKey, StoreKeys,
+    CowBytes, MaybeBytes, OffsetBytesIterator, ReadHints, StorageError, StoreKey, StoreKeys,
     StoreKeysPrefixes, StorePrefix, StorePrefixes, SyncListableStorageTraits,
     SyncMaybeBytesIterator, SyncMultipartWriter, SyncReadableStorageTraits,
     SyncWritableStorageTraits, WriteHints, WritePayload,
@@ -353,6 +353,17 @@ impl AsyncMultipartWriter for DeferredMultipartWriter<Box<dyn AsyncMultipartWrit
     }
 }
 
+fn combine_read_hints(staging: ReadHints, target: ReadHints) -> ReadHints {
+    target
+        .with_supports_get_partial(staging.supports_get_partial && target.supports_get_partial)
+        .with_reports_size_on_partial_read(
+            staging.reports_size_on_partial_read && target.reports_size_on_partial_read,
+        )
+        .with_supports_conditional_read(
+            staging.supports_conditional_read && target.supports_conditional_read,
+        )
+}
+
 impl<TStaging, TTarget> SyncReadableStorageTraits for DeferredWriteStorageAdapter<TStaging, TTarget>
 where
     TStaging: ?Sized + SyncReadableStorageTraits,
@@ -420,6 +431,10 @@ where
 
     fn supports_get_partial(&self) -> bool {
         self.staging.supports_get_partial() && self.target.supports_get_partial()
+    }
+
+    fn read_hints(&self) -> ReadHints {
+        combine_read_hints(self.staging.read_hints(), self.target.read_hints())
     }
 }
 
@@ -643,6 +658,10 @@ where
 
     fn supports_get_partial(&self) -> bool {
         self.staging.supports_get_partial() && self.target.supports_get_partial()
+    }
+
+    fn read_hints(&self) -> ReadHints {
+        combine_read_hints(self.staging.read_hints(), self.target.read_hints())
     }
 }
 

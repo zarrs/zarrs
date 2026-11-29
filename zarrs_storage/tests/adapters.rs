@@ -847,3 +847,83 @@ fn adapters_forward_multipart_writers() -> Result<(), Box<dyn Error>> {
     assert_eq!(metrics.bytes_written(), 7);
     Ok(())
 }
+
+#[test]
+fn adapters_forward_read_hints() {
+    use std::sync::Mutex;
+    use zarrs_storage::storage_adapter::performance_metrics::PerformanceMetricsStorageAdapter;
+    use zarrs_storage::{ReadCoalescing, ReadHints, StorageHandle};
+
+    struct ReadHintedStore(ReadHints);
+
+    impl SyncReadableStorageTraits for ReadHintedStore {
+        fn get_partial_many<'a>(
+            &'a self,
+            _key: &StoreKey,
+            _byte_ranges: ByteRangeIterator<'a>,
+        ) -> Result<SyncMaybeBytesIterator<'a>, StorageError> {
+            Ok(None)
+        }
+        fn size_key(&self, _key: &StoreKey) -> Result<Option<u64>, StorageError> {
+            Ok(None)
+        }
+        fn supports_get_partial(&self) -> bool {
+            self.0.supports_get_partial
+        }
+        fn read_hints(&self) -> ReadHints {
+            self.0
+        }
+    }
+
+    #[maybe_send_sync::async_trait]
+    impl AsyncReadableStorageTraits for ReadHintedStore {
+        async fn get_partial_many<'a>(
+            &'a self,
+            _key: &StoreKey,
+            _byte_ranges: ByteRangeIterator<'a>,
+        ) -> Result<AsyncMaybeBytesIterator<'a>, StorageError> {
+            Ok(None)
+        }
+        async fn size_key(&self, _key: &StoreKey) -> Result<Option<u64>, StorageError> {
+            Ok(None)
+        }
+        fn supports_get_partial(&self) -> bool {
+            self.0.supports_get_partial
+        }
+        fn read_hints(&self) -> ReadHints {
+            self.0
+        }
+    }
+
+    let expected = ReadHints::default()
+        .with_supports_get_partial(true)
+        .with_reports_size_on_partial_read(true)
+        .with_supports_conditional_read(true)
+        .with_coalescing(Some(ReadCoalescing::new(64 * 1024, 16 * 1024 * 1024)))
+        .with_ranged_read_min_bytes(Some(16 * 1024 * 1024))
+        .with_prefetch_bytes(Some(64 * 1024));
+    let inner = Arc::new(ReadHintedStore(expected));
+
+    let handle = StorageHandle::new(inner.clone());
+    assert_eq!(SyncReadableStorageTraits::read_hints(&handle), expected);
+    assert_eq!(AsyncReadableStorageTraits::read_hints(&handle), expected);
+
+    let metrics = PerformanceMetricsStorageAdapter::new(inner.clone());
+    assert_eq!(SyncReadableStorageTraits::read_hints(&metrics), expected);
+    assert_eq!(AsyncReadableStorageTraits::read_hints(&metrics), expected);
+
+    let usage = UsageLogStorageAdapter::new(
+        inner.clone(),
+        Arc::new(Mutex::new(Vec::<u8>::new())),
+        String::new,
+    );
+    assert_eq!(SyncReadableStorageTraits::read_hints(&usage), expected);
+    assert_eq!(AsyncReadableStorageTraits::read_hints(&usage), expected);
+
+    let s2a = SyncToAsyncStorageAdapter::new(inner.clone(), TokioSpawnBlocking);
+    assert_eq!(s2a.read_hints(), expected);
+
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let a2s = AsyncToSyncStorageAdapter::new(inner, TokioBlockOn(rt));
+    assert_eq!(a2s.read_hints(), expected);
+}

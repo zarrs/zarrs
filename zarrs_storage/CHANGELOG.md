@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Add `DeferredWriteStorageAdapter`, which stages writes in one store (e.g. `MemoryStore`) and applies them to another (e.g. an object store) on `flush`
   - Reads see staged writes immediately, and a failed `flush` keeps them for a retry
   - An asynchronous `flush` copies up to `with_flush_concurrency` keys at once (default 16)
+- Add `ReadHints`, `ReadCoalescing`, and `{Sync,Async}ReadableStorageTraits::read_hints`, implemented on `MemoryStore` and forwarded by `StorageHandle` and all storage adapters
 
 ### Changed
 - **Breaking**: Re-export `MaybeSend` and `MaybeSync` from the `maybe_send_sync` crate

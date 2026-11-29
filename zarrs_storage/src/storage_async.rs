@@ -12,7 +12,7 @@ use super::{
 use crate::byte_range::ByteRange;
 use crate::{
     AsyncMaybeBytesIterator, AsyncMultipartWriter, CowBytes, MaybeBytes, OffsetBytesIterator,
-    WriteHints, WritePayload,
+    ReadHints, WriteHints, WritePayload,
 };
 
 /// Async readable storage traits.
@@ -81,6 +81,14 @@ pub trait AsyncReadableStorageTraits: MaybeSend + MaybeSync {
     /// If this returns `true`, the store can efficiently handle `get_partial` and `get_partial_many` operations.
     /// If this returns `false`, partial reads will fall back to a full read operation.
     fn supports_get_partial(&self) -> bool;
+
+    /// Returns consolidated read capability and optimization hints of this store.
+    fn read_hints(&self) -> ReadHints {
+        ReadHints {
+            supports_get_partial: self.supports_get_partial(),
+            ..Default::default()
+        }
+    }
 }
 
 /// Async listable storage traits.

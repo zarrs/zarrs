@@ -16,7 +16,7 @@ use zarrs::storage::{
     StorePrefix, SyncListableStorageTraits, SyncMaybeBytesIterator, SyncMultipartWriter,
     SyncReadableStorageTraits, SyncWritableStorageTraits,
 };
-use zarrs_storage::{CowBytes, WriteHints, WritePayload};
+use zarrs_storage::{CowBytes, ReadHints, WriteHints, WritePayload};
 
 #[derive(Debug)]
 struct LatencyState {
@@ -198,6 +198,10 @@ impl<TStorage: ?Sized + SyncReadableStorageTraits> SyncReadableStorageTraits
     fn supports_get_partial(&self) -> bool {
         self.storage.supports_get_partial()
     }
+
+    fn read_hints(&self) -> ReadHints {
+        self.storage.read_hints()
+    }
 }
 
 impl<TStorage: ?Sized + SyncListableStorageTraits> SyncListableStorageTraits
@@ -299,6 +303,10 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits> AsyncReadableStorageTraits
 
     fn supports_get_partial(&self) -> bool {
         self.storage.supports_get_partial()
+    }
+
+    fn read_hints(&self) -> ReadHints {
+        self.storage.read_hints()
     }
 }
 

@@ -42,7 +42,7 @@ mod write_payload;
 pub mod byte_range;
 use byte_range::{ByteOffset, InvalidByteRangeError};
 pub use cowbytes::CowBytes;
-pub use hints::{MultipartCapabilities, MultipartPatch, WriteHints};
+pub use hints::{MultipartCapabilities, MultipartPatch, ReadCoalescing, ReadHints, WriteHints};
 pub use maybe_send_sync::{MaybeSend, MaybeSync};
 #[cfg(feature = "async")]
 pub use multipart::AsyncMultipartWriter;

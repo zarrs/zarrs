@@ -13,9 +13,10 @@ use walkdir::WalkDir;
 use zarrs_storage::byte_range::{ByteRange, ByteRangeIterator, InvalidByteRangeError};
 use zarrs_storage::{
     Bytes, CowBytes, MaybeBytes, MultipartCapabilities, MultipartPatch, OffsetBytesIterator,
-    StorageError, StoreKey, StoreKeyError, StoreKeys, StoreKeysPrefixes, StorePrefix,
-    StorePrefixes, SyncListableStorageTraits, SyncMaybeBytesIterator, SyncMultipartWriter,
-    SyncReadableStorageTraits, SyncWritableStorageTraits, WriteHints, WritePayload,
+    ReadCoalescing, ReadHints, StorageError, StoreKey, StoreKeyError, StoreKeys, StoreKeysPrefixes,
+    StorePrefix, StorePrefixes, SyncListableStorageTraits, SyncMaybeBytesIterator,
+    SyncMultipartWriter, SyncReadableStorageTraits, SyncWritableStorageTraits, WriteHints,
+    WritePayload,
 };
 
 #[cfg(target_os = "linux")]
@@ -758,6 +759,12 @@ impl SyncReadableStorageTraits for SyncFilesystemStore {
 
     fn supports_get_partial(&self) -> bool {
         true
+    }
+
+    fn read_hints(&self) -> ReadHints {
+        ReadHints::default()
+            .with_supports_get_partial(true)
+            .with_coalescing(Some(ReadCoalescing::new(4 * 1024, 1024 * 1024)))
     }
 }
 

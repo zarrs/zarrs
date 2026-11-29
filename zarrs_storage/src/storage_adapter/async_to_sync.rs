@@ -11,8 +11,8 @@ use futures::StreamExt;
 use crate::byte_range::ByteRangeIterator;
 use crate::{
     AsyncListableStorageTraits, AsyncMultipartWriter, AsyncReadableStorageTraits,
-    AsyncWritableStorageTraits, CowBytes, MaybeSend, MaybeSync, OffsetBytesIterator, StorageError,
-    StoreKey, StoreKeys, StoreKeysPrefixes, StorePrefix, SyncListableStorageTraits,
+    AsyncWritableStorageTraits, CowBytes, MaybeSend, MaybeSync, OffsetBytesIterator, ReadHints,
+    StorageError, StoreKey, StoreKeys, StoreKeysPrefixes, StorePrefix, SyncListableStorageTraits,
     SyncMaybeBytesIterator, SyncMultipartWriter, SyncReadableStorageTraits,
     SyncWritableStorageTraits, WriteHints, WritePayload,
 };
@@ -90,6 +90,10 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits, TBlockOn: AsyncToSyncBlockOn
 
     fn supports_get_partial(&self) -> bool {
         self.storage.supports_get_partial()
+    }
+
+    fn read_hints(&self) -> ReadHints {
+        self.storage.read_hints()
     }
 }
 

@@ -10,8 +10,8 @@ use crate::byte_range::ByteRangeIterator;
 use crate::{
     AsyncListableStorageTraits, AsyncMaybeBytesIterator, AsyncMultipartWriter,
     AsyncReadableStorageTraits, AsyncWritableStorageTraits, Bytes, CowBytes, MaybeSend, MaybeSync,
-    OffsetBytesIterator, StorageError, StoreKey, StoreKeys, StoreKeysPrefixes, StorePrefix,
-    SyncListableStorageTraits, SyncMultipartWriter, SyncReadableStorageTraits,
+    OffsetBytesIterator, ReadHints, StorageError, StoreKey, StoreKeys, StoreKeysPrefixes,
+    StorePrefix, SyncListableStorageTraits, SyncMultipartWriter, SyncReadableStorageTraits,
     SyncWritableStorageTraits, WriteHints, WritePayload,
 };
 
@@ -116,6 +116,10 @@ impl<
 
     fn supports_get_partial(&self) -> bool {
         self.storage.supports_get_partial()
+    }
+
+    fn read_hints(&self) -> ReadHints {
+        self.storage.read_hints()
     }
 }
 

@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Implement `SyncWritableStorageTraits::flush` on `SyncFilesystemStore`, synchronising what `WriteDurability::{None,Ordered}` writes leave unsynchronised
   - On Linux, it calls `syncfs` on the filesystem holding the store (1024 × 4 KiB files: 6 ms, vs 1321 ms for `fdatasync` on each file on ext4); elsewhere, it synchronises each file and directory written since the last `flush`
 - Implement `SyncWritableStorageTraits::write_hints` on `SyncFilesystemStore`
+- Implement `SyncReadableStorageTraits::read_hints` on `SyncFilesystemStore` (coalescing 4 KiB gap / 1 MiB span)
 - Implement `SyncWritableStorageTraits::set_multipart` on `SyncFilesystemStore` (when `direct_io` is disabled), staging parts into `.zarrs.tmp` files with vectored writes, arbitrary offset `patch` (`MultipartPatch::Anywhere`), configured durability, and atomic `rename` on `finish`
 
 ### Changed

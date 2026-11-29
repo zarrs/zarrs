@@ -7,7 +7,7 @@ use super::{
     MaybeBytes, MaybeSend, MaybeSync, OffsetBytesIterator, StorageError, StoreKey, StoreKeys,
     StoreKeysPrefixes, StorePrefix, StorePrefixes, SyncMaybeBytesIterator,
 };
-use crate::{CowBytes, SyncMultipartWriter, WriteHints, WritePayload};
+use crate::{CowBytes, ReadHints, SyncMultipartWriter, WriteHints, WritePayload};
 
 /// Readable storage traits.
 #[auto_impl(Arc)]
@@ -68,6 +68,14 @@ pub trait SyncReadableStorageTraits: MaybeSend + MaybeSync {
     /// If this returns `true`, the store can efficiently handle `get_partial` and `get_partial_many` operations.
     /// If this returns `false`, partial reads will fall back to a full read operation.
     fn supports_get_partial(&self) -> bool;
+
+    /// Returns consolidated read capability and optimization hints of this store.
+    fn read_hints(&self) -> ReadHints {
+        ReadHints {
+            supports_get_partial: self.supports_get_partial(),
+            ..Default::default()
+        }
+    }
 }
 
 /// Listable storage traits.
