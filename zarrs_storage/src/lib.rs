@@ -30,6 +30,7 @@ mod hints;
 pub mod multipart;
 mod node_name;
 mod node_path;
+mod partial_read;
 pub mod storage_adapter;
 mod storage_handle;
 mod storage_sync;
@@ -47,6 +48,7 @@ pub use maybe_send_sync::{MaybeSend, MaybeSync};
 #[cfg(feature = "async")]
 pub use multipart::AsyncMultipartWriter;
 pub use multipart::SyncMultipartWriter;
+pub use partial_read::{ObjectVersion, PartialReadMeta, PartialReadOptions};
 pub use write_payload::WritePayload;
 
 #[cfg(feature = "async")]
@@ -136,7 +138,7 @@ pub type Bytes = bytes::Bytes;
 pub type MaybeBytes = Option<Bytes>;
 
 /// An iterator of [`Bytes`].
-type SyncBytesIterator<'a> = Box<dyn Iterator<Item = Result<Bytes, StorageError>> + 'a>;
+pub type SyncBytesIterator<'a> = Box<dyn Iterator<Item = Result<Bytes, StorageError>> + 'a>;
 
 /// An iterator of [`Bytes`] which may be [`None`] indicating the bytes are not present.
 pub type SyncMaybeBytesIterator<'a> = Option<SyncBytesIterator<'a>>;
@@ -144,14 +146,14 @@ pub type SyncMaybeBytesIterator<'a> = Option<SyncBytesIterator<'a>>;
 #[cfg(feature = "async")]
 maybe_send_sync::cfg_send! {
     /// An asynchronous iterator of [`Bytes`].
-    type AsyncBytesIterator<'a> = futures::stream::BoxStream<'a, Result<Bytes, StorageError>>;
+    pub type AsyncBytesIterator<'a> = futures::stream::BoxStream<'a, Result<Bytes, StorageError>>;
 }
 
 #[cfg(feature = "async")]
 maybe_send_sync::cfg_not_send! {
     /// An asynchronous iterator of [`Bytes`], which is not [`Send`] where
     /// [`MaybeSend`] does not require it.
-    type AsyncBytesIterator<'a> = futures::stream::LocalBoxStream<'a, Result<Bytes, StorageError>>;
+    pub type AsyncBytesIterator<'a> = futures::stream::LocalBoxStream<'a, Result<Bytes, StorageError>>;
 }
 
 #[cfg(feature = "async")]
@@ -241,6 +243,9 @@ pub enum StorageError {
     /// Unknown key size where the key size must be known.
     #[error("{0}")]
     UnknownKeySize(StoreKey),
+    /// A conditional read precondition (such as `if_match`) was not satisfied.
+    #[error("precondition failed for key {0}")]
+    PreconditionFailed(StoreKey),
     /// Any other error.
     #[error("{0}")]
     Other(String),

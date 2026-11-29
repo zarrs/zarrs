@@ -8,13 +8,14 @@ use std::time::Duration;
 use zarrs::storage::byte_range::ByteRangeIterator;
 #[cfg(feature = "async")]
 use zarrs::storage::{
-    AsyncListableStorageTraits, AsyncMaybeBytesIterator, AsyncMultipartWriter,
+    AsyncBytesIterator, AsyncListableStorageTraits, AsyncMaybeBytesIterator, AsyncMultipartWriter,
     AsyncReadableStorageTraits, AsyncWritableStorageTraits,
 };
 use zarrs::storage::{
-    MaybeBytes, OffsetBytesIterator, StorageError, StoreKey, StoreKeys, StoreKeysPrefixes,
-    StorePrefix, SyncListableStorageTraits, SyncMaybeBytesIterator, SyncMultipartWriter,
-    SyncReadableStorageTraits, SyncWritableStorageTraits,
+    MaybeBytes, OffsetBytesIterator, PartialReadMeta, PartialReadOptions, StorageError, StoreKey,
+    StoreKeys, StoreKeysPrefixes, StorePrefix, SyncBytesIterator, SyncListableStorageTraits,
+    SyncMaybeBytesIterator, SyncMultipartWriter, SyncReadableStorageTraits,
+    SyncWritableStorageTraits,
 };
 use zarrs_storage::{CowBytes, ReadHints, WriteHints, WritePayload};
 
@@ -191,6 +192,17 @@ impl<TStorage: ?Sized + SyncReadableStorageTraits> SyncReadableStorageTraits
         self.storage.get_partial_many(key, byte_ranges)
     }
 
+    fn get_partial_many_with_meta<'a>(
+        &'a self,
+        key: &StoreKey,
+        byte_ranges: ByteRangeIterator<'a>,
+        options: &PartialReadOptions<'_>,
+    ) -> Result<Option<(SyncBytesIterator<'a>, PartialReadMeta)>, StorageError> {
+        let _guard = self.wait_sync();
+        self.storage
+            .get_partial_many_with_meta(key, byte_ranges, options)
+    }
+
     fn size_key(&self, key: &StoreKey) -> Result<Option<u64>, StorageError> {
         self.storage.size_key(key)
     }
@@ -295,6 +307,18 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits> AsyncReadableStorageTraits
     ) -> Result<AsyncMaybeBytesIterator<'a>, StorageError> {
         let _guard = self.wait_async().await;
         self.storage.get_partial_many(key, byte_ranges).await
+    }
+
+    async fn get_partial_many_with_meta<'a>(
+        &'a self,
+        key: &StoreKey,
+        byte_ranges: ByteRangeIterator<'a>,
+        options: &PartialReadOptions<'_>,
+    ) -> Result<Option<(AsyncBytesIterator<'a>, PartialReadMeta)>, StorageError> {
+        let _guard = self.wait_async().await;
+        self.storage
+            .get_partial_many_with_meta(key, byte_ranges, options)
+            .await
     }
 
     async fn size_key(&self, key: &StoreKey) -> Result<Option<u64>, StorageError> {

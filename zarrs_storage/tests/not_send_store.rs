@@ -21,8 +21,8 @@ maybe_send_sync::cfg_not_send! {
     use zarrs_storage::{
         async_store_set_partial_many, AsyncMaybeBytesIterator, AsyncMultipartWriter,
         AsyncReadableStorageTraits, AsyncReadableWritableStorageTraits, AsyncWritableStorageTraits,
-        CowBytes, MultipartCapabilities, MultipartPatch, OffsetBytesIterator, StorageError,
-        StorageHandle, StoreKey, StorePrefix, WriteHints, WritePayload,
+        CowBytes, MultipartCapabilities, MultipartPatch, OffsetBytesIterator, PartialReadOptions,
+        StorageError, StorageHandle, StoreKey, StorePrefix, WriteHints, WritePayload,
     };
 
     /// A store holding its values behind an [`Rc`], so neither it nor its futures and streams are `Send`.
@@ -181,6 +181,17 @@ maybe_send_sync::cfg_not_send! {
             .collect::<Vec<_>>()
             .await;
         assert_eq!(values, [Bytes::from_static(&[0]), Bytes::from_static(&[4])]);
+        let (meta_stream, _meta) = store
+            .get_partial_many_with_meta(
+                &key,
+                Box::new([ByteRange::Suffix(2)].into_iter()),
+                &PartialReadOptions::default(),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        let meta_values = meta_stream.map(Result::unwrap).collect::<Vec<_>>().await;
+        assert_eq!(meta_values, [Bytes::from_static(&[3, 4])]);
         let mp_key = StoreKey::new("a/mp").unwrap();
         let mut writer = store.set_multipart(&mp_key).await.unwrap();
         writer.write(CowBytes::from(vec![0u8, 0])).await.unwrap();

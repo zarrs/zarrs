@@ -4,8 +4,9 @@ use crate::byte_range::ByteRange;
 #[cfg(feature = "async")]
 use crate::{AsyncListableStorageTraits, AsyncReadableStorageTraits, AsyncWritableStorageTraits};
 use crate::{
-    CowBytes, MultipartPatch, StorageError, StoreKey, StorePrefix, SyncListableStorageTraits,
-    SyncReadableStorageTraits, SyncWritableStorageTraits, WritePayload,
+    CowBytes, MultipartPatch, ObjectVersion, PartialReadOptions, StorageError, StoreKey,
+    StorePrefix, SyncListableStorageTraits, SyncReadableStorageTraits, SyncWritableStorageTraits,
+    WritePayload,
 };
 
 #[allow(clippy::missing_errors_doc, clippy::missing_panics_doc)]
@@ -103,6 +104,54 @@ pub fn store_read<T: SyncReadableStorageTraits>(store: &T) -> Result<(), Box<dyn
             .unwrap(),
         None
     );
+
+    // Partial reads with metadata and conditional options
+    let read_hints = store.read_hints();
+    let (bytes, meta) = store
+        .get_partial_many_with_meta(
+            &"a/b".try_into()?,
+            Box::new([ByteRange::FromStart(1, Some(1)), ByteRange::Suffix(1)].into_iter()),
+            &PartialReadOptions::default(),
+        )?
+        .unwrap();
+    assert_eq!(
+        bytes.collect::<Result<Vec<_>, _>>()?,
+        vec![vec![1], vec![3]]
+    );
+    if read_hints.reports_size_on_partial_read {
+        assert_eq!(meta.total_size, Some(4));
+    }
+    assert!(store
+        .get_partial_many_with_meta(
+            &"notfound".try_into()?,
+            Box::new([ByteRange::Suffix(1)].into_iter()),
+            &PartialReadOptions::default(),
+        )?
+        .is_none());
+    let wrong_version = ObjectVersion::new("non-matching-version");
+    let conditional = store.get_partial_many_with_meta(
+        &"a/b".try_into()?,
+        Box::new([ByteRange::FromStart(0, Some(1))].into_iter()),
+        &PartialReadOptions::default().with_if_match(Some(&wrong_version)),
+    );
+    if read_hints.supports_conditional_read {
+        assert!(matches!(
+            conditional,
+            Err(StorageError::PreconditionFailed(_))
+        ));
+        if let Some(version) = meta.version.as_ref() {
+            let (matched, _) = store
+                .get_partial_many_with_meta(
+                    &"a/b".try_into()?,
+                    Box::new([ByteRange::FromStart(0, Some(2))].into_iter()),
+                    &PartialReadOptions::default().with_if_match(Some(version)),
+                )?
+                .unwrap();
+            assert_eq!(matched.collect::<Result<Vec<_>, _>>()?, vec![vec![0, 1]]);
+        }
+    } else {
+        assert!(matches!(conditional, Err(StorageError::Unsupported(_))));
+    }
 
     Ok(())
 }
@@ -312,6 +361,56 @@ pub async fn async_store_read<T: AsyncReadableStorageTraits>(
             .unwrap(),
         None
     );
+
+    // Partial reads with metadata and conditional options
+    let read_hints = store.read_hints();
+    let (bytes, meta) = store
+        .get_partial_many_with_meta(
+            &"a/b".try_into()?,
+            Box::new([ByteRange::FromStart(1, Some(1)), ByteRange::Suffix(1)].into_iter()),
+            &PartialReadOptions::default(),
+        )
+        .await?
+        .unwrap();
+    assert_eq!(bytes.try_collect::<Vec<_>>().await?, vec![vec![1], vec![3]]);
+    if read_hints.reports_size_on_partial_read {
+        assert_eq!(meta.total_size, Some(4));
+    }
+    assert!(store
+        .get_partial_many_with_meta(
+            &"notfound".try_into()?,
+            Box::new([ByteRange::Suffix(1)].into_iter()),
+            &PartialReadOptions::default(),
+        )
+        .await?
+        .is_none());
+    let wrong_version = ObjectVersion::new("non-matching-version");
+    let conditional = store
+        .get_partial_many_with_meta(
+            &"a/b".try_into()?,
+            Box::new([ByteRange::FromStart(0, Some(1))].into_iter()),
+            &PartialReadOptions::default().with_if_match(Some(&wrong_version)),
+        )
+        .await;
+    if read_hints.supports_conditional_read {
+        assert!(matches!(
+            conditional,
+            Err(StorageError::PreconditionFailed(_))
+        ));
+        if let Some(version) = meta.version.as_ref() {
+            let (matched, _) = store
+                .get_partial_many_with_meta(
+                    &"a/b".try_into()?,
+                    Box::new([ByteRange::FromStart(0, Some(2))].into_iter()),
+                    &PartialReadOptions::default().with_if_match(Some(version)),
+                )
+                .await?
+                .unwrap();
+            assert_eq!(matched.try_collect::<Vec<_>>().await?, vec![vec![0, 1]]);
+        }
+    } else {
+        assert!(matches!(conditional, Err(StorageError::Unsupported(_))));
+    }
 
     Ok(())
 }

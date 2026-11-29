@@ -23,6 +23,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Reads see staged writes immediately, and a failed `flush` keeps them for a retry
   - An asynchronous `flush` copies up to `with_flush_concurrency` keys at once (default 16)
 - Add `ReadHints`, `ReadCoalescing`, and `{Sync,Async}ReadableStorageTraits::read_hints`, implemented on `MemoryStore` and forwarded by `StorageHandle` and all storage adapters
+- Make `SyncBytesIterator` and `AsyncBytesIterator` public
+- Add `ObjectVersion`, `PartialReadMeta`, `PartialReadOptions`, `StorageError::PreconditionFailed`, and defaulted `{Sync,Async}ReadableStorageTraits::get_partial_many_with_meta`, implemented on `MemoryStore` (reporting `total_size`) and forwarded by `StorageHandle` and all storage adapters
 
 ### Changed
 - **Breaking**: Re-export `MaybeSend` and `MaybeSync` from the `maybe_send_sync` crate

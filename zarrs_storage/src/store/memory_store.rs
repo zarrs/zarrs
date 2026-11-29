@@ -10,12 +10,13 @@ use futures::stream;
 use crate::byte_range::{ByteRange, ByteRangeIterator, InvalidByteRangeError};
 #[cfg(feature = "async")]
 use crate::{
-    AsyncListableStorageTraits, AsyncMaybeBytesIterator, AsyncReadableStorageTraits,
-    AsyncWritableStorageTraits,
+    AsyncBytesIterator, AsyncListableStorageTraits, AsyncMaybeBytesIterator,
+    AsyncReadableStorageTraits, AsyncWritableStorageTraits,
 };
 use crate::{
-    Bytes, CowBytes, MaybeBytes, OffsetBytesIterator, ReadHints, StorageError, StoreKey, StoreKeys,
-    StoreKeysPrefixes, StorePrefix, SyncListableStorageTraits, SyncMaybeBytesIterator,
+    Bytes, CowBytes, MaybeBytes, OffsetBytesIterator, PartialReadMeta, PartialReadOptions,
+    ReadHints, StorageError, StoreKey, StoreKeys, StoreKeysPrefixes, StorePrefix,
+    SyncBytesIterator, SyncListableStorageTraits, SyncMaybeBytesIterator,
     SyncReadableStorageTraits, SyncWritableStorageTraits, WriteHints,
 };
 
@@ -33,6 +34,11 @@ impl Default for MemoryStore {
     }
 }
 
+struct MemoryPartialRead<I> {
+    iter: I,
+    total_size: u64,
+}
+
 impl MemoryStore {
     /// Create a new memory store.
     #[must_use]
@@ -46,16 +52,21 @@ impl MemoryStore {
         &self,
         key: &StoreKey,
         byte_ranges: ByteRangeIterator<'a>,
-    ) -> Result<Option<impl Iterator<Item = Result<Bytes, StorageError>> + 'a>, StorageError> {
+    ) -> Result<
+        Option<MemoryPartialRead<impl Iterator<Item = Result<Bytes, StorageError>> + 'a>>,
+        StorageError,
+    > {
         let Some(data) = SyncReadableStorageTraits::get(self, key)? else {
             return Ok(None);
         };
-        Ok(Some(byte_ranges.map(move |byte_range| {
+        let total_size = data.len() as u64;
+        let iter = byte_ranges.map(move |byte_range| {
             let range = byte_range
                 .checked_range_usize(data.len())
                 .ok_or_else(|| InvalidByteRangeError::new(byte_range, data.len() as u64))?;
             Ok(data.slice(range))
-        })))
+        });
+        Ok(Some(MemoryPartialRead { iter, total_size }))
     }
 }
 
@@ -75,7 +86,26 @@ impl SyncReadableStorageTraits for MemoryStore {
     ) -> Result<SyncMaybeBytesIterator<'a>, StorageError> {
         Ok(self
             .get_partial_many_iter(key, byte_ranges)?
-            .map(|iter| Box::new(iter) as _))
+            .map(|read| Box::new(read.iter) as _))
+    }
+
+    fn get_partial_many_with_meta<'a>(
+        &'a self,
+        key: &StoreKey,
+        byte_ranges: ByteRangeIterator<'a>,
+        options: &PartialReadOptions<'_>,
+    ) -> Result<Option<(SyncBytesIterator<'a>, PartialReadMeta)>, StorageError> {
+        if options.if_match.is_some() {
+            return Err(StorageError::Unsupported(
+                "conditional partial reads (if_match) are not supported by MemoryStore".to_string(),
+            ));
+        }
+        Ok(self.get_partial_many_iter(key, byte_ranges)?.map(|read| {
+            (
+                Box::new(read.iter) as SyncBytesIterator<'a>,
+                PartialReadMeta::default().with_total_size(Some(read.total_size)),
+            )
+        }))
     }
 
     fn get_partial(
@@ -103,7 +133,9 @@ impl SyncReadableStorageTraits for MemoryStore {
     }
 
     fn read_hints(&self) -> ReadHints {
-        ReadHints::default().with_supports_get_partial(true)
+        ReadHints::default()
+            .with_supports_get_partial(true)
+            .with_reports_size_on_partial_read(true)
     }
 }
 
@@ -251,11 +283,32 @@ impl AsyncReadableStorageTraits for MemoryStore {
         key: &StoreKey,
         byte_ranges: ByteRangeIterator<'a>,
     ) -> Result<AsyncMaybeBytesIterator<'a>, StorageError> {
-        let Some(iter) = self.get_partial_many_iter(key, byte_ranges)? else {
+        let Some(read) = self.get_partial_many_iter(key, byte_ranges)? else {
             return Ok(None);
         };
-        let result: Vec<_> = iter.collect();
+        let result: Vec<_> = read.iter.collect();
         Ok(Some(Box::pin(stream::iter(result))))
+    }
+
+    async fn get_partial_many_with_meta<'a>(
+        &'a self,
+        key: &StoreKey,
+        byte_ranges: ByteRangeIterator<'a>,
+        options: &PartialReadOptions<'_>,
+    ) -> Result<Option<(AsyncBytesIterator<'a>, PartialReadMeta)>, StorageError> {
+        if options.if_match.is_some() {
+            return Err(StorageError::Unsupported(
+                "conditional partial reads (if_match) are not supported by MemoryStore".to_string(),
+            ));
+        }
+        let Some(read) = self.get_partial_many_iter(key, byte_ranges)? else {
+            return Ok(None);
+        };
+        let result: Vec<_> = read.iter.collect();
+        Ok(Some((
+            Box::pin(stream::iter(result)),
+            PartialReadMeta::default().with_total_size(Some(read.total_size)),
+        )))
     }
 
     async fn get_partial<'a>(

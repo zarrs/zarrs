@@ -13,10 +13,10 @@ use walkdir::WalkDir;
 use zarrs_storage::byte_range::{ByteRange, ByteRangeIterator, InvalidByteRangeError};
 use zarrs_storage::{
     Bytes, CowBytes, MaybeBytes, MultipartCapabilities, MultipartPatch, OffsetBytesIterator,
-    ReadCoalescing, ReadHints, StorageError, StoreKey, StoreKeyError, StoreKeys, StoreKeysPrefixes,
-    StorePrefix, StorePrefixes, SyncListableStorageTraits, SyncMaybeBytesIterator,
-    SyncMultipartWriter, SyncReadableStorageTraits, SyncWritableStorageTraits, WriteHints,
-    WritePayload,
+    PartialReadMeta, PartialReadOptions, ReadCoalescing, ReadHints, StorageError, StoreKey,
+    StoreKeyError, StoreKeys, StoreKeysPrefixes, StorePrefix, StorePrefixes, SyncBytesIterator,
+    SyncListableStorageTraits, SyncMaybeBytesIterator, SyncMultipartWriter,
+    SyncReadableStorageTraits, SyncWritableStorageTraits, WriteHints, WritePayload,
 };
 
 #[cfg(target_os = "linux")]
@@ -592,7 +592,7 @@ impl SyncFilesystemStore {
         &'a self,
         key: &StoreKey,
         byte_ranges: ByteRangeIterator<'a>,
-    ) -> Result<SyncMaybeBytesIterator<'a>, StorageError> {
+    ) -> Result<Option<(SyncBytesIterator<'a>, u64)>, StorageError> {
         use std::collections::BTreeMap;
         use std::os::unix::fs::FileExt;
 
@@ -677,7 +677,7 @@ impl SyncFilesystemStore {
                 Ok(bytes.slice(offset..offset + length))
             })
             .collect::<Vec<_>>();
-        Ok(Some(Box::new(out.into_iter())))
+        Ok(Some((Box::new(out.into_iter()), file_size)))
     }
 }
 
@@ -713,9 +713,34 @@ impl SyncReadableStorageTraits for SyncFilesystemStore {
         key: &StoreKey,
         byte_ranges: ByteRangeIterator<'a>,
     ) -> Result<SyncMaybeBytesIterator<'a>, StorageError> {
+        Ok(self
+            .get_partial_many_with_meta(key, byte_ranges, &PartialReadOptions::default())?
+            .map(|(iter, _)| iter))
+    }
+
+    fn get_partial_many_with_meta<'a>(
+        &'a self,
+        key: &StoreKey,
+        byte_ranges: ByteRangeIterator<'a>,
+        options: &PartialReadOptions<'_>,
+    ) -> Result<Option<(SyncBytesIterator<'a>, PartialReadMeta)>, StorageError> {
+        if options.if_match.is_some() {
+            return Err(StorageError::Unsupported(
+                "conditional partial reads (if_match) are not supported by SyncFilesystemStore"
+                    .to_string(),
+            ));
+        }
+
         #[cfg(target_os = "linux")]
         if self.inner.options.direct_io {
-            return self.get_partial_many_direct_io(key, byte_ranges);
+            return Ok(self.get_partial_many_direct_io(key, byte_ranges)?.map(
+                |(iter, file_size)| {
+                    (
+                        iter,
+                        PartialReadMeta::default().with_total_size(Some(file_size)),
+                    )
+                },
+            ));
         }
 
         // Open the file (or reuse a cached handle)
@@ -729,7 +754,10 @@ impl SyncReadableStorageTraits for SyncFilesystemStore {
             .map(|byte_range| read_range(file, file_size, byte_range))
             .collect::<Vec<_>>();
 
-        Ok(Some(Box::new(out.into_iter())))
+        Ok(Some((
+            Box::new(out.into_iter()),
+            PartialReadMeta::default().with_total_size(Some(file_size)),
+        )))
     }
 
     fn get_partial(
@@ -741,7 +769,7 @@ impl SyncReadableStorageTraits for SyncFilesystemStore {
         if self.inner.options.direct_io {
             return self
                 .get_partial_many_direct_io(key, Box::new([byte_range].into_iter()))?
-                .map(|mut bytes| bytes.next().expect("one byte range"))
+                .map(|(mut bytes, _)| bytes.next().expect("one byte range"))
                 .transpose();
         }
         let Some(handle) = self.open_or_cached(key)? else {
@@ -764,6 +792,7 @@ impl SyncReadableStorageTraits for SyncFilesystemStore {
     fn read_hints(&self) -> ReadHints {
         ReadHints::default()
             .with_supports_get_partial(true)
+            .with_reports_size_on_partial_read(true)
             .with_coalescing(Some(ReadCoalescing::new(4 * 1024, 1024 * 1024)))
     }
 }

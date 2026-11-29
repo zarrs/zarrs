@@ -8,14 +8,15 @@ use itertools::Itertools;
 use crate::byte_range::{ByteOffset, ByteRange, ByteRangeIterator};
 #[cfg(feature = "async")]
 use crate::{
-    AsyncListableStorageTraits, AsyncMaybeBytesIterator, AsyncMultipartWriter,
+    AsyncBytesIterator, AsyncListableStorageTraits, AsyncMaybeBytesIterator, AsyncMultipartWriter,
     AsyncReadableStorageTraits, AsyncWritableStorageTraits,
 };
 use crate::{
-    Bytes, CowBytes, MaybeBytes, MaybeSend, MaybeSync, OffsetBytesIterator, ReadHints,
-    StorageError, StoreKey, StoreKeys, StoreKeysPrefixes, StorePrefix, SyncListableStorageTraits,
-    SyncMaybeBytesIterator, SyncMultipartWriter, SyncReadableStorageTraits,
-    SyncWritableStorageTraits, WriteHints, WritePayload,
+    Bytes, CowBytes, MaybeBytes, MaybeSend, MaybeSync, OffsetBytesIterator, PartialReadMeta,
+    PartialReadOptions, ReadHints, StorageError, StoreKey, StoreKeys, StoreKeysPrefixes,
+    StorePrefix, SyncBytesIterator, SyncListableStorageTraits, SyncMaybeBytesIterator,
+    SyncMultipartWriter, SyncReadableStorageTraits, SyncWritableStorageTraits, WriteHints,
+    WritePayload,
 };
 
 /// This trait combines `Write`, `MaybeSend`, and `MaybeSync`
@@ -294,6 +295,47 @@ impl<TStorage: ?Sized + SyncReadableStorageTraits> SyncReadableStorageTraits
         }
     }
 
+    fn get_partial_many_with_meta<'a>(
+        &'a self,
+        key: &StoreKey,
+        byte_ranges: ByteRangeIterator<'a>,
+        options: &PartialReadOptions<'_>,
+    ) -> Result<Option<(SyncBytesIterator<'a>, PartialReadMeta)>, StorageError> {
+        let byte_ranges = byte_ranges.collect::<Vec<ByteRange>>();
+        let result = self.storage.get_partial_many_with_meta(
+            key,
+            Box::new(byte_ranges.iter().copied()),
+            options,
+        )?;
+        let result = if let Some((result, meta)) = result {
+            let mut values = Vec::with_capacity(result.size_hint().0);
+            for value in result {
+                values.push(value?);
+            }
+            Some((values, meta))
+        } else {
+            None
+        };
+        writeln!(
+            self.handle
+                .lock()
+                .map_err(|_| StorageError::from("usage log lock is poisoned"))?,
+            "{}get_partial_many_with_meta({key}, [{}], if_match={:?}) -> len={:?}, meta={:?}",
+            (self.prefix_func)(),
+            byte_ranges.iter().format(", "),
+            options.if_match,
+            result
+                .as_ref()
+                .map_or(vec![], |(v, _)| v.iter().map(Bytes::len).collect_vec()),
+            result.as_ref().map(|(_, m)| m),
+        )?;
+        if let Some((result, meta)) = result {
+            Ok(Some((Box::new(result.into_iter().map(Ok)), meta)))
+        } else {
+            Ok(None)
+        }
+    }
+
     fn size_key(&self, key: &StoreKey) -> Result<Option<u64>, StorageError> {
         let result = self.storage.size_key(key);
         writeln!(
@@ -539,6 +581,51 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits> AsyncReadableStorageTraits
         )?;
         if let Some(result) = result {
             Ok(Some(Box::pin(stream::iter(result.into_iter().map(Ok)))))
+        } else {
+            Ok(None)
+        }
+    }
+
+    async fn get_partial_many_with_meta<'a>(
+        &'a self,
+        key: &StoreKey,
+        byte_ranges: ByteRangeIterator<'a>,
+        options: &PartialReadOptions<'_>,
+    ) -> Result<Option<(AsyncBytesIterator<'a>, PartialReadMeta)>, StorageError> {
+        use futures::{stream, StreamExt};
+
+        let byte_ranges = byte_ranges.collect::<Vec<ByteRange>>();
+        let result = self
+            .storage
+            .get_partial_many_with_meta(key, Box::new(byte_ranges.iter().copied()), options)
+            .await?;
+        let result = if let Some((mut result, meta)) = result {
+            let mut values = Vec::with_capacity(result.size_hint().0);
+            while let Some(value) = result.next().await {
+                values.push(value?);
+            }
+            Some((values, meta))
+        } else {
+            None
+        };
+        writeln!(
+            self.handle
+                .lock()
+                .map_err(|_| StorageError::from("usage log lock is poisoned"))?,
+            "{}get_partial_many_with_meta({key}, [{}], if_match={:?}) -> len={:?}, meta={:?}",
+            (self.prefix_func)(),
+            byte_ranges.iter().format(", "),
+            options.if_match,
+            result
+                .as_ref()
+                .map_or(vec![], |(v, _)| v.iter().map(Bytes::len).collect_vec()),
+            result.as_ref().map(|(_, m)| m),
+        )?;
+        if let Some((result, meta)) = result {
+            Ok(Some((
+                Box::pin(stream::iter(result.into_iter().map(Ok))),
+                meta,
+            )))
         } else {
             Ok(None)
         }

@@ -12,14 +12,14 @@ use futures::TryStreamExt;
 use crate::byte_range::{ByteRange, ByteRangeIterator};
 #[cfg(feature = "async")]
 use crate::{
-    AsyncListableStorageTraits, AsyncMaybeBytesIterator, AsyncMultipartWriter,
+    AsyncBytesIterator, AsyncListableStorageTraits, AsyncMaybeBytesIterator, AsyncMultipartWriter,
     AsyncReadableStorageTraits, AsyncWritableStorageTraits,
 };
 use crate::{
-    CowBytes, MaybeBytes, OffsetBytesIterator, ReadHints, StorageError, StoreKey, StoreKeys,
-    StoreKeysPrefixes, StorePrefix, StorePrefixes, SyncListableStorageTraits,
-    SyncMaybeBytesIterator, SyncMultipartWriter, SyncReadableStorageTraits,
-    SyncWritableStorageTraits, WriteHints, WritePayload,
+    CowBytes, MaybeBytes, OffsetBytesIterator, PartialReadMeta, PartialReadOptions, ReadHints,
+    StorageError, StoreKey, StoreKeys, StoreKeysPrefixes, StorePrefix, StorePrefixes,
+    SyncBytesIterator, SyncListableStorageTraits, SyncMaybeBytesIterator, SyncMultipartWriter,
+    SyncReadableStorageTraits, SyncWritableStorageTraits, WriteHints, WritePayload,
 };
 
 /// The default number of keys an asynchronous flush copies at once.
@@ -403,6 +403,35 @@ where
         }
     }
 
+    fn get_partial_many_with_meta<'a>(
+        &'a self,
+        key: &StoreKey,
+        byte_ranges: ByteRangeIterator<'a>,
+        options: &PartialReadOptions<'_>,
+    ) -> Result<Option<(SyncBytesIterator<'a>, PartialReadMeta)>, StorageError> {
+        match self.route(key) {
+            Route::Staging => {
+                let byte_ranges: Vec<ByteRange> = byte_ranges.collect();
+                match self.staging.get_partial_many_with_meta(
+                    key,
+                    Box::new(byte_ranges.clone().into_iter()),
+                    options,
+                )? {
+                    Some(values) => Ok(Some(values)),
+                    None => self.target.get_partial_many_with_meta(
+                        key,
+                        Box::new(byte_ranges.into_iter()),
+                        options,
+                    ),
+                }
+            }
+            Route::Erased => Ok(None),
+            Route::Target => self
+                .target
+                .get_partial_many_with_meta(key, byte_ranges, options),
+        }
+    }
+
     fn get_partial(
         &self,
         key: &StoreKey,
@@ -627,6 +656,45 @@ where
             }
             Route::Erased => Ok(None),
             Route::Target => self.target.get_partial_many(key, byte_ranges).await,
+        }
+    }
+
+    async fn get_partial_many_with_meta<'a>(
+        &'a self,
+        key: &StoreKey,
+        byte_ranges: ByteRangeIterator<'a>,
+        options: &PartialReadOptions<'_>,
+    ) -> Result<Option<(AsyncBytesIterator<'a>, PartialReadMeta)>, StorageError> {
+        match self.route(key) {
+            Route::Staging => {
+                let byte_ranges: Vec<ByteRange> = byte_ranges.collect();
+                match self
+                    .staging
+                    .get_partial_many_with_meta(
+                        key,
+                        Box::new(byte_ranges.clone().into_iter()),
+                        options,
+                    )
+                    .await?
+                {
+                    Some(values) => Ok(Some(values)),
+                    None => {
+                        self.target
+                            .get_partial_many_with_meta(
+                                key,
+                                Box::new(byte_ranges.into_iter()),
+                                options,
+                            )
+                            .await
+                    }
+                }
+            }
+            Route::Erased => Ok(None),
+            Route::Target => {
+                self.target
+                    .get_partial_many_with_meta(key, byte_ranges, options)
+                    .await
+            }
         }
     }
 

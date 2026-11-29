@@ -6,14 +6,14 @@ use std::sync::Arc;
 use crate::byte_range::ByteRangeIterator;
 #[cfg(feature = "async")]
 use crate::{
-    AsyncListableStorageTraits, AsyncMaybeBytesIterator, AsyncMultipartWriter,
+    AsyncBytesIterator, AsyncListableStorageTraits, AsyncMaybeBytesIterator, AsyncMultipartWriter,
     AsyncReadableStorageTraits, AsyncWritableStorageTraits,
 };
 use crate::{
-    Bytes, CowBytes, MaybeBytes, OffsetBytesIterator, ReadHints, StorageError, StoreKey, StoreKeys,
-    StoreKeysPrefixes, StorePrefix, SyncListableStorageTraits, SyncMaybeBytesIterator,
-    SyncMultipartWriter, SyncReadableStorageTraits, SyncWritableStorageTraits, WriteHints,
-    WritePayload,
+    Bytes, CowBytes, MaybeBytes, OffsetBytesIterator, PartialReadMeta, PartialReadOptions,
+    ReadHints, StorageError, StoreKey, StoreKeys, StoreKeysPrefixes, StorePrefix,
+    SyncBytesIterator, SyncListableStorageTraits, SyncMaybeBytesIterator, SyncMultipartWriter,
+    SyncReadableStorageTraits, SyncWritableStorageTraits, WriteHints, WritePayload,
 };
 
 #[derive(Debug, Default)]
@@ -214,6 +214,37 @@ impl<TStorage: ?Sized + SyncReadableStorageTraits> SyncReadableStorageTraits
         }
     }
 
+    fn get_partial_many_with_meta<'a>(
+        &'a self,
+        key: &StoreKey,
+        byte_ranges: ByteRangeIterator<'a>,
+        options: &PartialReadOptions<'_>,
+    ) -> Result<Option<(SyncBytesIterator<'a>, PartialReadMeta)>, StorageError> {
+        let size_hint_lower_bound = byte_ranges.size_hint().0;
+        let result = self
+            .storage
+            .get_partial_many_with_meta(key, byte_ranges, options)?;
+        if let Some((values, meta)) = result {
+            let values = values.collect::<Vec<_>>();
+            let bytes_read = values
+                .iter()
+                .map(|b| b.as_ref().map_or(0, Bytes::len))
+                .sum();
+            self.counters
+                .bytes_read
+                .fetch_add(bytes_read, Ordering::Relaxed);
+            self.counters
+                .reads
+                .fetch_add(values.len(), Ordering::Relaxed);
+            Ok(Some((Box::new(values.into_iter()), meta)))
+        } else {
+            if size_hint_lower_bound > 0 {
+                self.counters.reads.fetch_add(1, Ordering::Relaxed);
+            }
+            Ok(None)
+        }
+    }
+
     fn size_key(&self, key: &StoreKey) -> Result<Option<u64>, StorageError> {
         self.counters.size_queries.fetch_add(1, Ordering::Relaxed);
         self.storage.size_key(key)
@@ -363,6 +394,39 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits> AsyncReadableStorageTraits
         } else {
             if size_hint_lower_bound > 0 {
                 // If the key is found to be empty, consider that as a read
+                self.counters.reads.fetch_add(1, Ordering::Relaxed);
+            }
+            Ok(None)
+        }
+    }
+
+    async fn get_partial_many_with_meta<'a>(
+        &'a self,
+        key: &StoreKey,
+        byte_ranges: ByteRangeIterator<'a>,
+        options: &PartialReadOptions<'_>,
+    ) -> Result<Option<(AsyncBytesIterator<'a>, PartialReadMeta)>, StorageError> {
+        let size_hint_lower_bound = byte_ranges.size_hint().0;
+        let result = self
+            .storage
+            .get_partial_many_with_meta(key, byte_ranges, options)
+            .await?;
+        if let Some((values, meta)) = result {
+            use futures::{stream, StreamExt};
+            let values = values.collect::<Vec<_>>().await;
+            let bytes_read = values
+                .iter()
+                .map(|b| b.as_ref().map_or(0, Bytes::len))
+                .sum();
+            self.counters
+                .bytes_read
+                .fetch_add(bytes_read, Ordering::Relaxed);
+            self.counters
+                .reads
+                .fetch_add(values.len(), Ordering::Relaxed);
+            Ok(Some((Box::pin(stream::iter(values)), meta)))
+        } else {
+            if size_hint_lower_bound > 0 {
                 self.counters.reads.fetch_add(1, Ordering::Relaxed);
             }
             Ok(None)

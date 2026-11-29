@@ -4,8 +4,9 @@ use auto_impl::auto_impl;
 
 use super::byte_range::{ByteRange, ByteRangeIterator};
 use super::{
-    MaybeBytes, MaybeSend, MaybeSync, OffsetBytesIterator, StorageError, StoreKey, StoreKeys,
-    StoreKeysPrefixes, StorePrefix, StorePrefixes, SyncMaybeBytesIterator,
+    MaybeBytes, MaybeSend, MaybeSync, OffsetBytesIterator, PartialReadMeta, PartialReadOptions,
+    StorageError, StoreKey, StoreKeys, StoreKeysPrefixes, StorePrefix, StorePrefixes,
+    SyncBytesIterator, SyncMaybeBytesIterator,
 };
 use crate::{CowBytes, ReadHints, SyncMultipartWriter, WriteHints, WritePayload};
 
@@ -33,6 +34,34 @@ pub trait SyncReadableStorageTraits: MaybeSend + MaybeSync {
         key: &StoreKey,
         byte_ranges: ByteRangeIterator<'a>,
     ) -> Result<SyncMaybeBytesIterator<'a>, StorageError>;
+
+    /// Retrieve partial bytes along with optional metadata (total size and object version).
+    ///
+    /// Returns [`None`] if the key is not found.
+    ///
+    /// The default implementation rejects conditional reads (`options.if_match.is_some()`) with
+    /// [`StorageError::Unsupported`] and delegates to [`get_partial_many`](Self::get_partial_many)
+    /// with empty metadata.
+    ///
+    /// # Errors
+    /// Returns [`StorageError::PreconditionFailed`] if `options.if_match` does not match the stored
+    /// object's version, [`StorageError::Unsupported`] if conditional reads are unsupported, or
+    /// another [`StorageError`] on storage failure.
+    fn get_partial_many_with_meta<'a>(
+        &'a self,
+        key: &StoreKey,
+        byte_ranges: ByteRangeIterator<'a>,
+        options: &PartialReadOptions<'_>,
+    ) -> Result<Option<(SyncBytesIterator<'a>, PartialReadMeta)>, StorageError> {
+        if options.if_match.is_some() {
+            return Err(StorageError::Unsupported(
+                "conditional partial reads (if_match) are not supported by this store".to_string(),
+            ));
+        }
+        Ok(self
+            .get_partial_many(key, byte_ranges)?
+            .map(|bytes| (bytes, PartialReadMeta::default())))
+    }
 
     /// Retrieve partial bytes from a single byte range for a store key.
     ///

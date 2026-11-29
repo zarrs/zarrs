@@ -927,3 +927,212 @@ fn adapters_forward_read_hints() {
     let a2s = AsyncToSyncStorageAdapter::new(inner, TokioBlockOn(rt));
     assert_eq!(a2s.read_hints(), expected);
 }
+
+#[test]
+fn adapters_forward_get_partial_many_with_meta() -> Result<(), Box<dyn Error>> {
+    use futures::TryStreamExt;
+    use std::sync::Mutex;
+    use zarrs_storage::byte_range::ByteRange;
+    use zarrs_storage::storage_adapter::performance_metrics::PerformanceMetricsStorageAdapter;
+    use zarrs_storage::{
+        AsyncBytesIterator, ObjectVersion, PartialReadMeta, PartialReadOptions, ReadHints,
+        StorageHandle, SyncBytesIterator, SyncWritableStorageTraits,
+    };
+
+    struct VersionedStore {
+        inner: MemoryStore,
+        version: ObjectVersion,
+    }
+
+    impl SyncReadableStorageTraits for VersionedStore {
+        fn get_partial_many<'a>(
+            &'a self,
+            key: &StoreKey,
+            byte_ranges: ByteRangeIterator<'a>,
+        ) -> Result<SyncMaybeBytesIterator<'a>, StorageError> {
+            SyncReadableStorageTraits::get_partial_many(&self.inner, key, byte_ranges)
+        }
+
+        fn get_partial_many_with_meta<'a>(
+            &'a self,
+            key: &StoreKey,
+            byte_ranges: ByteRangeIterator<'a>,
+            options: &PartialReadOptions<'_>,
+        ) -> Result<Option<(SyncBytesIterator<'a>, PartialReadMeta)>, StorageError> {
+            if let Some(expected) = options.if_match {
+                if expected != &self.version {
+                    return Err(StorageError::PreconditionFailed(key.clone()));
+                }
+            }
+            let Some((iter, mut meta)) = SyncReadableStorageTraits::get_partial_many_with_meta(
+                &self.inner,
+                key,
+                byte_ranges,
+                &PartialReadOptions::default(),
+            )?
+            else {
+                return Ok(None);
+            };
+            meta.version = Some(self.version.clone());
+            Ok(Some((iter, meta)))
+        }
+
+        fn size_key(&self, key: &StoreKey) -> Result<Option<u64>, StorageError> {
+            SyncReadableStorageTraits::size_key(&self.inner, key)
+        }
+
+        fn supports_get_partial(&self) -> bool {
+            true
+        }
+
+        fn read_hints(&self) -> ReadHints {
+            ReadHints::default()
+                .with_supports_get_partial(true)
+                .with_reports_size_on_partial_read(true)
+                .with_supports_conditional_read(true)
+        }
+    }
+
+    #[maybe_send_sync::async_trait]
+    impl AsyncReadableStorageTraits for VersionedStore {
+        async fn get_partial_many<'a>(
+            &'a self,
+            key: &StoreKey,
+            byte_ranges: ByteRangeIterator<'a>,
+        ) -> Result<AsyncMaybeBytesIterator<'a>, StorageError> {
+            AsyncReadableStorageTraits::get_partial_many(&self.inner, key, byte_ranges).await
+        }
+
+        async fn get_partial_many_with_meta<'a>(
+            &'a self,
+            key: &StoreKey,
+            byte_ranges: ByteRangeIterator<'a>,
+            options: &PartialReadOptions<'_>,
+        ) -> Result<Option<(AsyncBytesIterator<'a>, PartialReadMeta)>, StorageError> {
+            if let Some(expected) = options.if_match {
+                if expected != &self.version {
+                    return Err(StorageError::PreconditionFailed(key.clone()));
+                }
+            }
+            let Some((iter, mut meta)) = AsyncReadableStorageTraits::get_partial_many_with_meta(
+                &self.inner,
+                key,
+                byte_ranges,
+                &PartialReadOptions::default(),
+            )
+            .await?
+            else {
+                return Ok(None);
+            };
+            meta.version = Some(self.version.clone());
+            Ok(Some((iter, meta)))
+        }
+
+        async fn size_key(&self, key: &StoreKey) -> Result<Option<u64>, StorageError> {
+            AsyncReadableStorageTraits::size_key(&self.inner, key).await
+        }
+
+        fn supports_get_partial(&self) -> bool {
+            true
+        }
+
+        fn read_hints(&self) -> ReadHints {
+            SyncReadableStorageTraits::read_hints(self)
+        }
+    }
+
+    let version = ObjectVersion::new("\"v1\"");
+    let wrong = ObjectVersion::new("\"v2\"");
+    let store = Arc::new(VersionedStore {
+        inner: MemoryStore::new(),
+        version: version.clone(),
+    });
+    let key = StoreKey::new("k").unwrap();
+    SyncWritableStorageTraits::set(&store.inner, &key, vec![10, 20, 30, 40].into())?;
+
+    let check_sync = |s: &dyn SyncReadableStorageTraits| -> Result<(), Box<dyn Error>> {
+        let (iter, meta) = s
+            .get_partial_many_with_meta(
+                &key,
+                Box::new([ByteRange::Suffix(2)].into_iter()),
+                &PartialReadOptions::default().with_if_match(Some(&version)),
+            )?
+            .unwrap();
+        assert_eq!(iter.collect::<Result<Vec<_>, _>>()?, vec![vec![30, 40]]);
+        assert_eq!(meta.total_size, Some(4));
+        assert_eq!(meta.version, Some(version.clone()));
+
+        let err = s
+            .get_partial_many_with_meta(
+                &key,
+                Box::new([ByteRange::Suffix(2)].into_iter()),
+                &PartialReadOptions::default().with_if_match(Some(&wrong)),
+            )
+            .err()
+            .unwrap();
+        assert!(matches!(err, StorageError::PreconditionFailed(ref k) if k == &key));
+        Ok(())
+    };
+
+    let handle = StorageHandle::new(store.clone());
+    check_sync(&handle)?;
+
+    let metrics = PerformanceMetricsStorageAdapter::new(store.clone());
+    check_sync(&metrics)?;
+    assert_eq!(metrics.size_queries(), 0);
+    assert_eq!(metrics.reads(), 1);
+    assert_eq!(metrics.bytes_read(), 2);
+
+    let log = Arc::new(Mutex::new(Vec::<u8>::new()));
+    let usage = UsageLogStorageAdapter::new(store.clone(), log.clone(), String::new);
+    check_sync(&usage)?;
+    assert!(String::from_utf8(log.lock().unwrap().clone())
+        .unwrap()
+        .contains("get_partial_many_with_meta(k"));
+
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let s2a = Arc::new(SyncToAsyncStorageAdapter::new(
+        store.clone(),
+        TokioSpawnBlocking,
+    ));
+    rt.block_on(async {
+        for async_store in [
+            Arc::new(StorageHandle::new(store.clone())) as Arc<dyn AsyncReadableStorageTraits>,
+            Arc::new(PerformanceMetricsStorageAdapter::new(store.clone())),
+            Arc::new(UsageLogStorageAdapter::new(
+                store.clone(),
+                Arc::new(Mutex::new(Vec::<u8>::new())),
+                String::new,
+            )),
+            s2a.clone(),
+        ] {
+            let (iter, meta) = async_store
+                .get_partial_many_with_meta(
+                    &key,
+                    Box::new([ByteRange::Suffix(2)].into_iter()),
+                    &PartialReadOptions::default().with_if_match(Some(&version)),
+                )
+                .await?
+                .unwrap();
+            assert_eq!(iter.try_collect::<Vec<_>>().await?, vec![vec![30, 40]]);
+            assert_eq!(meta.total_size, Some(4));
+            assert_eq!(meta.version, Some(version.clone()));
+
+            let err = async_store
+                .get_partial_many_with_meta(
+                    &key,
+                    Box::new([ByteRange::Suffix(2)].into_iter()),
+                    &PartialReadOptions::default().with_if_match(Some(&wrong)),
+                )
+                .await
+                .err()
+                .unwrap();
+            assert!(matches!(err, StorageError::PreconditionFailed(ref k) if k == &key));
+        }
+        Ok::<_, Box<dyn Error>>(())
+    })?;
+
+    let a2s = AsyncToSyncStorageAdapter::new(store, TokioBlockOn(rt));
+    check_sync(&a2s)?;
+    Ok(())
+}

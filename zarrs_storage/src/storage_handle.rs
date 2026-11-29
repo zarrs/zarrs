@@ -3,13 +3,13 @@ use std::sync::Arc;
 use super::byte_range::{ByteRange, ByteRangeIterator};
 #[cfg(feature = "async")]
 use super::{
-    AsyncListableStorageTraits, AsyncMaybeBytesIterator, AsyncMultipartWriter,
+    AsyncBytesIterator, AsyncListableStorageTraits, AsyncMaybeBytesIterator, AsyncMultipartWriter,
     AsyncReadableStorageTraits, AsyncWritableStorageTraits,
 };
 use super::{
-    MaybeBytes, StorageError, StoreKey, StorePrefix, SyncListableStorageTraits,
-    SyncMaybeBytesIterator, SyncMultipartWriter, SyncReadableStorageTraits,
-    SyncWritableStorageTraits,
+    MaybeBytes, PartialReadMeta, PartialReadOptions, StorageError, StoreKey, StorePrefix,
+    SyncBytesIterator, SyncListableStorageTraits, SyncMaybeBytesIterator, SyncMultipartWriter,
+    SyncReadableStorageTraits, SyncWritableStorageTraits,
 };
 use crate::{OffsetBytesIterator, ReadHints, WriteHints, WritePayload};
 
@@ -39,6 +39,15 @@ impl<TStorage: ?Sized + SyncReadableStorageTraits> SyncReadableStorageTraits
         byte_ranges: ByteRangeIterator<'a>,
     ) -> Result<SyncMaybeBytesIterator<'a>, StorageError> {
         self.0.get_partial_many(key, byte_ranges)
+    }
+
+    fn get_partial_many_with_meta<'a>(
+        &'a self,
+        key: &StoreKey,
+        byte_ranges: ByteRangeIterator<'a>,
+        options: &PartialReadOptions<'_>,
+    ) -> Result<Option<(SyncBytesIterator<'a>, PartialReadMeta)>, StorageError> {
+        self.0.get_partial_many_with_meta(key, byte_ranges, options)
     }
 
     fn get_partial(
@@ -159,6 +168,17 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits> AsyncReadableStorageTraits
         byte_ranges: ByteRangeIterator<'a>,
     ) -> Result<AsyncMaybeBytesIterator<'a>, StorageError> {
         self.0.get_partial_many(key, byte_ranges).await
+    }
+
+    async fn get_partial_many_with_meta<'a>(
+        &'a self,
+        key: &StoreKey,
+        byte_ranges: ByteRangeIterator<'a>,
+        options: &PartialReadOptions<'_>,
+    ) -> Result<Option<(AsyncBytesIterator<'a>, PartialReadMeta)>, StorageError> {
+        self.0
+            .get_partial_many_with_meta(key, byte_ranges, options)
+            .await
     }
 
     async fn size_key(&self, key: &super::StoreKey) -> Result<Option<u64>, super::StorageError> {

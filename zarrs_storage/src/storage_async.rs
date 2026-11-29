@@ -11,8 +11,8 @@ use super::{
 };
 use crate::byte_range::ByteRange;
 use crate::{
-    AsyncMaybeBytesIterator, AsyncMultipartWriter, CowBytes, MaybeBytes, OffsetBytesIterator,
-    ReadHints, WriteHints, WritePayload,
+    AsyncBytesIterator, AsyncMaybeBytesIterator, AsyncMultipartWriter, CowBytes, MaybeBytes,
+    OffsetBytesIterator, PartialReadMeta, PartialReadOptions, ReadHints, WriteHints, WritePayload,
 };
 
 /// Async readable storage traits.
@@ -42,6 +42,35 @@ pub trait AsyncReadableStorageTraits: MaybeSend + MaybeSync {
         key: &StoreKey,
         byte_ranges: ByteRangeIterator<'a>,
     ) -> Result<AsyncMaybeBytesIterator<'a>, StorageError>;
+
+    /// Retrieve partial bytes along with optional metadata (total size and object version).
+    ///
+    /// Returns [`None`] if the key is not found.
+    ///
+    /// The default implementation rejects conditional reads (`options.if_match.is_some()`) with
+    /// [`StorageError::Unsupported`] and delegates to [`get_partial_many`](Self::get_partial_many)
+    /// with empty metadata.
+    ///
+    /// # Errors
+    /// Returns [`StorageError::PreconditionFailed`] if `options.if_match` does not match the stored
+    /// object's version, [`StorageError::Unsupported`] if conditional reads are unsupported, or
+    /// another [`StorageError`] on storage failure.
+    async fn get_partial_many_with_meta<'a>(
+        &'a self,
+        key: &StoreKey,
+        byte_ranges: ByteRangeIterator<'a>,
+        options: &PartialReadOptions<'_>,
+    ) -> Result<Option<(AsyncBytesIterator<'a>, PartialReadMeta)>, StorageError> {
+        if options.if_match.is_some() {
+            return Err(StorageError::Unsupported(
+                "conditional partial reads (if_match) are not supported by this store".to_string(),
+            ));
+        }
+        Ok(self
+            .get_partial_many(key, byte_ranges)
+            .await?
+            .map(|bytes| (bytes, PartialReadMeta::default())))
+    }
 
     /// Retrieve partial bytes from a single byte range for a store key.
     ///

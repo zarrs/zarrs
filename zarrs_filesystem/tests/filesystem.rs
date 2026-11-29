@@ -50,6 +50,8 @@ fn filesystem() -> Result<(), Box<dyn Error>> {
     let store = SyncFilesystemStore::new(path.path())?.sorted();
     let read_hints = store.read_hints();
     assert!(read_hints.supports_get_partial);
+    assert!(read_hints.reports_size_on_partial_read);
+    assert!(!read_hints.supports_conditional_read);
     assert_eq!(
         read_hints.coalescing,
         Some(zarrs_storage::ReadCoalescing::new(4 * 1024, 1024 * 1024))

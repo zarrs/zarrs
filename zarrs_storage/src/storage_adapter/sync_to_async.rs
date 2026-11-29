@@ -8,11 +8,11 @@ use futures::stream;
 
 use crate::byte_range::ByteRangeIterator;
 use crate::{
-    AsyncListableStorageTraits, AsyncMaybeBytesIterator, AsyncMultipartWriter,
+    AsyncBytesIterator, AsyncListableStorageTraits, AsyncMaybeBytesIterator, AsyncMultipartWriter,
     AsyncReadableStorageTraits, AsyncWritableStorageTraits, Bytes, CowBytes, MaybeSend, MaybeSync,
-    OffsetBytesIterator, ReadHints, StorageError, StoreKey, StoreKeys, StoreKeysPrefixes,
-    StorePrefix, SyncListableStorageTraits, SyncMultipartWriter, SyncReadableStorageTraits,
-    SyncWritableStorageTraits, WriteHints, WritePayload,
+    OffsetBytesIterator, PartialReadMeta, PartialReadOptions, ReadHints, StorageError, StoreKey,
+    StoreKeys, StoreKeysPrefixes, StorePrefix, SyncListableStorageTraits, SyncMultipartWriter,
+    SyncReadableStorageTraits, SyncWritableStorageTraits, WriteHints, WritePayload,
 };
 
 /// Trait for spawning synchronous work onto an asynchronous runtime.
@@ -102,6 +102,41 @@ impl<
 
         if let Some(results) = results {
             Ok(Some(Box::pin(stream::iter(results))))
+        } else {
+            Ok(None)
+        }
+    }
+
+    async fn get_partial_many_with_meta<'a>(
+        &'a self,
+        key: &StoreKey,
+        byte_ranges: ByteRangeIterator<'a>,
+        options: &PartialReadOptions<'_>,
+    ) -> Result<Option<(AsyncBytesIterator<'a>, PartialReadMeta)>, StorageError> {
+        let key = key.clone();
+        let byte_ranges: Vec<_> = byte_ranges.collect();
+        let if_match = options.if_match.cloned();
+        let storage = self.storage.clone();
+
+        let results = self
+            .spawn_blocking(
+                move || -> Result<Option<(Vec<Result<Bytes, StorageError>>, PartialReadMeta)>, StorageError> {
+                    let options = PartialReadOptions::default().with_if_match(if_match.as_ref());
+                    let result = storage.get_partial_many_with_meta(
+                        &key,
+                        Box::new(byte_ranges.into_iter()),
+                        &options,
+                    )?;
+                    match result {
+                        Some((iterator, meta)) => Ok(Some((iterator.collect::<Vec<_>>(), meta))),
+                        None => Ok(None),
+                    }
+                },
+            )
+            .await?;
+
+        if let Some((results, meta)) = results {
+            Ok(Some((Box::pin(stream::iter(results)), meta)))
         } else {
             Ok(None)
         }
