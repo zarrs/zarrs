@@ -298,8 +298,16 @@ impl Hierarchy {
         let mut s = String::from(path.as_str());
         s.push('\n');
 
+        // Count '/' separators rather than `Path` components, since `\` is a valid node name character
+        let node_depth = |p: &NodePath| {
+            if p.is_root() {
+                0
+            } else {
+                p.as_str().matches('/').count()
+            }
+        };
         let prefix = path.as_str();
-        let depth = path.as_path().components().count();
+        let depth = node_depth(path);
 
         let is_descendant = |p: &NodePath| {
             if path.is_root() {
@@ -317,12 +325,7 @@ impl Hierarchy {
             .filter(|(p, _)| is_descendant(p))
             .map(|(p, md)| Node::new_with_metadata(p.clone(), md.clone(), vec![]))
         {
-            let depth = node
-                .path()
-                .as_path()
-                .components()
-                .count()
-                .saturating_sub(depth);
+            let depth = node_depth(node.path()).saturating_sub(depth);
 
             s.push_str(&" ".repeat(depth * 2));
             print_metadata(node.name().as_str(), &mut s, node.metadata());

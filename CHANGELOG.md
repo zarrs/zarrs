@@ -168,6 +168,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Implement `FromStr` for `NodePath`, preserving `TryFrom<&str>` support
 - Retrieve child-node metadata concurrently in asynchronous hierarchy discovery
 - Fix `Hierarchy::tree_of` listing sibling nodes that share a name prefix (e.g. `/ab` under `/a`)
+- Fix `Hierarchy::tree` indentation of node names containing `\` on Windows
 
 ### Codecs
 
