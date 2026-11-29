@@ -4,11 +4,11 @@ use derive_more::Display;
 use serde::{Deserialize, Serialize};
 
 use zarrs_chunk_key_encoding::{
-    ChunkKeyEncoding, ChunkKeyEncodingError, ChunkKeyEncodingPlugin, ChunkKeyEncodingTraits,
+    ChunkKeyEncoding, ChunkKeyEncodingCreateError, ChunkKeyEncodingError, ChunkKeyEncodingPlugin,
+    ChunkKeyEncodingTraits,
 };
 use zarrs_metadata::v3::MetadataV3;
 use zarrs_metadata::{ChunkKeySeparator, Configuration, ConfigurationSerialize};
-use zarrs_plugin::PluginCreateError;
 
 /// Configuration parameters for a `default_suffix` chunk key encoding.
 // TODO: move to zarrs_metadata_ex on stabilisation
@@ -60,7 +60,7 @@ impl DefaultSuffixChunkKeyEncoding {
 }
 
 impl ChunkKeyEncodingTraits for DefaultSuffixChunkKeyEncoding {
-    fn create(metadata: &MetadataV3) -> Result<ChunkKeyEncoding, PluginCreateError> {
+    fn create(metadata: &MetadataV3) -> Result<ChunkKeyEncoding, ChunkKeyEncodingCreateError> {
         crate::warn_experimental_extension(metadata.name(), "chunk key encoding");
         let configuration: DefaultSuffixChunkKeyEncodingConfiguration =
             metadata.to_typed_configuration()?;

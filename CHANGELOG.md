@@ -73,7 +73,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `[async_]store_encoded_chunk`, `[async_]erase_chunk`, and `[async_]retrieve_encoded_chunk` no longer store, erase, or retrieve a key that does not belong to the chunk grid
 - **Breaking**: Make array dimensionality immutable; dimensionality-changing shape updates return `ArrayCreateError::ChangedDimensionality`
 - **Breaking**: Make `ArrayMutOps::set_dimension_names()` fallible, validate and persist names, and retain them when converting Zarr V2 arrays to V3
-- **Breaking**: `ArrayCreateError::CodecsCreateError` contains a `CodecCreateError` rather than a `PluginCreateError`, `ArrayCreateError::ChunkGridCreateError` contains a `ChunkGridCreateError`, and `ArrayCreateError::DataTypeCreateError` contains a `DataTypeCreateError`
+- **Breaking**: `ArrayCreateError::CodecsCreateError` contains a `CodecCreateError` rather than a `PluginCreateError`, `ArrayCreateError::ChunkGridCreateError` contains a `ChunkGridCreateError`, `ArrayCreateError::DataTypeCreateError` contains a `DataTypeCreateError`, and `ArrayCreateError::ChunkKeyEncodingCreateError` contains a `ChunkKeyEncodingCreateError`
   - Remove `ArrayCreateError::InvalidSubchunkShape`, superseded by `ChunkGridCreateError`
 - **Breaking**: `ArrayError::{InvalidArraySubset,InvalidChunkSubset}` box their `ArraySubset`, so array results stay small now that subsets are stored inline
 - **Breaking**: Remove the deprecated `_elements` / `_ndarray` method variants of `Array`, array extension traits, and `ChunkCache`; use the generic `store_*` and `retrieve_*` methods with `Vec<T>` or `ndarray::Array<T, D>` instead
@@ -331,7 +331,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Chunk key encodings
 
-`zarrs_chunk_key_encoding` 0.2.0 → 0.3.0 (**Breaking**): `encode` returns `Result<String, ChunkKeyEncodingError>`, validated by the caller; drops the `zarrs_storage` dependency
+`zarrs_chunk_key_encoding` 0.2.0 → 0.3.0 (**Breaking**): `encode` returns `Result<String, ChunkKeyEncodingError>`, validated by the caller; `ChunkKeyEncodingCreateError`; drops the `zarrs_storage` dependency
 
 - Encode chunk store keys directly with `ChunkKeyEncodingTraits::encode_into` in one allocation, rather than allocating per index and growing the key
 

@@ -9,14 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - Add `ChunkKeyEncodingError`
+- Add `ChunkKeyEncodingCreateError` for chunk key encoding creation failures
 - Add `ChunkKeyEncodingTraits::encode_into`, which appends a chunk key to a string so a store key can be built in one allocation
 
 ### Changed
 - **Breaking**: `ChunkKeyEncodingTraits::encode` returns a `Result<String, ChunkKeyEncodingError>` instead of a `StoreKey`
   - The returned key is relative to the array path and is validated when combined with it, rather than being wrapped unvalidated
+- **Breaking**: Chunk key encoding creation (`ChunkKeyEncoding::from_metadata`, `ChunkKeyEncodingTraits::create`, `ChunkKeyEncoding[Runtime]Plugin`) returns `ChunkKeyEncodingCreateError` rather than `PluginCreateError`
 - **Breaking**: Bump MSRV to 1.92 (11 December, 2025)
 - **Breaking**: Bump `zarrs_plugin` to 0.5.0
 - Bump `zarrs_metadata` to 0.7.6
+- Add the `serde_json` dependency
 
 ### Removed
 - **Breaking**: Remove the `zarrs_storage` dependency

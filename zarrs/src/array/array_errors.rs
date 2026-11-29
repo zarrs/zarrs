@@ -8,7 +8,7 @@ use zarrs_metadata::FillValueMetadata;
 use super::{ArrayBytesFixedDisjointViewCreateError, ArrayShape};
 use crate::array::{ArraySubset, ArraySubsetError, IncompatibleDimensionalityError};
 use crate::node::NodePathError;
-use zarrs_chunk_key_encoding::ChunkKeyEncodingError;
+use zarrs_chunk_key_encoding::{ChunkKeyEncodingCreateError, ChunkKeyEncodingError};
 use zarrs_plugin::PluginCreateError;
 use zarrs_storage::{StorageError, StoreKeyError};
 
@@ -60,7 +60,7 @@ pub enum ArrayCreateError {
     ChunkGridCreateError(#[from] ChunkGridCreateError),
     /// Chunk key encoding create error.
     #[error(transparent)]
-    ChunkKeyEncodingCreateError(PluginCreateError),
+    ChunkKeyEncodingCreateError(ChunkKeyEncodingCreateError),
     /// The dimensionality of the chunk grid does not match the array shape.
     #[error("chunk grid dimensionality {0} does not match array dimensionality {1}")]
     InvalidChunkGridDimensionality(usize, usize),

@@ -1,12 +1,12 @@
 //! The `v2` chunk key encoding.
 
 use zarrs_chunk_key_encoding::{
-    ChunkKeyEncoding, ChunkKeyEncodingError, ChunkKeyEncodingPlugin, ChunkKeyEncodingTraits,
+    ChunkKeyEncoding, ChunkKeyEncodingCreateError, ChunkKeyEncodingError, ChunkKeyEncodingPlugin,
+    ChunkKeyEncodingTraits,
 };
 use zarrs_metadata::v3::MetadataV3;
 use zarrs_metadata::{ChunkKeySeparator, Configuration};
 pub use zarrs_metadata_ext::chunk_key_encoding::v2::V2ChunkKeyEncodingConfiguration;
-use zarrs_plugin::PluginCreateError;
 
 zarrs_plugin::impl_extension_aliases!(V2ChunkKeyEncoding, v3: "v2");
 
@@ -61,7 +61,7 @@ impl Default for V2ChunkKeyEncoding {
 }
 
 impl ChunkKeyEncodingTraits for V2ChunkKeyEncoding {
-    fn create(metadata: &MetadataV3) -> Result<ChunkKeyEncoding, PluginCreateError> {
+    fn create(metadata: &MetadataV3) -> Result<ChunkKeyEncoding, ChunkKeyEncodingCreateError> {
         let configuration: V2ChunkKeyEncodingConfiguration = metadata.to_typed_configuration()?;
         let v2 = V2ChunkKeyEncoding::new(configuration.separator);
         Ok(v2.into())

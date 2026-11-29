@@ -6,12 +6,12 @@ use zarrs::array::Resources;
 
 use itertools::Itertools;
 use zarrs::array::chunk_key_encoding::api::{
-    ChunkKeyEncoding, ChunkKeyEncodingError, ChunkKeyEncodingPlugin, ChunkKeyEncodingTraits,
+    ChunkKeyEncoding, ChunkKeyEncodingCreateError, ChunkKeyEncodingError, ChunkKeyEncodingPlugin,
+    ChunkKeyEncodingTraits,
 };
 use zarrs::array::{Array, ArrayBuilder, ArrayError, ArrayShape, data_type};
 use zarrs::metadata::Configuration;
 use zarrs::metadata::v3::MetadataV3;
-use zarrs::plugin::PluginCreateError;
 use zarrs::storage::store::MemoryStore;
 
 type TestResult = Result<(), Box<dyn Error>>;
@@ -36,7 +36,7 @@ inventory::submit! {
 struct ThreeDimensionalChunkKeyEncoding;
 
 impl ChunkKeyEncodingTraits for ThreeDimensionalChunkKeyEncoding {
-    fn create(_metadata: &MetadataV3) -> Result<ChunkKeyEncoding, PluginCreateError> {
+    fn create(_metadata: &MetadataV3) -> Result<ChunkKeyEncoding, ChunkKeyEncodingCreateError> {
         Ok(Self.into())
     }
 
