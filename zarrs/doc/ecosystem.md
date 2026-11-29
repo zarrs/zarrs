@@ -58,8 +58,8 @@ A hierarchical overview of these crates can be found in the [The `zarrs` Book].
 [The `zarrs` Book]: https://book.zarrs.dev
 
 [`zarrs`]: https://docs.rs/zarrs/latest/zarrs/
-[`zarrs_chunk_grid`]: https://docs.rs/zarrs_data_type/latest/zarrs_chunk_grid/
-[`zarrs_codec`]: https://docs.rs/zarrs_data_type/latest/zarrs_codec/
+[`zarrs_chunk_grid`]: https://docs.rs/zarrs_chunk_grid/latest/zarrs_chunk_grid/
+[`zarrs_codec`]: https://docs.rs/zarrs_codec/latest/zarrs_codec/
 [`zarrs_data_type`]: https://docs.rs/zarrs_data_type/latest/zarrs_data_type/
 [`zarrs_metadata`]: https://docs.rs/zarrs_metadata/latest/zarrs_metadata/
 [`zarrs_metadata_ext`]: https://docs.rs/zarrs_metadata_ext/latest/zarrs_metadata_ext/
