@@ -19,14 +19,50 @@ maybe_send_sync::cfg_not_send! {
     use zarrs_storage::storage_adapter::performance_metrics::PerformanceMetricsStorageAdapter;
     use zarrs_storage::storage_adapter::usage_log::UsageLogStorageAdapter;
     use zarrs_storage::{
-        async_store_set_partial_many, AsyncMaybeBytesIterator, AsyncReadableStorageTraits,
-        AsyncReadableWritableStorageTraits, AsyncWritableStorageTraits, CowBytes, OffsetBytesIterator,
-        StorageError, StorageHandle, StoreKey, StorePrefix, WritePayload,
+        async_store_set_partial_many, AsyncMaybeBytesIterator, AsyncMultipartWriter,
+        AsyncReadableStorageTraits, AsyncReadableWritableStorageTraits, AsyncWritableStorageTraits,
+        CowBytes, MultipartCapabilities, MultipartPatch, OffsetBytesIterator, StorageError,
+        StorageHandle, StoreKey, StorePrefix, WriteHints, WritePayload,
     };
 
     /// A store holding its values behind an [`Rc`], so neither it nor its futures and streams are `Send`.
     #[derive(Default)]
     struct RcStore(Rc<RefCell<BTreeMap<StoreKey, Bytes>>>);
+
+    struct RcMultipartWriter {
+        store: Rc<RefCell<BTreeMap<StoreKey, Bytes>>>,
+        key: StoreKey,
+        buf: Vec<u8>,
+    }
+
+    #[maybe_send_sync::async_trait]
+    impl AsyncMultipartWriter for RcMultipartWriter {
+        async fn write(&mut self, part: CowBytes<'_>) -> Result<(), StorageError> {
+            self.buf.extend_from_slice(&part);
+            Ok(())
+        }
+
+        async fn patch(&mut self, offset: u64, bytes: CowBytes<'_>) -> Result<(), StorageError> {
+            let start = usize::try_from(offset).unwrap();
+            let end = start + bytes.len();
+            if end > self.buf.len() {
+                return Err(StorageError::Other("patch past end".to_string()));
+            }
+            self.buf[start..end].copy_from_slice(&bytes);
+            Ok(())
+        }
+
+        async fn finish(self: Box<Self>) -> Result<(), StorageError> {
+            self.store
+                .borrow_mut()
+                .insert(self.key, Bytes::from(self.buf));
+            Ok(())
+        }
+
+        async fn abort(self: Box<Self>) -> Result<(), StorageError> {
+            Ok(())
+        }
+    }
 
     #[maybe_send_sync::async_trait]
     impl AsyncReadableStorageTraits for RcStore {
@@ -87,6 +123,25 @@ maybe_send_sync::cfg_not_send! {
         fn supports_set_partial(&self) -> bool {
             false
         }
+
+        fn write_hints(&self) -> WriteHints {
+            WriteHints::default().with_multipart(
+                MultipartCapabilities::default()
+                    .with_supported(true)
+                    .with_patch(MultipartPatch::Anywhere),
+            )
+        }
+
+        async fn set_multipart(
+            &self,
+            key: &StoreKey,
+        ) -> Result<Box<dyn AsyncMultipartWriter>, StorageError> {
+            Ok(Box::new(RcMultipartWriter {
+                store: Rc::clone(&self.0),
+                key: key.clone(),
+                buf: Vec::new(),
+            }))
+        }
     }
 
     async fn round_trip(store: Arc<dyn AsyncReadableWritableStorageTraits>) {
@@ -122,6 +177,20 @@ maybe_send_sync::cfg_not_send! {
             .collect::<Vec<_>>()
             .await;
         assert_eq!(values, [Bytes::from_static(&[0]), Bytes::from_static(&[4])]);
+        let mp_key = StoreKey::new("a/mp").unwrap();
+        let mut writer = store.set_multipart(&mp_key).await.unwrap();
+        writer.write(CowBytes::from(vec![0u8, 0])).await.unwrap();
+        writer
+            .write_payload(WritePayload::Vectored(vec![CowBytes::from(vec![2u8, 3])]))
+            .await
+            .unwrap();
+        writer.patch(0, CowBytes::from(&[9u8, 8][..])).await.unwrap();
+        writer.finish().await.unwrap();
+        assert_eq!(
+            store.get(&mp_key).await.unwrap().unwrap(),
+            Bytes::from_static(&[9, 8, 2, 3])
+        );
+        store.erase(&mp_key).await.unwrap();
         store.erase(&key).await.unwrap();
         assert!(store.get(&key).await.unwrap().is_none());
     }

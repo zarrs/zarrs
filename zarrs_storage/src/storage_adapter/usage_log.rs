@@ -8,13 +8,14 @@ use itertools::Itertools;
 use crate::byte_range::{ByteOffset, ByteRange, ByteRangeIterator};
 #[cfg(feature = "async")]
 use crate::{
-    AsyncListableStorageTraits, AsyncMaybeBytesIterator, AsyncReadableStorageTraits,
-    AsyncWritableStorageTraits,
+    AsyncListableStorageTraits, AsyncMaybeBytesIterator, AsyncMultipartWriter,
+    AsyncReadableStorageTraits, AsyncWritableStorageTraits,
 };
 use crate::{
     Bytes, CowBytes, MaybeBytes, MaybeSend, MaybeSync, OffsetBytesIterator, StorageError, StoreKey,
     StoreKeys, StoreKeysPrefixes, StorePrefix, SyncListableStorageTraits, SyncMaybeBytesIterator,
-    SyncReadableStorageTraits, SyncWritableStorageTraits, WriteHints, WritePayload,
+    SyncMultipartWriter, SyncReadableStorageTraits, SyncWritableStorageTraits, WriteHints,
+    WritePayload,
 };
 
 /// This trait combines `Write`, `MaybeSend`, and `MaybeSync`
@@ -27,6 +28,161 @@ struct DebugBytesWithOffsets<'a>(&'a StoreKey, ByteOffset, usize);
 impl core::fmt::Debug for DebugBytesWithOffsets<'_> {
     fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "(key={} offset={} len={})", self.0, self.1, self.2)
+    }
+}
+
+struct UsageLogMultipartWriter<TWriter> {
+    writer: TWriter,
+    handle: Arc<Mutex<dyn WriteMaybeSendSync>>,
+    prefix_func: fn() -> String,
+    key: StoreKey,
+}
+
+fn log_line(
+    handle: &Mutex<dyn WriteMaybeSendSync>,
+    prefix_func: fn() -> String,
+    line: std::fmt::Arguments<'_>,
+) -> Result<(), StorageError> {
+    let mut handle = handle
+        .lock()
+        .map_err(|_| StorageError::from("usage log lock is poisoned"))?;
+    writeln!(handle, "{}{line}", prefix_func())?;
+    Ok(())
+}
+
+impl<TWriter> UsageLogMultipartWriter<TWriter> {
+    fn log_line(&self, line: std::fmt::Arguments<'_>) -> Result<(), StorageError> {
+        log_line(&self.handle, self.prefix_func, line)
+    }
+}
+
+impl SyncMultipartWriter for UsageLogMultipartWriter<Box<dyn SyncMultipartWriter>> {
+    fn write(&mut self, part: CowBytes<'_>) -> Result<(), StorageError> {
+        let len = part.len();
+        let result = self.writer.write(part);
+        self.log_line(format_args!(
+            "multipart_write({}, len={len}) -> {result:?}",
+            self.key
+        ))?;
+        result
+    }
+
+    fn write_payload(&mut self, payload: WritePayload<'_>) -> Result<(), StorageError> {
+        let len = payload.len();
+        let result = self.writer.write_payload(payload);
+        self.log_line(format_args!(
+            "multipart_write_payload({}, len={len}) -> {result:?}",
+            self.key
+        ))?;
+        result
+    }
+
+    fn patch(&mut self, offset: u64, bytes: CowBytes<'_>) -> Result<(), StorageError> {
+        let len = bytes.len();
+        let result = self.writer.patch(offset, bytes);
+        self.log_line(format_args!(
+            "multipart_patch({}, offset={offset}, len={len}) -> {result:?}",
+            self.key
+        ))?;
+        result
+    }
+
+    fn finish(self: Box<Self>) -> Result<(), StorageError> {
+        let Self {
+            writer,
+            handle,
+            prefix_func,
+            key,
+        } = *self;
+        let result = writer.finish();
+        log_line(
+            &handle,
+            prefix_func,
+            format_args!("multipart_finish({key}) -> {result:?}"),
+        )?;
+        result
+    }
+
+    fn abort(self: Box<Self>) -> Result<(), StorageError> {
+        let Self {
+            writer,
+            handle,
+            prefix_func,
+            key,
+        } = *self;
+        let result = writer.abort();
+        log_line(
+            &handle,
+            prefix_func,
+            format_args!("multipart_abort({key}) -> {result:?}"),
+        )?;
+        result
+    }
+}
+
+#[cfg(feature = "async")]
+#[maybe_send_sync::async_trait]
+impl AsyncMultipartWriter for UsageLogMultipartWriter<Box<dyn AsyncMultipartWriter>> {
+    async fn write(&mut self, part: CowBytes<'_>) -> Result<(), StorageError> {
+        let len = part.len();
+        let result = self.writer.write(part).await;
+        self.log_line(format_args!(
+            "multipart_write({}, len={len}) -> {result:?}",
+            self.key
+        ))?;
+        result
+    }
+
+    async fn write_payload(&mut self, payload: WritePayload<'_>) -> Result<(), StorageError> {
+        let len = payload.len();
+        let result = self.writer.write_payload(payload).await;
+        self.log_line(format_args!(
+            "multipart_write_payload({}, len={len}) -> {result:?}",
+            self.key
+        ))?;
+        result
+    }
+
+    async fn patch(&mut self, offset: u64, bytes: CowBytes<'_>) -> Result<(), StorageError> {
+        let len = bytes.len();
+        let result = self.writer.patch(offset, bytes).await;
+        self.log_line(format_args!(
+            "multipart_patch({}, offset={offset}, len={len}) -> {result:?}",
+            self.key
+        ))?;
+        result
+    }
+
+    async fn finish(self: Box<Self>) -> Result<(), StorageError> {
+        let Self {
+            writer,
+            handle,
+            prefix_func,
+            key,
+        } = *self;
+        let result = writer.finish().await;
+        log_line(
+            &handle,
+            prefix_func,
+            format_args!("multipart_finish({key}) -> {result:?}"),
+        )?;
+        result
+    }
+
+    async fn abort(self: Box<Self>) -> Result<(), StorageError> {
+        let Self {
+            writer,
+            handle,
+            prefix_func,
+            key,
+        } = *self;
+        let result = writer.abort().await;
+        log_line(
+            &handle,
+            prefix_func,
+            format_args!("multipart_abort({key}) -> {result:?}"),
+        )?;
+        result
     }
 }
 
@@ -237,12 +393,10 @@ impl<TStorage: ?Sized + SyncWritableStorageTraits> SyncWritableStorageTraits
     fn set_payload(&self, key: &StoreKey, value: WritePayload<'_>) -> Result<(), StorageError> {
         let len = value.len();
         let result = self.storage.set_payload(key, value);
-        writeln!(
-            self.handle
-                .lock()
-                .map_err(|_| StorageError::from("usage log lock is poisoned"))?,
-            "{}set_payload({key}, len={len}) -> {result:?}",
-            (self.prefix_func)(),
+        log_line(
+            &self.handle,
+            self.prefix_func,
+            format_args!("set_payload({key}, len={len}) -> {result:?}"),
         )?;
         result
     }
@@ -305,6 +459,21 @@ impl<TStorage: ?Sized + SyncWritableStorageTraits> SyncWritableStorageTraits
 
     fn write_hints(&self) -> WriteHints {
         self.storage.write_hints()
+    }
+
+    fn set_multipart(&self, key: &StoreKey) -> Result<Box<dyn SyncMultipartWriter>, StorageError> {
+        let result = self.storage.set_multipart(key);
+        log_line(
+            &self.handle,
+            self.prefix_func,
+            format_args!("set_multipart({key}) -> {:?}", result.as_ref().map(|_| ())),
+        )?;
+        Ok(Box::new(UsageLogMultipartWriter {
+            writer: result?,
+            handle: Arc::clone(&self.handle),
+            prefix_func: self.prefix_func,
+            key: key.clone(),
+        }))
     }
 }
 
@@ -468,12 +637,10 @@ impl<TStorage: ?Sized + AsyncWritableStorageTraits> AsyncWritableStorageTraits
     ) -> Result<(), StorageError> {
         let len = value.len();
         let result = self.storage.set_payload(key, value).await;
-        writeln!(
-            self.handle
-                .lock()
-                .map_err(|_| StorageError::from("usage log lock is poisoned"))?,
-            "{}set_payload({key}, len={len}) -> {result:?}",
-            (self.prefix_func)(),
+        log_line(
+            &self.handle,
+            self.prefix_func,
+            format_args!("set_payload({key}, len={len}) -> {result:?}"),
         )?;
         result
     }
@@ -537,6 +704,24 @@ impl<TStorage: ?Sized + AsyncWritableStorageTraits> AsyncWritableStorageTraits
 
     fn write_hints(&self) -> WriteHints {
         self.storage.write_hints()
+    }
+
+    async fn set_multipart(
+        &self,
+        key: &StoreKey,
+    ) -> Result<Box<dyn AsyncMultipartWriter>, StorageError> {
+        let result = self.storage.set_multipart(key).await;
+        log_line(
+            &self.handle,
+            self.prefix_func,
+            format_args!("set_multipart({key}) -> {:?}", result.as_ref().map(|_| ())),
+        )?;
+        Ok(Box::new(UsageLogMultipartWriter {
+            writer: result?,
+            handle: Arc::clone(&self.handle),
+            prefix_func: self.prefix_func,
+            key: key.clone(),
+        }))
     }
 }
 

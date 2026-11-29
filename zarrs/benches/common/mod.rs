@@ -8,60 +8,25 @@ use std::time::Duration;
 use zarrs::storage::byte_range::ByteRangeIterator;
 #[cfg(feature = "async")]
 use zarrs::storage::{
-    AsyncListableStorageTraits, AsyncMaybeBytesIterator, AsyncReadableStorageTraits,
-    AsyncWritableStorageTraits,
+    AsyncListableStorageTraits, AsyncMaybeBytesIterator, AsyncMultipartWriter,
+    AsyncReadableStorageTraits, AsyncWritableStorageTraits,
 };
 use zarrs::storage::{
     MaybeBytes, OffsetBytesIterator, StorageError, StoreKey, StoreKeys, StoreKeysPrefixes,
-    StorePrefix, SyncListableStorageTraits, SyncMaybeBytesIterator, SyncReadableStorageTraits,
-    SyncWritableStorageTraits,
+    StorePrefix, SyncListableStorageTraits, SyncMaybeBytesIterator, SyncMultipartWriter,
+    SyncReadableStorageTraits, SyncWritableStorageTraits,
 };
 use zarrs_storage::{CowBytes, WriteHints, WritePayload};
 
-/// A storage adapter that adds a fixed latency to every read and write request.
-///
-/// It also records the number of requests and the peak number of requests in flight,
-/// so benchmarks can report the I/O concurrency an operation achieved.
-///
-/// Synchronous requests block the calling thread with [`std::thread::sleep`].
-/// Asynchronous requests wait on [`tokio::time::sleep`], so they require a tokio runtime with the time driver.
 #[derive(Debug)]
-pub struct LatencyStore<TStorage: ?Sized> {
-    storage: Arc<TStorage>,
+struct LatencyState {
     latency: Duration,
     requests: AtomicUsize,
     in_flight: AtomicUsize,
     peak_in_flight: AtomicUsize,
 }
 
-impl<TStorage: ?Sized> LatencyStore<TStorage> {
-    /// Wrap `storage`, adding `latency` to each request.
-    pub fn new(storage: Arc<TStorage>, latency: Duration) -> Self {
-        Self {
-            storage,
-            latency,
-            requests: AtomicUsize::new(0),
-            in_flight: AtomicUsize::new(0),
-            peak_in_flight: AtomicUsize::new(0),
-        }
-    }
-
-    /// The number of requests since the last [`reset`](Self::reset).
-    pub fn requests(&self) -> usize {
-        self.requests.load(Ordering::Relaxed)
-    }
-
-    /// The peak number of concurrent requests since the last [`reset`](Self::reset).
-    pub fn peak_in_flight(&self) -> usize {
-        self.peak_in_flight.load(Ordering::Relaxed)
-    }
-
-    /// Reset the request counters.
-    pub fn reset(&self) {
-        self.requests.store(0, Ordering::Relaxed);
-        self.peak_in_flight.store(0, Ordering::Relaxed);
-    }
-
+impl LatencyState {
     fn begin(&self) -> InFlight<'_> {
         self.requests.fetch_add(1, Ordering::Relaxed);
         let in_flight = self.in_flight.fetch_add(1, Ordering::Relaxed) + 1;
@@ -84,6 +49,120 @@ impl<TStorage: ?Sized> LatencyStore<TStorage> {
             tokio::time::sleep(self.latency).await;
         }
         guard
+    }
+}
+
+struct LatencyMultipartWriter<TWriter> {
+    writer: TWriter,
+    state: Arc<LatencyState>,
+}
+
+impl SyncMultipartWriter for LatencyMultipartWriter<Box<dyn SyncMultipartWriter>> {
+    fn write(&mut self, part: CowBytes<'_>) -> Result<(), StorageError> {
+        let _guard = self.state.wait_sync();
+        self.writer.write(part)
+    }
+
+    fn write_payload(&mut self, payload: WritePayload<'_>) -> Result<(), StorageError> {
+        let _guard = self.state.wait_sync();
+        self.writer.write_payload(payload)
+    }
+
+    fn patch(&mut self, offset: u64, bytes: CowBytes<'_>) -> Result<(), StorageError> {
+        let _guard = self.state.wait_sync();
+        self.writer.patch(offset, bytes)
+    }
+
+    fn finish(self: Box<Self>) -> Result<(), StorageError> {
+        let _guard = self.state.wait_sync();
+        self.writer.finish()
+    }
+
+    fn abort(self: Box<Self>) -> Result<(), StorageError> {
+        let _guard = self.state.wait_sync();
+        self.writer.abort()
+    }
+}
+
+#[cfg(feature = "async")]
+#[maybe_send_sync::async_trait]
+impl AsyncMultipartWriter for LatencyMultipartWriter<Box<dyn AsyncMultipartWriter>> {
+    async fn write(&mut self, part: CowBytes<'_>) -> Result<(), StorageError> {
+        let _guard = self.state.wait_async().await;
+        self.writer.write(part).await
+    }
+
+    async fn write_payload(&mut self, payload: WritePayload<'_>) -> Result<(), StorageError> {
+        let _guard = self.state.wait_async().await;
+        self.writer.write_payload(payload).await
+    }
+
+    async fn patch(&mut self, offset: u64, bytes: CowBytes<'_>) -> Result<(), StorageError> {
+        let _guard = self.state.wait_async().await;
+        self.writer.patch(offset, bytes).await
+    }
+
+    async fn finish(self: Box<Self>) -> Result<(), StorageError> {
+        let _guard = self.state.wait_async().await;
+        self.writer.finish().await
+    }
+
+    async fn abort(self: Box<Self>) -> Result<(), StorageError> {
+        let _guard = self.state.wait_async().await;
+        self.writer.abort().await
+    }
+}
+
+/// A storage adapter that adds a fixed latency to every read and write request.
+///
+/// It also records the number of requests and the peak number of requests in flight,
+/// so benchmarks can report the I/O concurrency an operation achieved.
+///
+/// Synchronous requests block the calling thread with [`std::thread::sleep`].
+/// Asynchronous requests wait on [`tokio::time::sleep`], so they require a tokio runtime with the time driver.
+#[derive(Debug)]
+pub struct LatencyStore<TStorage: ?Sized> {
+    storage: Arc<TStorage>,
+    state: Arc<LatencyState>,
+}
+
+impl<TStorage: ?Sized> LatencyStore<TStorage> {
+    /// Wrap `storage`, adding `latency` to each request.
+    pub fn new(storage: Arc<TStorage>, latency: Duration) -> Self {
+        Self {
+            storage,
+            state: Arc::new(LatencyState {
+                latency,
+                requests: AtomicUsize::new(0),
+                in_flight: AtomicUsize::new(0),
+                peak_in_flight: AtomicUsize::new(0),
+            }),
+        }
+    }
+
+    /// The number of requests since the last [`reset`](Self::reset).
+    pub fn requests(&self) -> usize {
+        self.state.requests.load(Ordering::Relaxed)
+    }
+
+    /// The peak number of concurrent requests since the last [`reset`](Self::reset).
+    pub fn peak_in_flight(&self) -> usize {
+        self.state.peak_in_flight.load(Ordering::Relaxed)
+    }
+
+    /// Reset the request counters.
+    pub fn reset(&self) {
+        self.state.requests.store(0, Ordering::Relaxed);
+        self.state.peak_in_flight.store(0, Ordering::Relaxed);
+    }
+
+    fn wait_sync(&self) -> InFlight<'_> {
+        self.state.wait_sync()
+    }
+
+    #[cfg(feature = "async")]
+    async fn wait_async(&self) -> InFlight<'_> {
+        self.state.wait_async().await
     }
 }
 
@@ -179,6 +258,15 @@ impl<TStorage: ?Sized + SyncWritableStorageTraits> SyncWritableStorageTraits
 
     fn write_hints(&self) -> WriteHints {
         self.storage.write_hints()
+    }
+
+    fn set_multipart(&self, key: &StoreKey) -> Result<Box<dyn SyncMultipartWriter>, StorageError> {
+        let _guard = self.wait_sync();
+        let writer = self.storage.set_multipart(key)?;
+        Ok(Box::new(LatencyMultipartWriter {
+            writer,
+            state: Arc::clone(&self.state),
+        }))
     }
 }
 
@@ -276,6 +364,18 @@ impl<TStorage: ?Sized + AsyncWritableStorageTraits> AsyncWritableStorageTraits
 
     fn write_hints(&self) -> WriteHints {
         self.storage.write_hints()
+    }
+
+    async fn set_multipart(
+        &self,
+        key: &StoreKey,
+    ) -> Result<Box<dyn AsyncMultipartWriter>, StorageError> {
+        let _guard = self.wait_async().await;
+        let writer = self.storage.set_multipart(key).await?;
+        Ok(Box::new(LatencyMultipartWriter {
+            writer,
+            state: Arc::clone(&self.state),
+        }))
     }
 }
 

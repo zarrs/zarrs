@@ -14,6 +14,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Move `NodeName`, `NodeNameError`, `NodePath`, and `NodePathError` from `zarrs` into `zarrs_storage`
 - Add `WritePayload` and `{Sync,Async}WritableStorageTraits::set_payload` for non-contiguous writes, forwarded by `StorageHandle` and all storage adapters
 - Add `WriteHints`, `MultipartCapabilities`, `MultipartPatch`, and `{Sync,Async}WritableStorageTraits::write_hints`, forwarded by `StorageHandle` and all storage adapters
+- Add `{Sync,Async}MultipartWriter` in `zarrs_storage::multipart` and defaulted `{Sync,Async}WritableStorageTraits::set_multipart`, forwarded by `StorageHandle` and all storage adapters (requiring `'static` on `SyncToAsyncSpawnBlocking` and `AsyncToSyncBlockOn` in writable adapter impls)
+- Add `store_test::{store_multipart,async_store_multipart}`
 
 ### Changed
 - **Breaking**: Re-export `MaybeSend` and `MaybeSync` from the `maybe_send_sync` crate

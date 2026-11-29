@@ -3,12 +3,13 @@ use std::sync::Arc;
 use super::byte_range::{ByteRange, ByteRangeIterator};
 #[cfg(feature = "async")]
 use super::{
-    AsyncListableStorageTraits, AsyncMaybeBytesIterator, AsyncReadableStorageTraits,
-    AsyncWritableStorageTraits,
+    AsyncListableStorageTraits, AsyncMaybeBytesIterator, AsyncMultipartWriter,
+    AsyncReadableStorageTraits, AsyncWritableStorageTraits,
 };
 use super::{
     MaybeBytes, StorageError, StoreKey, StorePrefix, SyncListableStorageTraits,
-    SyncMaybeBytesIterator, SyncReadableStorageTraits, SyncWritableStorageTraits,
+    SyncMaybeBytesIterator, SyncMultipartWriter, SyncReadableStorageTraits,
+    SyncWritableStorageTraits,
 };
 use crate::{OffsetBytesIterator, WriteHints, WritePayload};
 
@@ -129,6 +130,10 @@ impl<TStorage: ?Sized + SyncWritableStorageTraits> SyncWritableStorageTraits
     fn write_hints(&self) -> WriteHints {
         self.0.write_hints()
     }
+
+    fn set_multipart(&self, key: &StoreKey) -> Result<Box<dyn SyncMultipartWriter>, StorageError> {
+        self.0.set_multipart(key)
+    }
 }
 
 #[cfg(feature = "async")]
@@ -232,6 +237,13 @@ impl<TStorage: ?Sized + AsyncWritableStorageTraits> AsyncWritableStorageTraits
 
     fn write_hints(&self) -> WriteHints {
         self.0.write_hints()
+    }
+
+    async fn set_multipart(
+        &self,
+        key: &StoreKey,
+    ) -> Result<Box<dyn AsyncMultipartWriter>, StorageError> {
+        self.0.set_multipart(key).await
     }
 }
 

@@ -7,7 +7,7 @@ use super::{
     MaybeBytes, MaybeSend, MaybeSync, OffsetBytesIterator, StorageError, StoreKey, StoreKeys,
     StoreKeysPrefixes, StorePrefix, StorePrefixes, SyncMaybeBytesIterator,
 };
-use crate::{CowBytes, WriteHints, WritePayload};
+use crate::{CowBytes, SyncMultipartWriter, WriteHints, WritePayload};
 
 /// Readable storage traits.
 #[auto_impl(Arc)]
@@ -228,6 +228,22 @@ pub trait SyncWritableStorageTraits: MaybeSend + MaybeSync {
             supports_set_partial: self.supports_set_partial(),
             ..Default::default()
         }
+    }
+
+    /// Begin a streaming multipart write to a [`StoreKey`].
+    ///
+    /// Written bytes are invisible to readers until [`SyncMultipartWriter::finish`] succeeds.
+    /// The default implementation returns [`StorageError::Unsupported`], matching
+    /// [`WriteHints::multipart`] having `supported == false`.
+    ///
+    /// # Errors
+    /// Returns [`StorageError::Unsupported`] if this store does not support multipart writes,
+    /// or another [`StorageError`] if creating the writer fails.
+    fn set_multipart(&self, key: &StoreKey) -> Result<Box<dyn SyncMultipartWriter>, StorageError> {
+        let _ = key;
+        Err(StorageError::Unsupported(
+            "multipart writes are not supported by this store".to_string(),
+        ))
     }
 }
 

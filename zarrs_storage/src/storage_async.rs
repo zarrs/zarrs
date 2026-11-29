@@ -11,7 +11,8 @@ use super::{
 };
 use crate::byte_range::ByteRange;
 use crate::{
-    AsyncMaybeBytesIterator, CowBytes, MaybeBytes, OffsetBytesIterator, WriteHints, WritePayload,
+    AsyncMaybeBytesIterator, AsyncMultipartWriter, CowBytes, MaybeBytes, OffsetBytesIterator,
+    WriteHints, WritePayload,
 };
 
 /// Async readable storage traits.
@@ -245,6 +246,25 @@ pub trait AsyncWritableStorageTraits: MaybeSend + MaybeSync {
             supports_set_partial: self.supports_set_partial(),
             ..Default::default()
         }
+    }
+
+    /// Begin an asynchronous streaming multipart write to a [`StoreKey`].
+    ///
+    /// Written bytes are invisible to readers until [`AsyncMultipartWriter::finish`] succeeds.
+    /// The default implementation returns [`StorageError::Unsupported`], matching
+    /// [`WriteHints::multipart`] having `supported == false`.
+    ///
+    /// # Errors
+    /// Returns [`StorageError::Unsupported`] if this store does not support multipart writes,
+    /// or another [`StorageError`] if creating the writer fails.
+    async fn set_multipart(
+        &self,
+        key: &StoreKey,
+    ) -> Result<Box<dyn AsyncMultipartWriter>, StorageError> {
+        let _ = key;
+        Err(StorageError::Unsupported(
+            "multipart writes are not supported by this store".to_string(),
+        ))
     }
 }
 

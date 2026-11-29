@@ -346,6 +346,7 @@ mod tests {
         crate::store_test::store_read(&store)?;
         crate::store_test::store_list(&store)?;
         crate::store_test::store_list_size(&store)?;
+        crate::store_test::store_multipart(&store)?;
         Ok(())
     }
 
@@ -444,6 +445,7 @@ mod tests {
                 crate::store_test::async_store_read(&store).await?;
                 crate::store_test::async_store_list(&store).await?;
                 crate::store_test::async_store_list_size(&store).await?;
+                crate::store_test::async_store_multipart(&store).await?;
                 Ok(())
             })
         }

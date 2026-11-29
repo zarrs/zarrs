@@ -6,14 +6,89 @@ use std::sync::Arc;
 use crate::byte_range::ByteRangeIterator;
 #[cfg(feature = "async")]
 use crate::{
-    AsyncListableStorageTraits, AsyncMaybeBytesIterator, AsyncReadableStorageTraits,
-    AsyncWritableStorageTraits,
+    AsyncListableStorageTraits, AsyncMaybeBytesIterator, AsyncMultipartWriter,
+    AsyncReadableStorageTraits, AsyncWritableStorageTraits,
 };
 use crate::{
     Bytes, CowBytes, MaybeBytes, OffsetBytesIterator, StorageError, StoreKey, StoreKeys,
     StoreKeysPrefixes, StorePrefix, SyncListableStorageTraits, SyncMaybeBytesIterator,
-    SyncReadableStorageTraits, SyncWritableStorageTraits, WriteHints, WritePayload,
+    SyncMultipartWriter, SyncReadableStorageTraits, SyncWritableStorageTraits, WriteHints,
+    WritePayload,
 };
+
+#[derive(Debug, Default)]
+struct PerformanceMetricsCounters {
+    bytes_read: AtomicUsize,
+    bytes_written: AtomicUsize,
+    reads: AtomicUsize,
+    writes: AtomicUsize,
+    keys_erased: AtomicUsize,
+    size_queries: AtomicUsize,
+}
+
+impl PerformanceMetricsCounters {
+    fn record_write(&self, bytes: usize) {
+        self.bytes_written.fetch_add(bytes, Ordering::Relaxed);
+        self.writes.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+struct PerformanceMetricsMultipartWriter<TWriter> {
+    writer: TWriter,
+    counters: Arc<PerformanceMetricsCounters>,
+}
+
+impl SyncMultipartWriter for PerformanceMetricsMultipartWriter<Box<dyn SyncMultipartWriter>> {
+    fn write(&mut self, part: CowBytes<'_>) -> Result<(), StorageError> {
+        self.counters.record_write(part.len());
+        self.writer.write(part)
+    }
+
+    fn write_payload(&mut self, payload: WritePayload<'_>) -> Result<(), StorageError> {
+        self.counters.record_write(payload.len());
+        self.writer.write_payload(payload)
+    }
+
+    fn patch(&mut self, offset: u64, bytes: CowBytes<'_>) -> Result<(), StorageError> {
+        self.counters.record_write(bytes.len());
+        self.writer.patch(offset, bytes)
+    }
+
+    fn finish(self: Box<Self>) -> Result<(), StorageError> {
+        self.writer.finish()
+    }
+
+    fn abort(self: Box<Self>) -> Result<(), StorageError> {
+        self.writer.abort()
+    }
+}
+
+#[cfg(feature = "async")]
+#[maybe_send_sync::async_trait]
+impl AsyncMultipartWriter for PerformanceMetricsMultipartWriter<Box<dyn AsyncMultipartWriter>> {
+    async fn write(&mut self, part: CowBytes<'_>) -> Result<(), StorageError> {
+        self.counters.record_write(part.len());
+        self.writer.write(part).await
+    }
+
+    async fn write_payload(&mut self, payload: WritePayload<'_>) -> Result<(), StorageError> {
+        self.counters.record_write(payload.len());
+        self.writer.write_payload(payload).await
+    }
+
+    async fn patch(&mut self, offset: u64, bytes: CowBytes<'_>) -> Result<(), StorageError> {
+        self.counters.record_write(bytes.len());
+        self.writer.patch(offset, bytes).await
+    }
+
+    async fn finish(self: Box<Self>) -> Result<(), StorageError> {
+        self.writer.finish().await
+    }
+
+    async fn abort(self: Box<Self>) -> Result<(), StorageError> {
+        self.writer.abort().await
+    }
+}
 
 /// The performance metrics storage transformer. Accumulates metrics, such as bytes read and written.
 ///
@@ -37,12 +112,7 @@ use crate::{
 #[derive(Debug)]
 pub struct PerformanceMetricsStorageAdapter<TStorage: ?Sized> {
     storage: Arc<TStorage>,
-    bytes_read: AtomicUsize,
-    bytes_written: AtomicUsize,
-    reads: AtomicUsize,
-    writes: AtomicUsize,
-    keys_erased: AtomicUsize,
-    size_queries: AtomicUsize,
+    counters: Arc<PerformanceMetricsCounters>,
 }
 
 impl<TStorage: ?Sized> PerformanceMetricsStorageAdapter<TStorage> {
@@ -51,57 +121,52 @@ impl<TStorage: ?Sized> PerformanceMetricsStorageAdapter<TStorage> {
     pub fn new(storage: Arc<TStorage>) -> Self {
         Self {
             storage,
-            bytes_read: AtomicUsize::default(),
-            bytes_written: AtomicUsize::default(),
-            reads: AtomicUsize::default(),
-            writes: AtomicUsize::default(),
-            keys_erased: AtomicUsize::default(),
-            size_queries: AtomicUsize::default(),
+            counters: Arc::new(PerformanceMetricsCounters::default()),
         }
     }
 
     /// Reset the performance metrics.
     pub fn reset(&self) {
-        self.bytes_read.store(0, Ordering::Relaxed);
-        self.bytes_written.store(0, Ordering::Relaxed);
-        self.reads.store(0, Ordering::Relaxed);
-        self.writes.store(0, Ordering::Relaxed);
-        self.keys_erased.store(0, Ordering::Relaxed);
-        self.size_queries.store(0, Ordering::Relaxed);
+        self.counters.bytes_read.store(0, Ordering::Relaxed);
+        self.counters.bytes_written.store(0, Ordering::Relaxed);
+        self.counters.reads.store(0, Ordering::Relaxed);
+        self.counters.writes.store(0, Ordering::Relaxed);
+        self.counters.keys_erased.store(0, Ordering::Relaxed);
+        self.counters.size_queries.store(0, Ordering::Relaxed);
     }
 
     /// Returns the number of bytes read.
     pub fn bytes_read(&self) -> usize {
-        self.bytes_read.load(Ordering::Relaxed)
+        self.counters.bytes_read.load(Ordering::Relaxed)
     }
 
     /// Returns the number of bytes written.
     pub fn bytes_written(&self) -> usize {
-        self.bytes_written.load(Ordering::Relaxed)
+        self.counters.bytes_written.load(Ordering::Relaxed)
     }
 
     /// Returns the number of read requests.
     pub fn reads(&self) -> usize {
-        self.reads.load(Ordering::Relaxed)
+        self.counters.reads.load(Ordering::Relaxed)
     }
 
     /// Returns the number of write requests.
     pub fn writes(&self) -> usize {
-        self.writes.load(Ordering::Relaxed)
+        self.counters.writes.load(Ordering::Relaxed)
     }
 
     /// Returns the number of key erase requests.
     ///
     /// Includes keys erased that may not have existed, and excludes prefix erase requests.
     pub fn keys_erased(&self) -> usize {
-        self.keys_erased.load(Ordering::Relaxed)
+        self.counters.keys_erased.load(Ordering::Relaxed)
     }
 
     /// Returns the number of key size requests.
     ///
     /// Excludes prefix size requests.
     pub fn size_queries(&self) -> usize {
-        self.size_queries.load(Ordering::Relaxed)
+        self.counters.size_queries.load(Ordering::Relaxed)
     }
 }
 
@@ -113,8 +178,10 @@ impl<TStorage: ?Sized + SyncReadableStorageTraits> SyncReadableStorageTraits
         let bytes_read = value
             .as_ref()
             .map_or(0, |v| v.as_ref().map_or(0, Bytes::len));
-        self.bytes_read.fetch_add(bytes_read, Ordering::Relaxed);
-        self.reads.fetch_add(1, Ordering::Relaxed);
+        self.counters
+            .bytes_read
+            .fetch_add(bytes_read, Ordering::Relaxed);
+        self.counters.reads.fetch_add(1, Ordering::Relaxed);
         value
     }
 
@@ -131,20 +198,24 @@ impl<TStorage: ?Sized + SyncReadableStorageTraits> SyncReadableStorageTraits
                 .iter()
                 .map(|b| b.as_ref().map_or(0, Bytes::len))
                 .sum();
-            self.bytes_read.fetch_add(bytes_read, Ordering::Relaxed);
-            self.reads.fetch_add(values.len(), Ordering::Relaxed);
+            self.counters
+                .bytes_read
+                .fetch_add(bytes_read, Ordering::Relaxed);
+            self.counters
+                .reads
+                .fetch_add(values.len(), Ordering::Relaxed);
             Ok(Some(Box::new(values.into_iter())))
         } else {
             if size_hint_lower_bound > 0 {
                 // If the key is found to be empty, consider that as a read
-                self.reads.fetch_add(1, Ordering::Relaxed);
+                self.counters.reads.fetch_add(1, Ordering::Relaxed);
             }
             Ok(None)
         }
     }
 
     fn size_key(&self, key: &StoreKey) -> Result<Option<u64>, StorageError> {
-        self.size_queries.fetch_add(1, Ordering::Relaxed);
+        self.counters.size_queries.fetch_add(1, Ordering::Relaxed);
         self.storage.size_key(key)
     }
 
@@ -181,14 +252,12 @@ impl<TStorage: ?Sized + SyncWritableStorageTraits> SyncWritableStorageTraits
     for PerformanceMetricsStorageAdapter<TStorage>
 {
     fn set(&self, key: &StoreKey, value: CowBytes<'_>) -> Result<(), StorageError> {
-        self.bytes_written.fetch_add(value.len(), Ordering::Relaxed);
-        self.writes.fetch_add(1, Ordering::Relaxed);
+        self.counters.record_write(value.len());
         self.storage.set(key, value)
     }
 
     fn set_payload(&self, key: &StoreKey, value: WritePayload<'_>) -> Result<(), StorageError> {
-        self.bytes_written.fetch_add(value.len(), Ordering::Relaxed);
-        self.writes.fetch_add(1, Ordering::Relaxed);
+        self.counters.record_write(value.len());
         self.storage.set_payload(key, value)
     }
 
@@ -202,21 +271,25 @@ impl<TStorage: ?Sized + SyncWritableStorageTraits> SyncWritableStorageTraits
             .iter()
             .map(|(_, bytes)| bytes.len())
             .sum::<usize>();
-        self.bytes_written
+        self.counters
+            .bytes_written
             .fetch_add(bytes_written, Ordering::Relaxed);
-        self.writes
+        self.counters
+            .writes
             .fetch_add(offset_values.len(), Ordering::Relaxed);
         self.storage
             .set_partial_many(key, Box::new(offset_values.into_iter()))
     }
 
     fn erase(&self, key: &StoreKey) -> Result<(), StorageError> {
-        self.keys_erased.fetch_add(1, Ordering::Relaxed);
+        self.counters.keys_erased.fetch_add(1, Ordering::Relaxed);
         self.storage.erase(key)
     }
 
     fn erase_many(&self, keys: &[StoreKey]) -> Result<(), StorageError> {
-        self.keys_erased.fetch_add(keys.len(), Ordering::Relaxed);
+        self.counters
+            .keys_erased
+            .fetch_add(keys.len(), Ordering::Relaxed);
         self.storage.erase_many(keys)
     }
 
@@ -231,6 +304,14 @@ impl<TStorage: ?Sized + SyncWritableStorageTraits> SyncWritableStorageTraits
     fn write_hints(&self) -> WriteHints {
         self.storage.write_hints()
     }
+
+    fn set_multipart(&self, key: &StoreKey) -> Result<Box<dyn SyncMultipartWriter>, StorageError> {
+        let writer = self.storage.set_multipart(key)?;
+        Ok(Box::new(PerformanceMetricsMultipartWriter {
+            writer,
+            counters: Arc::clone(&self.counters),
+        }))
+    }
 }
 
 #[cfg(feature = "async")]
@@ -243,8 +324,10 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits> AsyncReadableStorageTraits
         let bytes_read = value
             .as_ref()
             .map_or(0, |v| v.as_ref().map_or(0, Bytes::len));
-        self.bytes_read.fetch_add(bytes_read, Ordering::Relaxed);
-        self.reads.fetch_add(1, Ordering::Relaxed);
+        self.counters
+            .bytes_read
+            .fetch_add(bytes_read, Ordering::Relaxed);
+        self.counters.reads.fetch_add(1, Ordering::Relaxed);
         value
     }
 
@@ -262,20 +345,24 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits> AsyncReadableStorageTraits
                 .iter()
                 .map(|b| b.as_ref().map_or(0, Bytes::len))
                 .sum();
-            self.bytes_read.fetch_add(bytes_read, Ordering::Relaxed);
-            self.reads.fetch_add(values.len(), Ordering::Relaxed);
+            self.counters
+                .bytes_read
+                .fetch_add(bytes_read, Ordering::Relaxed);
+            self.counters
+                .reads
+                .fetch_add(values.len(), Ordering::Relaxed);
             Ok(Some(Box::pin(stream::iter(values))))
         } else {
             if size_hint_lower_bound > 0 {
                 // If the key is found to be empty, consider that as a read
-                self.reads.fetch_add(1, Ordering::Relaxed);
+                self.counters.reads.fetch_add(1, Ordering::Relaxed);
             }
             Ok(None)
         }
     }
 
     async fn size_key(&self, key: &StoreKey) -> Result<Option<u64>, StorageError> {
-        self.size_queries.fetch_add(1, Ordering::Relaxed);
+        self.counters.size_queries.fetch_add(1, Ordering::Relaxed);
         self.storage.size_key(key).await
     }
 
@@ -316,8 +403,7 @@ impl<TStorage: ?Sized + AsyncWritableStorageTraits> AsyncWritableStorageTraits
     for PerformanceMetricsStorageAdapter<TStorage>
 {
     async fn set(&self, key: &StoreKey, value: CowBytes<'_>) -> Result<(), StorageError> {
-        self.bytes_written.fetch_add(value.len(), Ordering::Relaxed);
-        self.writes.fetch_add(1, Ordering::Relaxed);
+        self.counters.record_write(value.len());
         self.storage.set(key, value).await
     }
 
@@ -326,8 +412,7 @@ impl<TStorage: ?Sized + AsyncWritableStorageTraits> AsyncWritableStorageTraits
         key: &StoreKey,
         value: WritePayload<'_>,
     ) -> Result<(), StorageError> {
-        self.bytes_written.fetch_add(value.len(), Ordering::Relaxed);
-        self.writes.fetch_add(1, Ordering::Relaxed);
+        self.counters.record_write(value.len());
         self.storage.set_payload(key, value).await
     }
 
@@ -341,9 +426,11 @@ impl<TStorage: ?Sized + AsyncWritableStorageTraits> AsyncWritableStorageTraits
             .iter()
             .map(|(_, bytes)| bytes.len())
             .sum::<usize>();
-        self.bytes_written
+        self.counters
+            .bytes_written
             .fetch_add(bytes_written, Ordering::Relaxed);
-        self.writes
+        self.counters
+            .writes
             .fetch_add(offset_values.len(), Ordering::Relaxed);
         self.storage
             .set_partial_many(key, Box::new(offset_values.into_iter()))
@@ -351,12 +438,14 @@ impl<TStorage: ?Sized + AsyncWritableStorageTraits> AsyncWritableStorageTraits
     }
 
     async fn erase(&self, key: &StoreKey) -> Result<(), StorageError> {
-        self.keys_erased.fetch_add(1, Ordering::Relaxed);
+        self.counters.keys_erased.fetch_add(1, Ordering::Relaxed);
         self.storage.erase(key).await
     }
 
     async fn erase_many(&self, keys: &[StoreKey]) -> Result<(), StorageError> {
-        self.keys_erased.fetch_add(keys.len(), Ordering::Relaxed);
+        self.counters
+            .keys_erased
+            .fetch_add(keys.len(), Ordering::Relaxed);
         self.storage.erase_many(keys).await
     }
 
@@ -370,6 +459,17 @@ impl<TStorage: ?Sized + AsyncWritableStorageTraits> AsyncWritableStorageTraits
 
     fn write_hints(&self) -> WriteHints {
         self.storage.write_hints()
+    }
+
+    async fn set_multipart(
+        &self,
+        key: &StoreKey,
+    ) -> Result<Box<dyn AsyncMultipartWriter>, StorageError> {
+        let writer = self.storage.set_multipart(key).await?;
+        Ok(Box::new(PerformanceMetricsMultipartWriter {
+            writer,
+            counters: Arc::clone(&self.counters),
+        }))
     }
 }
 

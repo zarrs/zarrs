@@ -8,10 +8,11 @@ use futures::stream;
 
 use crate::byte_range::ByteRangeIterator;
 use crate::{
-    AsyncListableStorageTraits, AsyncMaybeBytesIterator, AsyncReadableStorageTraits,
-    AsyncWritableStorageTraits, Bytes, CowBytes, MaybeSend, MaybeSync, OffsetBytesIterator,
-    StorageError, StoreKey, StoreKeys, StoreKeysPrefixes, StorePrefix, SyncListableStorageTraits,
-    SyncReadableStorageTraits, SyncWritableStorageTraits, WriteHints, WritePayload,
+    AsyncListableStorageTraits, AsyncMaybeBytesIterator, AsyncMultipartWriter,
+    AsyncReadableStorageTraits, AsyncWritableStorageTraits, Bytes, CowBytes, MaybeSend, MaybeSync,
+    OffsetBytesIterator, StorageError, StoreKey, StoreKeys, StoreKeysPrefixes, StorePrefix,
+    SyncListableStorageTraits, SyncMultipartWriter, SyncReadableStorageTraits,
+    SyncWritableStorageTraits, WriteHints, WritePayload,
 };
 
 /// Trait for spawning synchronous work onto an asynchronous runtime.
@@ -47,7 +48,7 @@ pub trait SyncToAsyncSpawnBlocking: MaybeSend + MaybeSync {
 /// asynchronously without blocking the async runtime.
 pub struct SyncToAsyncStorageAdapter<TStorage: ?Sized, TSpawnBlocking: SyncToAsyncSpawnBlocking> {
     storage: Arc<TStorage>,
-    spawn_blocking: TSpawnBlocking,
+    spawn_blocking: Arc<TSpawnBlocking>,
 }
 
 impl<TStorage: ?Sized, TSpawnBlocking: SyncToAsyncSpawnBlocking>
@@ -58,7 +59,7 @@ impl<TStorage: ?Sized, TSpawnBlocking: SyncToAsyncSpawnBlocking>
     pub fn new(storage: Arc<TStorage>, spawn_blocking: TSpawnBlocking) -> Self {
         Self {
             storage,
-            spawn_blocking,
+            spawn_blocking: Arc::new(spawn_blocking),
         }
     }
 
@@ -153,7 +154,7 @@ impl<
 #[maybe_send_sync::async_trait]
 impl<
         TStorage: ?Sized + SyncWritableStorageTraits + 'static,
-        TSpawnBlocking: SyncToAsyncSpawnBlocking,
+        TSpawnBlocking: SyncToAsyncSpawnBlocking + 'static,
     > AsyncWritableStorageTraits for SyncToAsyncStorageAdapter<TStorage, TSpawnBlocking>
 {
     async fn set(&self, key: &StoreKey, value: CowBytes<'_>) -> Result<(), StorageError> {
@@ -234,5 +235,93 @@ impl<
 
     fn write_hints(&self) -> WriteHints {
         self.storage.write_hints()
+    }
+
+    async fn set_multipart(
+        &self,
+        key: &StoreKey,
+    ) -> Result<Box<dyn AsyncMultipartWriter>, StorageError> {
+        let key = key.clone();
+        let storage = self.storage.clone();
+        let writer = self
+            .spawn_blocking(move || storage.set_multipart(&key))
+            .await?;
+        Ok(Box::new(SyncToAsyncMultipartWriter {
+            writer: Some(writer),
+            spawn_blocking: Arc::clone(&self.spawn_blocking),
+        }))
+    }
+}
+
+struct SyncToAsyncMultipartWriter<TSpawnBlocking: SyncToAsyncSpawnBlocking> {
+    writer: Option<Box<dyn SyncMultipartWriter>>,
+    spawn_blocking: Arc<TSpawnBlocking>,
+}
+
+impl<TSpawnBlocking: SyncToAsyncSpawnBlocking> SyncToAsyncMultipartWriter<TSpawnBlocking> {
+    fn take_writer(&mut self) -> Result<Box<dyn SyncMultipartWriter>, StorageError> {
+        self.writer.take().ok_or_else(|| {
+            StorageError::Other(
+                "multipart writer is no longer available (already finished, aborted, or cancelled)"
+                    .to_string(),
+            )
+        })
+    }
+}
+
+impl<TSpawnBlocking: SyncToAsyncSpawnBlocking + 'static>
+    SyncToAsyncMultipartWriter<TSpawnBlocking>
+{
+    /// Run `f` with the writer on a blocking thread, then put the writer back.
+    async fn with_writer(
+        &mut self,
+        f: impl FnOnce(&mut dyn SyncMultipartWriter) -> Result<(), StorageError> + MaybeSend + 'static,
+    ) -> Result<(), StorageError> {
+        let mut writer = self.take_writer()?;
+        let (writer, result) = self
+            .spawn_blocking
+            .spawn_blocking(move || {
+                let result = f(writer.as_mut());
+                (writer, result)
+            })
+            .await;
+        self.writer = Some(writer);
+        result
+    }
+}
+
+#[maybe_send_sync::async_trait]
+impl<TSpawnBlocking: SyncToAsyncSpawnBlocking + 'static> AsyncMultipartWriter
+    for SyncToAsyncMultipartWriter<TSpawnBlocking>
+{
+    async fn write(&mut self, part: CowBytes<'_>) -> Result<(), StorageError> {
+        let part = part.into_static();
+        self.with_writer(move |w| w.write(part)).await
+    }
+
+    async fn write_payload(&mut self, payload: WritePayload<'_>) -> Result<(), StorageError> {
+        let payload = payload.into_static();
+        self.with_writer(move |w| w.write_payload(payload)).await
+    }
+
+    async fn patch(&mut self, offset: u64, bytes: CowBytes<'_>) -> Result<(), StorageError> {
+        let bytes = bytes.into_static();
+        self.with_writer(move |w| w.patch(offset, bytes)).await
+    }
+
+    async fn finish(mut self: Box<Self>) -> Result<(), StorageError> {
+        let writer = self.take_writer()?;
+        self.spawn_blocking
+            .spawn_blocking(move || writer.finish())
+            .await
+    }
+
+    async fn abort(mut self: Box<Self>) -> Result<(), StorageError> {
+        let Some(writer) = self.writer.take() else {
+            return Ok(());
+        };
+        self.spawn_blocking
+            .spawn_blocking(move || writer.abort())
+            .await
     }
 }

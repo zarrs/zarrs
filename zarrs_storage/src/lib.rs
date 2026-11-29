@@ -22,6 +22,7 @@
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
 mod hints;
+pub mod multipart;
 mod node_name;
 mod node_path;
 pub mod storage_adapter;
@@ -38,6 +39,9 @@ use byte_range::{ByteOffset, InvalidByteRangeError};
 pub use cowbytes::CowBytes;
 pub use hints::{MultipartCapabilities, MultipartPatch, WriteHints};
 pub use maybe_send_sync::{MaybeSend, MaybeSync};
+#[cfg(feature = "async")]
+pub use multipart::AsyncMultipartWriter;
+pub use multipart::SyncMultipartWriter;
 pub use write_payload::WritePayload;
 
 #[cfg(feature = "async")]

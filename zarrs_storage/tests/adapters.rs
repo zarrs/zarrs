@@ -403,3 +403,314 @@ fn adapters_forward_write_hints() {
     let a2s = AsyncToSyncStorageAdapter::new(inner, TokioBlockOn(rt));
     assert_eq!(a2s.write_hints(), expected);
 }
+
+#[test]
+fn adapters_forward_multipart_writers() -> Result<(), Box<dyn Error>> {
+    use std::sync::Mutex;
+    use zarrs_storage::storage_adapter::performance_metrics::PerformanceMetricsStorageAdapter;
+    use zarrs_storage::{
+        AsyncListableStorageTraits, AsyncMultipartWriter, AsyncWritableStorageTraits, CowBytes,
+        MultipartCapabilities, MultipartPatch, OffsetBytesIterator, StorageHandle, StoreKeys,
+        StoreKeysPrefixes, StorePrefix, SyncListableStorageTraits, SyncMultipartWriter,
+        SyncWritableStorageTraits, WriteHints, WritePayload,
+    };
+
+    struct MockMultipartStore {
+        inner: Arc<MemoryStore>,
+        multipart: MultipartCapabilities,
+    }
+
+    struct MockMultipartWriter {
+        inner: Arc<MemoryStore>,
+        key: StoreKey,
+        patch: MultipartPatch,
+        buf: Vec<u8>,
+        finished: bool,
+    }
+
+    impl MockMultipartWriter {
+        fn write_part(&mut self, part: CowBytes<'_>) {
+            self.buf.extend_from_slice(&part);
+        }
+
+        fn patch_bytes(&mut self, offset: u64, bytes: CowBytes<'_>) -> Result<(), StorageError> {
+            let len = bytes.len() as u64;
+            if !self.patch.supports_range(offset, len) {
+                return Err(StorageError::Unsupported(
+                    "patch outside supported prefix".to_string(),
+                ));
+            }
+            let Some(end) = offset.checked_add(len) else {
+                return Err(StorageError::Other("patch overflow".to_string()));
+            };
+            if end > self.buf.len() as u64 {
+                return Err(StorageError::Other("patch past written bytes".to_string()));
+            }
+            let start = usize::try_from(offset).unwrap();
+            let end = usize::try_from(end).unwrap();
+            self.buf[start..end].copy_from_slice(&bytes);
+            Ok(())
+        }
+    }
+
+    impl SyncMultipartWriter for MockMultipartWriter {
+        fn write(&mut self, part: CowBytes<'_>) -> Result<(), StorageError> {
+            self.write_part(part);
+            Ok(())
+        }
+
+        fn patch(&mut self, offset: u64, bytes: CowBytes<'_>) -> Result<(), StorageError> {
+            self.patch_bytes(offset, bytes)
+        }
+
+        fn finish(mut self: Box<Self>) -> Result<(), StorageError> {
+            self.finished = true;
+            SyncWritableStorageTraits::set(&*self.inner, &self.key, self.buf.clone().into())
+        }
+
+        fn abort(mut self: Box<Self>) -> Result<(), StorageError> {
+            self.buf.clear();
+            Ok(())
+        }
+    }
+
+    #[maybe_send_sync::async_trait]
+    impl AsyncMultipartWriter for MockMultipartWriter {
+        async fn write(&mut self, part: CowBytes<'_>) -> Result<(), StorageError> {
+            self.write_part(part);
+            Ok(())
+        }
+
+        async fn patch(&mut self, offset: u64, bytes: CowBytes<'_>) -> Result<(), StorageError> {
+            self.patch_bytes(offset, bytes)
+        }
+
+        async fn finish(mut self: Box<Self>) -> Result<(), StorageError> {
+            self.finished = true;
+            SyncWritableStorageTraits::set(&*self.inner, &self.key, self.buf.clone().into())
+        }
+
+        async fn abort(mut self: Box<Self>) -> Result<(), StorageError> {
+            self.buf.clear();
+            Ok(())
+        }
+    }
+
+    impl SyncReadableStorageTraits for MockMultipartStore {
+        fn get_partial_many<'a>(
+            &'a self,
+            key: &StoreKey,
+            byte_ranges: ByteRangeIterator<'a>,
+        ) -> Result<SyncMaybeBytesIterator<'a>, StorageError> {
+            SyncReadableStorageTraits::get_partial_many(&*self.inner, key, byte_ranges)
+        }
+        fn size_key(&self, key: &StoreKey) -> Result<Option<u64>, StorageError> {
+            SyncReadableStorageTraits::size_key(&*self.inner, key)
+        }
+        fn supports_get_partial(&self) -> bool {
+            true
+        }
+    }
+
+    impl SyncListableStorageTraits for MockMultipartStore {
+        fn list(&self) -> Result<StoreKeys, StorageError> {
+            SyncListableStorageTraits::list(&*self.inner)
+        }
+        fn list_prefix(&self, prefix: &StorePrefix) -> Result<StoreKeys, StorageError> {
+            SyncListableStorageTraits::list_prefix(&*self.inner, prefix)
+        }
+        fn list_dir(&self, prefix: &StorePrefix) -> Result<StoreKeysPrefixes, StorageError> {
+            SyncListableStorageTraits::list_dir(&*self.inner, prefix)
+        }
+        fn size_prefix(&self, prefix: &StorePrefix) -> Result<u64, StorageError> {
+            SyncListableStorageTraits::size_prefix(&*self.inner, prefix)
+        }
+    }
+
+    impl SyncWritableStorageTraits for MockMultipartStore {
+        fn set(&self, key: &StoreKey, value: CowBytes<'_>) -> Result<(), StorageError> {
+            SyncWritableStorageTraits::set(&*self.inner, key, value)
+        }
+        fn set_partial_many<'a>(
+            &'a self,
+            key: &StoreKey,
+            offset_values: OffsetBytesIterator<'a>,
+        ) -> Result<(), StorageError> {
+            SyncWritableStorageTraits::set_partial_many(&*self.inner, key, offset_values)
+        }
+        fn erase(&self, key: &StoreKey) -> Result<(), StorageError> {
+            SyncWritableStorageTraits::erase(&*self.inner, key)
+        }
+        fn erase_prefix(&self, prefix: &StorePrefix) -> Result<(), StorageError> {
+            SyncWritableStorageTraits::erase_prefix(&*self.inner, prefix)
+        }
+        fn supports_set_partial(&self) -> bool {
+            true
+        }
+        fn write_hints(&self) -> WriteHints {
+            WriteHints::default()
+                .with_supports_set_partial(true)
+                .with_atomic_replace(true)
+                .with_multipart(self.multipart)
+        }
+        fn set_multipart(
+            &self,
+            key: &StoreKey,
+        ) -> Result<Box<dyn SyncMultipartWriter>, StorageError> {
+            if !self.multipart.supported {
+                return Err(StorageError::Unsupported("not supported".to_string()));
+            }
+            Ok(Box::new(MockMultipartWriter {
+                inner: Arc::clone(&self.inner),
+                key: key.clone(),
+                patch: self.multipart.patch,
+                buf: Vec::new(),
+                finished: false,
+            }))
+        }
+    }
+
+    #[maybe_send_sync::async_trait]
+    impl AsyncReadableStorageTraits for MockMultipartStore {
+        async fn get_partial_many<'a>(
+            &'a self,
+            key: &StoreKey,
+            byte_ranges: ByteRangeIterator<'a>,
+        ) -> Result<AsyncMaybeBytesIterator<'a>, StorageError> {
+            AsyncReadableStorageTraits::get_partial_many(&*self.inner, key, byte_ranges).await
+        }
+        async fn size_key(&self, key: &StoreKey) -> Result<Option<u64>, StorageError> {
+            AsyncReadableStorageTraits::size_key(&*self.inner, key).await
+        }
+        fn supports_get_partial(&self) -> bool {
+            true
+        }
+    }
+
+    #[maybe_send_sync::async_trait]
+    impl AsyncListableStorageTraits for MockMultipartStore {
+        async fn list(&self) -> Result<StoreKeys, StorageError> {
+            AsyncListableStorageTraits::list(&*self.inner).await
+        }
+        async fn list_prefix(&self, prefix: &StorePrefix) -> Result<StoreKeys, StorageError> {
+            AsyncListableStorageTraits::list_prefix(&*self.inner, prefix).await
+        }
+        async fn list_dir(&self, prefix: &StorePrefix) -> Result<StoreKeysPrefixes, StorageError> {
+            AsyncListableStorageTraits::list_dir(&*self.inner, prefix).await
+        }
+        async fn size_prefix(&self, prefix: &StorePrefix) -> Result<u64, StorageError> {
+            AsyncListableStorageTraits::size_prefix(&*self.inner, prefix).await
+        }
+    }
+
+    #[maybe_send_sync::async_trait]
+    impl AsyncWritableStorageTraits for MockMultipartStore {
+        async fn set(&self, key: &StoreKey, value: CowBytes<'_>) -> Result<(), StorageError> {
+            AsyncWritableStorageTraits::set(&*self.inner, key, value).await
+        }
+        async fn set_partial_many<'a>(
+            &'a self,
+            key: &StoreKey,
+            offset_values: OffsetBytesIterator<'a>,
+        ) -> Result<(), StorageError> {
+            AsyncWritableStorageTraits::set_partial_many(&*self.inner, key, offset_values).await
+        }
+        async fn erase(&self, key: &StoreKey) -> Result<(), StorageError> {
+            AsyncWritableStorageTraits::erase(&*self.inner, key).await
+        }
+        async fn erase_prefix(&self, prefix: &StorePrefix) -> Result<(), StorageError> {
+            AsyncWritableStorageTraits::erase_prefix(&*self.inner, prefix).await
+        }
+        fn supports_set_partial(&self) -> bool {
+            true
+        }
+        fn write_hints(&self) -> WriteHints {
+            SyncWritableStorageTraits::write_hints(self)
+        }
+        async fn set_multipart(
+            &self,
+            key: &StoreKey,
+        ) -> Result<Box<dyn AsyncMultipartWriter>, StorageError> {
+            if !self.multipart.supported {
+                return Err(StorageError::Unsupported("not supported".to_string()));
+            }
+            Ok(Box::new(MockMultipartWriter {
+                inner: Arc::clone(&self.inner),
+                key: key.clone(),
+                patch: self.multipart.patch,
+                buf: Vec::new(),
+                finished: false,
+            }))
+        }
+    }
+
+    for patch in [
+        MultipartPatch::Unsupported,
+        MultipartPatch::Prefix(128),
+        MultipartPatch::Anywhere,
+    ] {
+        let caps = MultipartCapabilities::default()
+            .with_supported(true)
+            .with_patch(patch)
+            .with_min_part_size(5 * 1024 * 1024)
+            .with_preferred_part_size(5 * 1024 * 1024);
+        let mock = Arc::new(MockMultipartStore {
+            inner: Arc::new(MemoryStore::new()),
+            multipart: caps,
+        });
+
+        // Direct sync + handle + metrics + usage log
+        zarrs_storage::store_test::store_multipart(&*mock)?;
+        let handle = StorageHandle::new(mock.clone());
+        zarrs_storage::store_test::store_multipart(&handle)?;
+        let metrics = PerformanceMetricsStorageAdapter::new(mock.clone());
+        zarrs_storage::store_test::store_multipart(&metrics)?;
+        assert!(metrics.writes() > 0);
+        assert!(metrics.bytes_written() > 0);
+        let log = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let usage = UsageLogStorageAdapter::new(mock.clone(), log.clone(), String::new);
+        zarrs_storage::store_test::store_multipart(&usage)?;
+        let log_text = String::from_utf8(log.lock().unwrap().clone()).unwrap();
+        assert!(log_text.contains("set_multipart("));
+        assert!(log_text.contains("multipart_write("));
+        assert!(log_text.contains("multipart_write_payload("));
+        assert!(log_text.contains("multipart_patch("));
+        assert!(log_text.contains("multipart_finish("));
+        assert!(log_text.contains("multipart_abort("));
+
+        // Async via SyncToAsync and direct async + AsyncToSync
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let s2a = Arc::new(SyncToAsyncStorageAdapter::new(
+            mock.clone(),
+            TokioSpawnBlocking,
+        ));
+        rt.block_on(zarrs_storage::store_test::async_store_multipart(&*s2a))?;
+        rt.block_on(zarrs_storage::store_test::async_store_multipart(&handle))?;
+        rt.block_on(zarrs_storage::store_test::async_store_multipart(&metrics))?;
+        rt.block_on(zarrs_storage::store_test::async_store_multipart(&usage))?;
+
+        let a2s = AsyncToSyncStorageAdapter::new(mock.clone(), TokioBlockOn(rt));
+        zarrs_storage::store_test::store_multipart(&a2s)?;
+    }
+
+    // Verify exact metrics accounting for multipart calls
+    let mock = Arc::new(MockMultipartStore {
+        inner: Arc::new(MemoryStore::new()),
+        multipart: MultipartCapabilities::default()
+            .with_supported(true)
+            .with_patch(MultipartPatch::Anywhere),
+    });
+    let metrics = PerformanceMetricsStorageAdapter::new(mock);
+    let key = StoreKey::new("exact").unwrap();
+    let mut writer = SyncWritableStorageTraits::set_multipart(&metrics, &key)?;
+    writer.write(vec![1, 2].into())?;
+    writer.write_payload(WritePayload::Vectored(vec![
+        vec![3].into(),
+        vec![4, 5].into(),
+    ]))?;
+    writer.patch(0, vec![9, 8].into())?;
+    writer.finish()?;
+    assert_eq!(metrics.writes(), 3);
+    assert_eq!(metrics.bytes_written(), 7);
+    Ok(())
+}

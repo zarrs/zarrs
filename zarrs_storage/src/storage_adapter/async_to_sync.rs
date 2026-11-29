@@ -10,10 +10,11 @@ use futures::StreamExt;
 
 use crate::byte_range::ByteRangeIterator;
 use crate::{
-    AsyncListableStorageTraits, AsyncReadableStorageTraits, AsyncWritableStorageTraits, CowBytes,
-    MaybeSend, MaybeSync, OffsetBytesIterator, StorageError, StoreKey, StoreKeys,
-    StoreKeysPrefixes, StorePrefix, SyncListableStorageTraits, SyncMaybeBytesIterator,
-    SyncReadableStorageTraits, SyncWritableStorageTraits, WriteHints, WritePayload,
+    AsyncListableStorageTraits, AsyncMultipartWriter, AsyncReadableStorageTraits,
+    AsyncWritableStorageTraits, CowBytes, MaybeSend, MaybeSync, OffsetBytesIterator, StorageError,
+    StoreKey, StoreKeys, StoreKeysPrefixes, StorePrefix, SyncListableStorageTraits,
+    SyncMaybeBytesIterator, SyncMultipartWriter, SyncReadableStorageTraits,
+    SyncWritableStorageTraits, WriteHints, WritePayload,
 };
 
 /// Trait for an asynchronous runtime implementing `block_on`.
@@ -42,14 +43,17 @@ pub trait AsyncToSyncBlockOn: MaybeSend + MaybeSync {
 /// An [`AsyncToSyncStorageAdapter`] will panic if called within an asynchronous execution context!
 pub struct AsyncToSyncStorageAdapter<TStorage: ?Sized, TBlockOn: AsyncToSyncBlockOn> {
     storage: Arc<TStorage>,
-    block_on: TBlockOn,
+    block_on: Arc<TBlockOn>,
 }
 
 impl<TStorage: ?Sized, TBlockOn: AsyncToSyncBlockOn> AsyncToSyncStorageAdapter<TStorage, TBlockOn> {
     /// Create a new async to sync storage adapter.
     #[must_use]
     pub fn new(storage: Arc<TStorage>, block_on: TBlockOn) -> Self {
-        Self { storage, block_on }
+        Self {
+            storage,
+            block_on: Arc::new(block_on),
+        }
     }
 
     fn block_on<F: core::future::Future>(&self, future: F) -> F::Output {
@@ -109,7 +113,7 @@ impl<TStorage: ?Sized + AsyncListableStorageTraits, TBlockOn: AsyncToSyncBlockOn
     }
 }
 
-impl<TStorage: ?Sized + AsyncWritableStorageTraits, TBlockOn: AsyncToSyncBlockOn>
+impl<TStorage: ?Sized + AsyncWritableStorageTraits, TBlockOn: AsyncToSyncBlockOn + 'static>
     SyncWritableStorageTraits for AsyncToSyncStorageAdapter<TStorage, TBlockOn>
 {
     fn set(&self, key: &StoreKey, value: CowBytes<'_>) -> Result<(), StorageError> {
@@ -146,5 +150,40 @@ impl<TStorage: ?Sized + AsyncWritableStorageTraits, TBlockOn: AsyncToSyncBlockOn
 
     fn write_hints(&self) -> WriteHints {
         self.storage.write_hints()
+    }
+
+    fn set_multipart(&self, key: &StoreKey) -> Result<Box<dyn SyncMultipartWriter>, StorageError> {
+        let writer = self.block_on(self.storage.set_multipart(key))?;
+        Ok(Box::new(AsyncToSyncMultipartWriter {
+            writer,
+            block_on: Arc::clone(&self.block_on),
+        }))
+    }
+}
+
+struct AsyncToSyncMultipartWriter<TBlockOn: AsyncToSyncBlockOn> {
+    writer: Box<dyn AsyncMultipartWriter>,
+    block_on: Arc<TBlockOn>,
+}
+
+impl<TBlockOn: AsyncToSyncBlockOn> SyncMultipartWriter for AsyncToSyncMultipartWriter<TBlockOn> {
+    fn write(&mut self, part: CowBytes<'_>) -> Result<(), StorageError> {
+        self.block_on.block_on(self.writer.write(part))
+    }
+
+    fn write_payload(&mut self, payload: WritePayload<'_>) -> Result<(), StorageError> {
+        self.block_on.block_on(self.writer.write_payload(payload))
+    }
+
+    fn patch(&mut self, offset: u64, bytes: CowBytes<'_>) -> Result<(), StorageError> {
+        self.block_on.block_on(self.writer.patch(offset, bytes))
+    }
+
+    fn finish(self: Box<Self>) -> Result<(), StorageError> {
+        self.block_on.block_on(self.writer.finish())
+    }
+
+    fn abort(self: Box<Self>) -> Result<(), StorageError> {
+        self.block_on.block_on(self.writer.abort())
     }
 }
