@@ -1,4 +1,5 @@
 #![allow(missing_docs)]
+#![cfg(feature = "cache")]
 
 //! Array operations in F order match C order operations with the elements reordered.
 

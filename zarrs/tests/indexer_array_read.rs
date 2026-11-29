@@ -40,6 +40,7 @@ fn chunk_read_accepts_scattered_indices() -> Result<(), Box<dyn std::error::Erro
     Ok(())
 }
 
+#[cfg(feature = "cache")]
 #[test]
 fn decoded_cache_validates_absent_chunk_indexer() -> Result<(), Box<dyn std::error::Error>> {
     use zarrs::array::ArrayCached;

@@ -14,7 +14,8 @@ categories = ["encoding", "science"]
 exclude = [".github/", "doc/TODO.md", "tests/"]
 
 [features]
-default = ["filesystem", "ndarray", "blosc", "crc32c", "gzip", "transpose", "zstd"]
+default = ["cache", "filesystem", "ndarray", "blosc", "crc32c", "gzip", "transpose", "zstd"]
+cache = ["dep:quick_cache"] # Enable built-in chunk caches backed by quick_cache
 filesystem = ["dep:zarrs_filesystem"] # Re-export zarrs_filesystem as zarrs::filesystem
 adler32 = ["dep:simd-adler32"] # Enable the adler32 checksum codec
 bitround = [] # Enable the bitround codec
@@ -66,7 +67,7 @@ ndarray = { version = "0.17.1", optional = true }
 num.workspace = true
 paste = "1.0.15"
 pco = { version = "1.1.0", optional = true }
-quick_cache = "0.7.0"
+quick_cache = { version = "0.7.0", optional = true }
 rayon = "1.10.0"
 rayon_iter_concurrent_limit = "0.3.0"
 serde = { version = "1.0.203", features = ["derive"] }
@@ -136,7 +137,7 @@ doc-scrape-examples = true
 
 [[example]]
 name = "array_caching"
-required-features = ["gzip"]
+required-features = ["gzip", "cache"]
 doc-scrape-examples = true
 
 [[example]]
@@ -217,7 +218,7 @@ required-features = ["zstd"]
 [[bench]]
 name = "array_ops"
 harness = false
-required-features = ["zstd", "crc32c"]
+required-features = ["zstd", "crc32c", "cache"]
 
 [[bench]]
 name = "sharded_partial_read_memory"

@@ -213,7 +213,7 @@ where
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "cache"))]
 mod tests {
     #![expect(clippy::single_range_in_vec_init)]
     use super::*;

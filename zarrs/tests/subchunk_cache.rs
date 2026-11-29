@@ -1,5 +1,5 @@
 #![allow(missing_docs)]
-#![cfg(feature = "sharding")]
+#![cfg(all(feature = "sharding", feature = "cache"))]
 //! Subchunk caches layered over chunk caches.
 //!
 //! Tests are written in their asynchronous form, from which `ambisync` derives the synchronous tests.

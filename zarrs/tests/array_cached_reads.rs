@@ -1,4 +1,5 @@
 #![allow(missing_docs)]
+#![cfg(feature = "cache")]
 
 //! Baseline tests for cached reads across cache types, out-of-bounds subset validation, and
 //! non-subset custom indexers.

@@ -5,6 +5,9 @@ use std::num::NonZeroU64;
 use std::sync::Arc;
 use zarrs::array::Resources;
 
+#[cfg(feature = "cache")]
+use zarrs::array::ArrayCached;
+#[cfg(feature = "cache")]
 use zarrs::array::cache::{
     ChunkCacheTypeDecoded, SubchunkCache, SyncChunkCacheDecoded, SyncChunkCacheEncoded,
     SyncChunkCachePartialDecoder, SyncChunkCacheTraits,
@@ -15,7 +18,7 @@ use zarrs::array::codec::array_to_bytes::sharding::{
 };
 use zarrs::array::codec::{ReshapeCodec, SqueezeCodec, TransposeCodec, TransposeOrder};
 use zarrs::array::{
-    Array, ArrayBuilder, ArrayBytes, ArrayBytesFixedDisjointView, ArrayBytesTarget, ArrayCached,
+    Array, ArrayBuilder, ArrayBytes, ArrayBytesFixedDisjointView, ArrayBytesTarget,
     ArrayMetadataOptions, ArrayOps, ArraySubset, ChunkGridDecodedRef, CodecOptions,
     SyncArrayReadOps, SyncArrayUpdateOps, SyncArrayWriteOps, data_type,
 };
@@ -751,18 +754,21 @@ fn array_ops_nested_subchunk_grid_levels() -> TestResult {
         &[4, 4]
     );
 
-    let cached = ArrayCached::new(array, SyncChunkCacheDecoded::new_chunk_limit(2));
-    assert_eq!(cached.subchunk_grids().len(), 2);
-    assert_eq!(cached.subchunk_codecs().len(), 2);
-    assert!(Arc::ptr_eq(
-        cached.subchunk_codec().unwrap(),
-        cached.subchunk_codec_at_level(0).unwrap()
-    ));
-    assert!(cached.subchunk_codec_at_level(2).is_none());
-    assert_eq!(
-        cached.retrieve_subchunk_at_level::<Vec<u16>>(1, &[2, 3], &Resources::default())?,
-        [38, 39, 46, 47]
-    );
+    #[cfg(feature = "cache")]
+    {
+        let cached = ArrayCached::new(array, SyncChunkCacheDecoded::new_chunk_limit(2));
+        assert_eq!(cached.subchunk_grids().len(), 2);
+        assert_eq!(cached.subchunk_codecs().len(), 2);
+        assert!(Arc::ptr_eq(
+            cached.subchunk_codec().unwrap(),
+            cached.subchunk_codec_at_level(0).unwrap()
+        ));
+        assert!(cached.subchunk_codec_at_level(2).is_none());
+        assert_eq!(
+            cached.retrieve_subchunk_at_level::<Vec<u16>>(1, &[2, 3], &Resources::default())?,
+            [38, 39, 46, 47]
+        );
+    }
 
     let data_type = data_type::uint16();
     let inner_sharding = ShardingCodecBuilder::new(vec![nz(2), nz(2)], &data_type).build_arc();
@@ -1079,6 +1085,7 @@ fn array_implements_complete_sync_operation_suite() -> TestResult {
     exercise_all(array.as_ref())
 }
 
+#[cfg(feature = "cache")]
 #[test]
 fn array_cached_implements_complete_sync_operation_suite() -> TestResult {
     let (array, _) = fixture();
@@ -1086,6 +1093,7 @@ fn array_cached_implements_complete_sync_operation_suite() -> TestResult {
     exercise_all(&cached)
 }
 
+#[cfg(feature = "cache")]
 #[test]
 fn array_subchunk_cached_implements_complete_sync_operation_suite() -> TestResult {
     let (array, _) = fixture();
@@ -1107,11 +1115,15 @@ fn array_and_cached_support_variable_length_operation_suite() -> TestResult {
         .build_arc(store, "/array")?;
     exercise_variable_length_ops(array.as_ref())?;
 
-    let store = Arc::new(MemoryStore::default());
-    let array = ArrayBuilder::new(vec![4, 4], vec![2, 2], data_type::string(), "")
-        .build_arc(store, "/array")?;
-    let cached = ArrayCached::new(array, SyncChunkCacheDecoded::new_chunk_limit(4));
-    exercise_variable_length_ops(&cached)
+    #[cfg(feature = "cache")]
+    {
+        let store = Arc::new(MemoryStore::default());
+        let array = ArrayBuilder::new(vec![4, 4], vec![2, 2], data_type::string(), "")
+            .build_arc(store, "/array")?;
+        let cached = ArrayCached::new(array, SyncChunkCacheDecoded::new_chunk_limit(4));
+        exercise_variable_length_ops(&cached)?;
+    }
+    Ok(())
 }
 
 #[test]
@@ -1126,19 +1138,24 @@ fn array_and_cached_support_optional_operation_suite() -> TestResult {
     .build_arc(store, "/array")?;
     exercise_optional_ops(array.as_ref())?;
 
-    let store = Arc::new(MemoryStore::default());
-    let array = ArrayBuilder::new(
-        vec![4, 4],
-        vec![2, 2],
-        data_type::uint8().to_optional(),
-        zarrs::array::FillValue::from(None::<u8>),
-    )
-    .build_arc(store, "/array")?;
-    let cached = ArrayCached::new(array, SyncChunkCacheDecoded::new_chunk_limit(4));
-    exercise_optional_ops(&cached)
+    #[cfg(feature = "cache")]
+    {
+        let store = Arc::new(MemoryStore::default());
+        let array = ArrayBuilder::new(
+            vec![4, 4],
+            vec![2, 2],
+            data_type::uint8().to_optional(),
+            zarrs::array::FillValue::from(None::<u8>),
+        )
+        .build_arc(store, "/array")?;
+        let cached = ArrayCached::new(array, SyncChunkCacheDecoded::new_chunk_limit(4));
+        exercise_optional_ops(&cached)?;
+    }
+    Ok(())
 }
 
 /// Read subsets covering chunks partially along rows, columns or both through each type of chunk cache.
+#[cfg(feature = "cache")]
 #[test]
 fn cached_partial_chunk_reads_match_uncached() -> TestResult {
     fn check<C: SyncChunkCacheTraits>(array: &Arc<Array<MemoryStore>>, cache: C) -> TestResult {
@@ -1191,6 +1208,7 @@ fn cached_partial_chunk_reads_match_uncached() -> TestResult {
     Ok(())
 }
 
+#[cfg(feature = "cache")]
 fn assert_cache_hits_and_invalidation<C>(cache: C, caches_full_chunk_reads: bool) -> TestResult
 where
     C: SyncChunkCacheTraits + 'static,
@@ -1246,6 +1264,7 @@ where
     Ok(())
 }
 
+#[cfg(feature = "cache")]
 #[test]
 fn array_cached_cache_hits_and_invalidation_cover_all_value_types() -> TestResult {
     assert_cache_hits_and_invalidation(SyncChunkCacheEncoded::new_chunk_limit(16), true)?;
@@ -1254,6 +1273,7 @@ fn array_cached_cache_hits_and_invalidation_cover_all_value_types() -> TestResul
 }
 
 /// Check that the size of a decoded chunk `cache` is the size of its cached chunks.
+#[cfg(feature = "cache")]
 fn assert_decoded_cache_size<C>(cache: C) -> TestResult
 where
     C: SyncChunkCacheTraits<Value = ChunkCacheTypeDecoded> + 'static,
@@ -1274,12 +1294,14 @@ where
     Ok(())
 }
 
+#[cfg(feature = "cache")]
 #[test]
 fn array_cached_cache_size_sums_cached_chunks() -> TestResult {
     assert_decoded_cache_size(SyncChunkCacheDecoded::new_chunk_limit(16))?;
     assert_decoded_cache_size(SyncChunkCacheDecoded::new_size_limit(1024, None))
 }
 
+#[cfg(feature = "cache")]
 fn assert_cache_hits_for_array_subset_into<C>(cache: C) -> TestResult
 where
     C: SyncChunkCacheTraits + 'static,
@@ -1305,12 +1327,14 @@ where
     Ok(())
 }
 
+#[cfg(feature = "cache")]
 #[test]
 fn array_cached_array_subset_into_uses_cache() -> TestResult {
     assert_cache_hits_for_array_subset_into(SyncChunkCacheEncoded::new_chunk_limit(16))?;
     assert_cache_hits_for_array_subset_into(SyncChunkCacheDecoded::new_chunk_limit(16))
 }
 
+#[cfg(feature = "cache")]
 #[test]
 fn array_cached_with_codec_options_preserves_cache() -> TestResult {
     let (array, store) = fixture();
@@ -1374,6 +1398,7 @@ fn erase_metadata_version_all_erases_both_zarr_versions() -> TestResult {
 }
 
 // TODO: ChunkCacheType could be adjusted so that SyncChunkCacheEncoded could handle caching of encoded chunks, but seems low value
+#[cfg(feature = "cache")]
 #[test]
 fn array_cached_encoded_reads_bypass_cache() -> TestResult {
     let (array, store) = fixture();
@@ -1417,6 +1442,7 @@ fn erase_and_retrieve_encoded_chunks_validate_chunks() -> TestResult {
 }
 
 /// A chunk subset is validated against the chunk shape even if the cached chunk is absent.
+#[cfg(feature = "cache")]
 #[test]
 fn array_cached_chunk_subset_validated_if_chunk_absent() -> TestResult {
     let (array, _store) = fixture();
@@ -1521,7 +1547,7 @@ async fn async_sharding_partial_encoder_erase_resets_shard_index() -> TestResult
     Ok(())
 }
 
-#[cfg(feature = "async")]
+#[cfg(all(feature = "async", feature = "cache"))]
 mod async_cached {
     use std::sync::Arc;
     use zarrs::array::Resources;

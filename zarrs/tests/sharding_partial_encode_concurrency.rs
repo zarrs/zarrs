@@ -121,6 +121,7 @@ fn nested_sharding_preserves_encoded_bytes_and_unconstrained_compute() {
     }
 }
 
+#[cfg(feature = "cache")]
 #[test]
 fn encoded_cache_uses_the_resources_of_each_read() {
     use zarrs::array::cache::SyncChunkCacheEncoded;

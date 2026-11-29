@@ -1,5 +1,5 @@
 #![allow(missing_docs)]
-#![cfg(feature = "bitround")]
+#![cfg(all(feature = "bitround", feature = "cache"))]
 
 //! Missing chunks retain the array fill when a codec transforms its encoded fill.
 

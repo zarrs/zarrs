@@ -197,6 +197,7 @@
 //!
 //! ## Crate Features
 //! #### Default
+//!  - `cache`: Built-in chunk caches (`SyncChunkCache`, and with `async`, `AsyncChunkCache`) backed by `quick_cache`.
 //!  - `filesystem`: Re-export [`zarrs_filesystem`] as [`zarrs::filesystem`](crate::filesystem`).
 //!  - `ndarray`: [`ndarray`] utility functions for [`Array`](crate::array::Array).
 //!  - Codecs: `blosc`, `crc32c`, `gzip`, `transpose`, `zstd`.

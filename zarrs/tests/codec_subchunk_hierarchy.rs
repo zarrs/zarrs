@@ -2,12 +2,15 @@
 
 use std::num::NonZeroU64;
 use std::sync::Arc;
+#[cfg(feature = "cache")]
+use zarrs::array::ArrayCached;
+#[cfg(feature = "cache")]
 use zarrs::array::cache::SyncChunkCacheDecoded;
 use zarrs::array::codec::array_to_bytes::sharding::{ShardingCodecBound, ShardingCodecBuilder};
 use zarrs::array::codec::{BytesCodec, CodecChainBound, TransposeCodec, TransposeOrder};
 use zarrs::array::{
-    Array, ArrayBuilder, ArrayCached, ArraySubset, ArrayToBytesCodecTraits, CodecOptions,
-    CodecSpecificOptions, ComputeResources, Resources, convert_from_bytes_slice, data_type,
+    Array, ArrayBuilder, ArraySubset, ArrayToBytesCodecTraits, CodecOptions, CodecSpecificOptions,
+    ComputeResources, Resources, convert_from_bytes_slice, data_type,
 };
 use zarrs::storage::storage_adapter::performance_metrics::PerformanceMetricsStorageAdapter;
 use zarrs::storage::store::MemoryStore;
@@ -70,11 +73,14 @@ fn hierarchy_is_pure_ordered_and_shape_independent() -> Result<(), Box<dyn std::
         )?))])
         .array_to_bytes_codec(outer.build_arc());
     let array = builder.build_arc(store.clone(), "/array")?;
-    let cached = ArrayCached::new(array.clone(), SyncChunkCacheDecoded::new_chunk_limit(1));
     let codecs = array.subchunk_codecs();
-    let cached_codecs = cached.subchunk_codecs();
     assert_eq!(codecs.len(), array.subchunk_grids().len());
     assert_eq!(codecs.len(), 2);
+    #[cfg(feature = "cache")]
+    let cached = ArrayCached::new(array.clone(), SyncChunkCacheDecoded::new_chunk_limit(1));
+    #[cfg(feature = "cache")]
+    let cached_codecs = cached.subchunk_codecs();
+    #[cfg(feature = "cache")]
     assert_eq!(cached_codecs.len(), codecs.len());
     assert_eq!(
         codecs[0].as_subchunking().unwrap().subchunk_codecs().len(),
@@ -82,18 +88,21 @@ fn hierarchy_is_pure_ordered_and_shape_independent() -> Result<(), Box<dyn std::
     );
     assert!(codecs[1].as_subchunking().is_none());
     for (level, codec) in codecs.iter().enumerate() {
-        let cached_codec = cached_codecs.get(level).unwrap();
         let chain = codec.as_any().downcast_ref::<CodecChainBound>().unwrap();
         assert!(chain.array_to_array_codecs().is_empty());
-        assert!(Arc::ptr_eq(codec, cached_codec));
         assert!(Arc::ptr_eq(
             codec,
             array.subchunk_codec_at_level(level).unwrap()
         ));
-        assert!(Arc::ptr_eq(
-            codec,
-            cached.subchunk_codec_at_level(level).unwrap()
-        ));
+        #[cfg(feature = "cache")]
+        {
+            let cached_codec = cached_codecs.get(level).unwrap();
+            assert!(Arc::ptr_eq(codec, cached_codec));
+            assert!(Arc::ptr_eq(
+                codec,
+                cached.subchunk_codec_at_level(level).unwrap()
+            ));
+        }
         assert_eq!(codec.data_type(), &data_type::uint8());
         assert_eq!(codec.fill_value().unwrap().as_ne_bytes(), &[17]);
         // Include clipped/varying shapes. The outer transpose must not enter these codecs.
@@ -135,11 +144,14 @@ fn hierarchy_is_pure_ordered_and_shape_independent() -> Result<(), Box<dyn std::
         &[0, 1, 2, 3, 4, 5]
     );
     assert!(Arc::ptr_eq(array.subchunk_codec().unwrap(), &codecs[0]));
-    assert!(Arc::ptr_eq(cached.subchunk_codec().unwrap(), &codecs[0]));
     assert!(codecs.get(2).is_none());
-    assert!(cached_codecs.get(2).is_none());
     assert!(array.subchunk_codec_at_level(2).is_none());
-    assert!(cached.subchunk_codec_at_level(2).is_none());
+    #[cfg(feature = "cache")]
+    {
+        assert!(Arc::ptr_eq(cached.subchunk_codec().unwrap(), &codecs[0]));
+        assert!(cached_codecs.get(2).is_none());
+        assert!(cached.subchunk_codec_at_level(2).is_none());
+    }
     assert_eq!(store.reads(), 0);
     let plain = ArrayBuilder::new(vec![4], vec![4], data_type::uint8(), 0u8)
         .build(store.clone(), "/plain")?;

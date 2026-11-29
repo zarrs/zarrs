@@ -503,11 +503,14 @@ mod tests {
     use std::sync::Mutex;
 
     use super::*;
+    #[cfg(feature = "cache")]
+    use crate::array::FillValue;
+    use crate::array::cache::{ChunkCacheType, ChunkCacheTypeDecoded, SyncChunkCacheTraits};
+    #[cfg(feature = "cache")]
     use crate::array::cache::{
-        ChunkCacheType, ChunkCacheTypeDecoded, SyncChunkCacheDecoded, SyncChunkCacheEncoded,
-        SyncChunkCachePartialDecoder, SyncChunkCacheTraits,
+        SyncChunkCacheDecoded, SyncChunkCacheEncoded, SyncChunkCachePartialDecoder,
     };
-    use crate::array::{ArrayBuilder, ArrayError, ArrayIndices, ArraySubset, FillValue, data_type};
+    use crate::array::{ArrayBuilder, ArrayError, ArrayIndices, ArraySubset, data_type};
     use zarrs_storage::store::MemoryStore;
 
     fn test_cache<C>(cache: Box<C>)
@@ -649,6 +652,7 @@ mod tests {
     }
 
     /// Merge complete and partial variable-length chunks, including missing chunks.
+    #[cfg(feature = "cache")]
     fn test_cache_variable<C>(cache: C)
     where
         C: SyncChunkCacheTraits,
@@ -686,6 +690,7 @@ mod tests {
     }
 
     /// Retrieving a subset spanning multiple chunks must handle nested optional data types.
+    #[cfg(feature = "cache")]
     fn test_cache_nested_optional<C>(cache: C)
     where
         C: SyncChunkCacheTraits,
@@ -724,6 +729,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "cache")]
     #[test]
     fn chunk_caches_support_encoded_values() {
         test_cache(Box::new(SyncChunkCacheEncoded::new_chunk_limit(2)));
@@ -736,6 +742,7 @@ mod tests {
         test_cache_variable(SyncChunkCacheEncoded::new_size_limit(4096, None));
     }
 
+    #[cfg(feature = "cache")]
     #[test]
     fn chunk_caches_support_decoded_values() {
         test_cache(Box::new(SyncChunkCacheDecoded::new_chunk_limit(2)));
@@ -748,6 +755,7 @@ mod tests {
         test_cache_variable(SyncChunkCacheDecoded::new_size_limit(4096, None));
     }
 
+    #[cfg(feature = "cache")]
     #[test]
     fn chunk_caches_support_partial_decoder_values() {
         test_cache(Box::new(SyncChunkCachePartialDecoder::new_chunk_limit(2)));
@@ -815,6 +823,7 @@ mod tests {
         test_cache_sharded(CustomDecodedCache::default());
     }
 
+    #[cfg(feature = "cache")]
     #[test]
     fn dyn_chunk_cache_and_sync_array_cache() {
         use crate::array::cache::{NoCache, SubchunkCache};

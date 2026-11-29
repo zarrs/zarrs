@@ -569,7 +569,7 @@ where
     ) -> Result<Option<ChunkGrid>, ArrayError>;
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "cache"))]
 mod tests {
     use super::*;
     use crate::array::cache::{

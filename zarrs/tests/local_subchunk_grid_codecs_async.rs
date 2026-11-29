@@ -10,13 +10,14 @@ use std::error::Error;
 use std::sync::Arc;
 
 use subchunk_grid_cases::{Case, cases, plain_sharding};
+#[cfg(feature = "cache")]
+use zarrs::array::ArrayCached;
+#[cfg(feature = "cache")]
 use zarrs::array::cache::{
     AsyncChunkCacheDecoded, AsyncChunkCacheEncoded, AsyncChunkCachePartialDecoder,
     AsyncChunkCacheTraits,
 };
-use zarrs::array::{
-    Array, ArrayBuilder, ArrayCached, AsyncArrayPartialEncoderTraits, CodecOptions, data_type,
-};
+use zarrs::array::{Array, ArrayBuilder, AsyncArrayPartialEncoderTraits, CodecOptions, data_type};
 use zarrs_storage::store::MemoryStore;
 
 type TestResult = Result<(), Box<dyn Error>>;
@@ -73,23 +74,23 @@ async fn async_local_subchunk_grid_propagates_through_partial_decoders() -> Test
 async fn async_local_subchunk_grid_exposed_by_partial_encoders() -> TestResult {
     let case = plain_sharding();
     let array = build(&case).await?;
-    let cached = ArrayCached::new(
-        array.clone(),
-        AsyncChunkCachePartialDecoder::new_chunk_limit(1),
-    );
 
-    let encoders: [(&str, Arc<dyn AsyncArrayPartialEncoderTraits>); 2] = [
+    let encoders: Vec<(&str, Arc<dyn AsyncArrayPartialEncoderTraits>)> = vec![
         (
             "sharding",
             array
                 .async_partial_encoder(&case.chunk_indices, &Resources::default())
                 .await?,
         ),
+        #[cfg(feature = "cache")]
         (
             "cached",
-            cached
-                .async_partial_encoder(&case.chunk_indices, &Resources::default())
-                .await?,
+            ArrayCached::new(
+                array.clone(),
+                AsyncChunkCachePartialDecoder::new_chunk_limit(1),
+            )
+            .async_partial_encoder(&case.chunk_indices, &Resources::default())
+            .await?,
         ),
     ];
     for (name, encoder) in encoders {
@@ -109,6 +110,7 @@ async fn async_local_subchunk_grid_exposed_by_partial_encoders() -> TestResult {
 }
 
 /// A cache only exposes subchunks if it caches something that can still resolve them.
+#[cfg(feature = "cache")]
 async fn check_cache<C: AsyncChunkCacheTraits + 'static>(
     case: &Case,
     array: &Arc<Array<MemoryStore>>,
@@ -127,6 +129,7 @@ async fn check_cache<C: AsyncChunkCacheTraits + 'static>(
     Ok(())
 }
 
+#[cfg(feature = "cache")]
 #[tokio::test]
 async fn async_local_subchunk_grid_via_chunk_caches() -> TestResult {
     let case = plain_sharding();

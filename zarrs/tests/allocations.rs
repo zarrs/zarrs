@@ -591,6 +591,7 @@ fn many_chunks_subset() -> ArraySubset {
     ArraySubset::new_with_ranges(&[32..224, 32..224])
 }
 
+#[cfg(feature = "cache")]
 #[test]
 fn retrieve_array_subset_many_chunks_zstd_cached() {
     use zarrs::array::ArrayCached;
@@ -647,7 +648,7 @@ fn async_retrieve_array_subset_many_chunks_zstd() {
     check(name, stats);
 }
 
-#[cfg(feature = "async")]
+#[cfg(all(feature = "async", feature = "cache"))]
 #[test]
 fn async_retrieve_array_subset_many_chunks_zstd_cached() {
     use zarrs::array::ArrayCached;

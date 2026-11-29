@@ -22,7 +22,8 @@ use zarrs_storage::{MaybeSend, MaybeSync};
 /// cache is keyed by chunk indices alone. An `ArrayCached` takes its cache by value (or boxed), and an `Arc` of a cache
 /// is not a cache:
 ///
-/// ```compile_fail
+#[cfg_attr(feature = "cache", doc = "```compile_fail")]
+#[cfg_attr(not(feature = "cache"), doc = "```rust,ignore")]
 /// # use std::sync::Arc;
 /// # use zarrs::array::{ArrayBuilder, ArrayCached, Resources, data_type};
 /// # use zarrs::array::cache::SyncChunkCacheDecoded;
@@ -94,7 +95,8 @@ use zarrs_storage::{MaybeSend, MaybeSync};
 /// supports one flavour of operation; a synchronous cache passed to an `async_` operation
 /// is rejected at compile time:
 ///
-/// ```compile_fail
+#[cfg_attr(all(feature = "async", feature = "cache"), doc = "```compile_fail")]
+#[cfg_attr(not(all(feature = "async", feature = "cache")), doc = "```rust,ignore")]
 /// # use std::sync::Arc;
 /// # use zarrs::array::{ArrayBuilder, ArrayCached, data_type};
 /// # use zarrs::array::cache::SyncChunkCacheEncoded;

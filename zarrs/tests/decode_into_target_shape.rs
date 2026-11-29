@@ -6,11 +6,12 @@ use std::num::NonZeroU64;
 use std::sync::Arc;
 
 use unsafe_cell_slice::UnsafeCellSlice;
+#[cfg(feature = "cache")]
+use zarrs::array::ArrayCached;
+#[cfg(feature = "cache")]
 use zarrs::array::cache::SyncChunkCacheEncoded;
 use zarrs::array::codec::ShardingCodecBuilder;
-use zarrs::array::{
-    ArrayBuilder, ArrayCached, ArraySubset, ComputeResources, DataType, FillValue, data_type,
-};
+use zarrs::array::{ArrayBuilder, ArraySubset, ComputeResources, DataType, FillValue, data_type};
 use zarrs::storage::store::MemoryStore;
 use zarrs_codec::{
     ArrayBytes, ArrayBytesFixedDisjointView, ArrayBytesMask, ArrayBytesTarget,
@@ -320,19 +321,22 @@ fn array_retrieve_into_target_shape() -> Result<(), Box<dyn std::error::Error>> 
                 retrieve_array_subset_into
             ]
         );
-        let cached = ArrayCached::new(array.clone(), SyncChunkCacheEncoded::new_chunk_limit(4));
-        check_retrieve_into!(
-            &data_type,
-            cached,
-            [
-                retrieve_chunk,
-                retrieve_chunk_into,
-                retrieve_partial_chunk,
-                retrieve_partial_chunk_into,
-                retrieve_array_subset,
-                retrieve_array_subset_into
-            ]
-        );
+        #[cfg(feature = "cache")]
+        {
+            let cached = ArrayCached::new(array.clone(), SyncChunkCacheEncoded::new_chunk_limit(4));
+            check_retrieve_into!(
+                &data_type,
+                cached,
+                [
+                    retrieve_chunk,
+                    retrieve_chunk_into,
+                    retrieve_partial_chunk,
+                    retrieve_partial_chunk_into,
+                    retrieve_array_subset,
+                    retrieve_array_subset_into
+                ]
+            );
+        }
     }
     Ok(())
 }
@@ -340,6 +344,7 @@ fn array_retrieve_into_target_shape() -> Result<(), Box<dyn std::error::Error>> 
 #[cfg(feature = "async")]
 #[tokio::test]
 async fn async_array_retrieve_into_target_shape() -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(feature = "cache")]
     use zarrs::array::cache::AsyncChunkCacheEncoded;
 
     for data_type in data_types() {
@@ -364,20 +369,24 @@ async fn async_array_retrieve_into_target_shape() -> Result<(), Box<dyn std::err
             ]
             .await
         );
-        let cached = ArrayCached::new(array.clone(), AsyncChunkCacheEncoded::new_chunk_limit(4));
-        check_retrieve_into!(
-            &data_type,
-            cached,
-            [
-                async_retrieve_chunk,
-                async_retrieve_chunk_into,
-                async_retrieve_partial_chunk,
-                async_retrieve_partial_chunk_into,
-                async_retrieve_array_subset,
-                async_retrieve_array_subset_into
-            ]
-            .await
-        );
+        #[cfg(feature = "cache")]
+        {
+            let cached =
+                ArrayCached::new(array.clone(), AsyncChunkCacheEncoded::new_chunk_limit(4));
+            check_retrieve_into!(
+                &data_type,
+                cached,
+                [
+                    async_retrieve_chunk,
+                    async_retrieve_chunk_into,
+                    async_retrieve_partial_chunk,
+                    async_retrieve_partial_chunk_into,
+                    async_retrieve_array_subset,
+                    async_retrieve_array_subset_into
+                ]
+                .await
+            );
+        }
     }
     Ok(())
 }

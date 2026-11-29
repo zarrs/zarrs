@@ -14,13 +14,13 @@
 //!   - Useful for retrieval of subchunks from sharded arrays, as the partial decoder caches shard indexes (but **not** subchunks).
 //!   - Memory usage of this cache is highly dependent on the array codecs and whether the codec chain ([`Array::codecs`](super::Array::codecs)) ends up decoding entire chunks or caching inputs based on their [`PartialDecoderCapability`](zarrs_codec::PartialDecoderCapability).
 //!
-//! `zarrs` implements the chunk cache [`SyncChunkCache`], with an alias per chunk cache type:
-//!  - [`SyncChunkCacheDecoded`]: a decoded chunk cache.
-//!  - [`SyncChunkCacheEncoded`]: an encoded chunk cache.
-//!  - [`SyncChunkCachePartialDecoder`]: a partial decoder chunk cache.
+//! With the `cache` feature (enabled by default), `zarrs` implements the chunk cache `SyncChunkCache`, with an alias per chunk cache type:
+//!  - `SyncChunkCacheDecoded`: a decoded chunk cache.
+//!  - `SyncChunkCacheEncoded`: an encoded chunk cache.
+//!  - `SyncChunkCachePartialDecoder`: a partial decoder chunk cache.
 //!
-//! Each holds a fixed number of chunks ([`SyncChunkCache::new_chunk_limit`]) or a fixed size in bytes
-//! ([`SyncChunkCache::new_size_limit`]).
+//! Each holds a fixed number of chunks (`SyncChunkCache::new_chunk_limit`) or a fixed size in bytes
+//! (`SyncChunkCache::new_size_limit`).
 //!
 //! `zarrs` consumers can create custom cache policies by implementing the [`SyncChunkCacheTraits`] trait.
 //! Use a cache with [`ArrayCached`](super::ArrayCached) to perform cached array operations.
@@ -28,7 +28,7 @@
 //!
 //! With the `async` feature, [`ArrayCached`](super::ArrayCached) also supports asynchronous array
 //! operations, which need an `AsyncChunkCacheTraits` rather than a [`SyncChunkCacheTraits`].
-//! The `AsyncChunkCache` cache is the asynchronous counterpart of the cache above, with an
+//! With the `cache` feature as well, `AsyncChunkCache` is the asynchronous counterpart of the cache above, with an
 //! `AsyncChunkCache{Encoded,Decoded,PartialDecoder}` alias per chunk type.
 //!
 //! All of the above caches coalesce concurrent retrievals of an uncached chunk, so that a chunk is
@@ -50,8 +50,8 @@
 //!
 //! [`SubchunkCache`] layers a cache of individual subchunks over one of the chunk caches above, which serves the
 //! subchunks it does not hold. The subchunk cache is a decoded chunk cache keyed by subchunk indices (e.g. a
-//! [`SyncChunkCacheDecoded`]), so repeated small reads of large shards decode and hold only the subchunks they
-//! touch. Over a [`SyncChunkCachePartialDecoder`], which caches shard indexes, a subchunk miss reads and
+//! `SyncChunkCacheDecoded`), so repeated small reads of large shards decode and hold only the subchunks they
+//! touch. Over a `SyncChunkCachePartialDecoder`, which caches shard indexes, a subchunk miss reads and
 //! decodes just that subchunk. With the `async` feature, [`SubchunkCache`] also supports asynchronous operations when
 //! given an asynchronous decoded subchunk cache and an asynchronous chunk cache (or [`NoCache`]). See
 //! [`SubchunkCache`] for the choice of chunk cache.
@@ -71,6 +71,7 @@ use zarrs_codec::{CodecOptions, Resources, SyncArrayPartialDecoderTraits};
 use zarrs_storage::{Bytes, MaybeSend, MaybeSync};
 
 mod array_cache;
+#[cfg(feature = "cache")]
 mod chunk_cache;
 mod chunk_cache_type;
 mod subchunk_cache;
@@ -80,6 +81,7 @@ pub use array_cache::AsyncArrayCache;
 pub(crate) use array_cache::AsyncCachedArray;
 pub use array_cache::SyncArrayCache;
 pub(crate) use array_cache::{CachedArrayMeta, SyncCachedArray};
+#[cfg(feature = "cache")]
 pub use chunk_cache::*;
 #[cfg(feature = "async")]
 pub(crate) use chunk_cache_type::{
@@ -299,7 +301,7 @@ pub trait SyncChunkCacheTraits: MaybeSend + MaybeSync {
     ///
     /// The [`SyncChunkCacheType`] bound is what confines this trait to chunk types that support
     /// synchronous retrieval, so an unusable combination such as a
-    /// [`SyncChunkCache`]`<AsyncChunkCacheTypePartialDecoder>` is rejected where it is
+    /// `SyncChunkCache<AsyncChunkCacheTypePartialDecoder>` is rejected where it is
     /// written rather than at an unrelated retrieval call site.
     type Value: SyncChunkCacheType;
 
@@ -379,7 +381,7 @@ pub trait AsyncChunkCacheTraits: MaybeSend + MaybeSync {
     ///
     /// The [`AsyncChunkCacheType`] bound is what confines this trait to chunk types that support
     /// asynchronous retrieval, so an unusable combination such as an
-    /// [`AsyncChunkCache`]`<`[`SyncChunkCacheTypePartialDecoder`]`>` is rejected where it
+    /// `AsyncChunkCache<`[`SyncChunkCacheTypePartialDecoder`]`>` is rejected where it
     /// is written rather than at an unrelated retrieval call site.
     type Value: AsyncChunkCacheType;
 

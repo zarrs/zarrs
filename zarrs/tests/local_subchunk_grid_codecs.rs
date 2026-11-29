@@ -9,13 +9,14 @@ use std::error::Error;
 use std::sync::Arc;
 
 use subchunk_grid_cases::{Case, cases, plain_sharding};
+#[cfg(feature = "cache")]
+use zarrs::array::ArrayCached;
+#[cfg(feature = "cache")]
 use zarrs::array::cache::{
     SyncChunkCacheDecoded, SyncChunkCacheEncoded, SyncChunkCachePartialDecoder,
     SyncChunkCacheTraits,
 };
-use zarrs::array::{
-    Array, ArrayBuilder, ArrayCached, CodecOptions, SyncArrayPartialEncoderTraits, data_type,
-};
+use zarrs::array::{Array, ArrayBuilder, CodecOptions, SyncArrayPartialEncoderTraits, data_type};
 use zarrs::storage::store::MemoryStore;
 
 type TestResult = Result<(), Box<dyn Error>>;
@@ -69,19 +70,20 @@ fn local_subchunk_grid_propagates_through_partial_decoders() -> TestResult {
 fn local_subchunk_grid_exposed_by_partial_encoders() -> TestResult {
     let case = plain_sharding();
     let array = build(&case)?;
-    let cached = ArrayCached::new(
-        array.clone(),
-        SyncChunkCachePartialDecoder::new_chunk_limit(1),
-    );
 
-    let encoders: [(&str, Arc<dyn SyncArrayPartialEncoderTraits>); 2] = [
+    let encoders: Vec<(&str, Arc<dyn SyncArrayPartialEncoderTraits>)> = vec![
         (
             "sharding",
             array.partial_encoder(&case.chunk_indices, &Resources::default())?,
         ),
+        #[cfg(feature = "cache")]
         (
             "cached",
-            cached.partial_encoder(&case.chunk_indices, &Resources::default())?,
+            ArrayCached::new(
+                array.clone(),
+                SyncChunkCachePartialDecoder::new_chunk_limit(1),
+            )
+            .partial_encoder(&case.chunk_indices, &Resources::default())?,
         ),
     ];
     for (name, encoder) in encoders {
@@ -99,6 +101,7 @@ fn local_subchunk_grid_exposed_by_partial_encoders() -> TestResult {
 }
 
 /// A cache only exposes subchunks if it caches something that can still resolve them.
+#[cfg(feature = "cache")]
 fn check_cache<C: SyncChunkCacheTraits + 'static>(
     case: &Case,
     array: &Arc<Array<MemoryStore>>,
@@ -115,6 +118,7 @@ fn check_cache<C: SyncChunkCacheTraits + 'static>(
     Ok(())
 }
 
+#[cfg(feature = "cache")]
 #[test]
 fn local_subchunk_grid_via_chunk_caches() -> TestResult {
     let case = plain_sharding();

@@ -94,7 +94,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - **Breaking**: Replace `ChunkCacheLru{ChunkLimit,SizeLimit}` with `SyncChunkCache`, created with `new_chunk_limit` or `new_size_limit`, and the `ChunkCache{Encoded,Decoded,PartialDecoder}Lru{ChunkLimit,SizeLimit}` aliases with `SyncChunkCache{Encoded,Decoded,PartialDecoder}`
     - `new_size_limit` takes an optional chunk size hint
     - Add `{Sync,Async}ChunkCache::with_{hot,ghost}_allocation`
-  - Back chunk caches with `quick_cache` on all targets, evicting with S3-FIFO rather than LRU, and remove the `moka` and `lru` dependencies
+  - Back chunk caches with `quick_cache` on all targets behind a default `cache` feature (keeping cache traits, `ArrayCached`, and `SubchunkCache` always available), evicting with S3-FIFO rather than LRU, and remove the `moka` and `lru` dependencies
   - **Breaking**: Remove the thread-local chunk caches (`ChunkCacheLru{Chunk,Size}LimitThreadLocal` and `ChunkCache{Encoded,Decoded,PartialDecoder}Lru{Chunk,Size}LimitThreadLocal`)
   - Add support for async caching
     - `ArrayCached` implements `AsyncArrayReadOps`, `AsyncArrayWriteOps`, and `AsyncArrayUpdateOps`, so that chunk caches can be used with asynchronous stores

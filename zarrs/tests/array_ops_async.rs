@@ -6,12 +6,15 @@ use std::num::NonZeroU64;
 use std::sync::Arc;
 use zarrs::array::Resources;
 
+#[cfg(feature = "cache")]
+use zarrs::array::ArrayCached;
+#[cfg(feature = "cache")]
 use zarrs::array::cache::{AsyncChunkCacheDecoded, AsyncChunkCachePartialDecoder, SubchunkCache};
 use zarrs::array::codec::array_to_bytes::sharding::{
     ShardingCodecBound, ShardingCodecBuilder, ShardingPartialDecoder,
 };
 use zarrs::array::{
-    Array, ArrayBuilder, ArrayBytes, ArrayBytesFixedDisjointView, ArrayBytesTarget, ArrayCached,
+    Array, ArrayBuilder, ArrayBytes, ArrayBytesFixedDisjointView, ArrayBytesTarget,
     ArrayMetadataOptions, ArraySubset, AsyncArrayReadOps, AsyncArrayUpdateOps, CodecOptions,
     FillValue, data_type,
 };
@@ -748,6 +751,7 @@ async fn array_implements_complete_async_operation_suite() -> TestResult {
     exercise_async_write_update_ops(&array).await
 }
 
+#[cfg(feature = "cache")]
 #[tokio::test]
 async fn array_subchunk_cached_implements_complete_async_operation_suite() -> TestResult {
     let cached = ArrayCached::new(

@@ -1,4 +1,5 @@
 #![allow(missing_docs)]
+#![cfg(feature = "cache")]
 //! Writes through an `ArrayCached` that fail invalidate the chunks they may have changed.
 
 use std::error::Error;
