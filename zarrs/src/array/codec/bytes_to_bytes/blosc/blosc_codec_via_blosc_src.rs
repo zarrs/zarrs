@@ -200,6 +200,16 @@ impl BytesToBytesCodecTraits for BloscCodec {
         self as Arc<dyn BytesToBytesCodecTraits>
     }
 
+    fn source_step(&self) -> zarrs_codec::SourceStep {
+        zarrs_codec::SourceStep::RangeDecode(
+            super::super::blosc_range_decoder::blosc_range_decoder(),
+        )
+    }
+
+    fn plans_partial_decode(&self) -> bool {
+        true
+    }
+
     fn recommended_concurrency(
         &self,
         _decoded_representation: &BytesRepresentation,

@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- Add `plan` module (`Task`, `TaskStep`, `DeferredStep`, `Outcome`, `Reads`, `ReadIntent`, `StepHint`, `ComputeCtx`, `TaskValue`, `ByteSource`, `ByteSourceKind`, `ResolvedRange`, `DecodeRequest`, `PlanIndexer`, `TaskTarget`, `plan_decode_whole`, `PreparedDecoder`, `PrepareDecode`, `SourceDecoder`, `DecodedDecoder`, `MissingDecoder`, `prepare_decode_default`), `SourceStep` (`Materialize`, `Strip`), `BytesToBytesCodecTraits::source_step`, and `ArrayToBytesCodecTraits::{plan_decode, prepare_decode}`
+- Add `plan` module (`Task`, `TaskStep`, `DeferredStep`, `Outcome`, `Reads`, `ReadIntent`, `StepHint`, `ComputeCtx`, `TaskValue`, `ByteSource`, `ByteSourceKind`, `RangeDecoder`, `ResolvedRange`, `DecodeRequest`, `PlanIndexer`, `TaskTarget`, `plan_decode_whole`, `PreparedDecoder`, `PrepareDecode`, `SourceDecoder`, `DecodedDecoder`, `MissingDecoder`, `prepare_decode_default`), `SourceStep` (`Materialize`, `Strip`, `RangeDecode`), `BytesToBytesCodecTraits::source_step`, and `ArrayToBytesCodecTraits::{plan_decode, prepare_decode}`
 - Add `stream` module (`BytePayload`, `PatchSupport`, `StreamCapabilities`, `StreamEnd`, `PlannedSubchunk`, `SubchunkPlan`, `IncrementalEncoder`) and `ArrayToBytesCodecTraits::create_incremental_encoder`
 - Add `read_decoded_bytes_into` for exact-length streaming decoding, stopping after the first extra decoded byte
 - Add the `unsafe` `BytesToBytesCodecDecodeInto` trait, `BytesToBytesCodecTraits::as_decode_into`, `BytesDecodeSource::decode_into`, `copy_decoded_bytes_into`, and the `unsafe` `ArrayBytesFixedDisjointView::as_mut_slice` for exact-length decoding into (possibly uninitialised) output views

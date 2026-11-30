@@ -18,7 +18,7 @@ pub use prepare::{
     DecodedDecoder, MissingDecoder, PrepareDecode, PreparedDecoder, SourceDecoder,
     prepare_decode_default,
 };
-pub use source::{ByteSource, ByteSourceKind, ResolvedRange};
+pub use source::{ByteSource, ByteSourceKind, RangeDecoder, ResolvedRange};
 pub use task::{
     ComputeCtx, DeferredStep, Outcome, ReadIntent, Reads, StepHint, Task, TaskStep, TaskValue,
 };

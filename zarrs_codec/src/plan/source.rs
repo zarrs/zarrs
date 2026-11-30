@@ -1,10 +1,34 @@
 //! Byte sources of planned tasks and their window algebra.
 
+use std::sync::Arc;
+
+use maybe_send_sync::{MaybeSend, MaybeSync};
 use smallvec::SmallVec;
 use zarrs_storage::byte_range::{ByteRange, InvalidByteRangeError};
 
 use super::task::Reads;
-use crate::{CodecError, CowBytes};
+use crate::{BytesRepresentation, CodecError, CowBytes};
+
+/// Decodes byte ranges of the decoded bytes of an in-memory encoded buffer without decoding all of it.
+///
+/// For example, `blosc` can decode whole items of a compressed buffer via `blosc_getitem`.
+pub trait RangeDecoder: core::fmt::Debug + MaybeSend + MaybeSync {
+    /// Return the total decoded byte length of `encoded`.
+    ///
+    /// # Errors
+    /// Returns a [`CodecError`] if `encoded` is invalid.
+    fn decoded_len(&self, encoded: &[u8]) -> Result<u64, CodecError>;
+
+    /// Decode `ranges` of the decoded bytes of `encoded`.
+    ///
+    /// # Errors
+    /// Returns a [`CodecError`] if `encoded` is invalid or any range is out of bounds.
+    fn decode_ranges(
+        &self,
+        encoded: &[u8],
+        ranges: &[ByteRange],
+    ) -> Result<SmallVec<[CowBytes<'static>; 1]>, CodecError>;
+}
 
 /// Inspectable root kind of a [`ByteSource`] for built-in and external drivers.
 #[non_exhaustive]
@@ -14,6 +38,14 @@ pub enum ByteSourceKind {
     External,
     /// Bytes are already in memory; reads are zero-copy slices.
     Memory,
+    /// Compressed/encoded bytes are in memory and sliced on demand via a [`RangeDecoder`].
+    RangeDecoded,
+}
+
+#[derive(Debug)]
+struct RangeDecodedRoot<'a> {
+    encoded: CowBytes<'a>,
+    decoder: Arc<dyn RangeDecoder>,
 }
 
 /// Internal representation of a [`ByteSource`].
@@ -32,6 +64,12 @@ enum SourceInner<'a> {
     ExternalKnown { offset: u64, len: u64, tail: u64 },
     /// Bytes already resident in memory; reads return zero-copy slices.
     Memory(CowBytes<'a>),
+    /// Encoded bytes in memory decoded on demand over `[offset, offset + len)` via a [`RangeDecoder`].
+    RangeDecoded {
+        root: Arc<RangeDecodedRoot<'a>>,
+        offset: u64,
+        len: u64,
+    },
 }
 
 /// A logical byte range resolved to a root read, with exact-length validation and zero-copy trimming.
@@ -124,6 +162,37 @@ impl<'a> ByteSource<'a> {
         Self(SourceInner::Memory(bytes))
     }
 
+    /// Construct a byte source backed by encoded bytes in memory decoded on demand via `decoder`.
+    ///
+    /// Validates that the decoded length reported by `decoder` is compatible with
+    /// `decoded_representation`.
+    ///
+    /// # Errors
+    /// Returns a [`CodecError`] if `encoded` is invalid or its decoded length does not match
+    /// `decoded_representation`.
+    pub fn range_decoded(
+        encoded: CowBytes<'a>,
+        decoder: Arc<dyn RangeDecoder>,
+        decoded_representation: BytesRepresentation,
+    ) -> Result<Self, CodecError> {
+        let len = decoder.decoded_len(&encoded)?;
+        let valid = match decoded_representation {
+            BytesRepresentation::FixedSize(size) => len == size,
+            BytesRepresentation::BoundedSize(size) => len <= size,
+            BytesRepresentation::UnboundedSize => true,
+        };
+        if !valid {
+            return Err(CodecError::Other(format!(
+                "the decoded length {len} is incompatible with the decoded representation {decoded_representation}"
+            )));
+        }
+        Ok(Self(SourceInner::RangeDecoded {
+            root: Arc::new(RangeDecodedRoot { encoded, decoder }),
+            offset: 0,
+            len,
+        }))
+    }
+
     /// Return the root kind of this source.
     #[must_use]
     pub const fn kind(&self) -> ByteSourceKind {
@@ -132,6 +201,7 @@ impl<'a> ByteSource<'a> {
                 ByteSourceKind::External
             }
             SourceInner::Memory(_) => ByteSourceKind::Memory,
+            SourceInner::RangeDecoded { .. } => ByteSourceKind::RangeDecoded,
         }
     }
 
@@ -146,7 +216,9 @@ impl<'a> ByteSource<'a> {
     pub fn known_len(&self) -> Option<u64> {
         match &self.0 {
             SourceInner::ExternalOpen { .. } => None,
-            SourceInner::ExternalKnown { len, .. } => Some(*len),
+            SourceInner::ExternalKnown { len, .. } | SourceInner::RangeDecoded { len, .. } => {
+                Some(*len)
+            }
             SourceInner::Memory(bytes) => Some(bytes.len() as u64),
         }
     }
@@ -157,6 +229,7 @@ impl<'a> ByteSource<'a> {
         match &self.0 {
             SourceInner::ExternalOpen { .. } | SourceInner::ExternalKnown { .. } => 0,
             SourceInner::Memory(bytes) => bytes.len(),
+            SourceInner::RangeDecoded { root, .. } => root.encoded.len(),
         }
     }
 
@@ -214,6 +287,17 @@ impl<'a> ByteSource<'a> {
                 };
                 Ok(Self(SourceInner::Memory(sliced)))
             }
+            SourceInner::RangeDecoded { root, offset, len } => {
+                let stripped_len = prefix
+                    .checked_add(suffix)
+                    .and_then(|strip| len.checked_sub(strip))
+                    .ok_or_else(|| invalid(*len))?;
+                Ok(Self(SourceInner::RangeDecoded {
+                    root: Arc::clone(root),
+                    offset: offset + prefix,
+                    len: stripped_len,
+                }))
+            }
         }
     }
 
@@ -245,6 +329,19 @@ impl<'a> ByteSource<'a> {
                 })?;
                 Ok(ResolvedRange {
                     range: ByteRange::FromStart(within.start, Some(within.end - within.start)),
+                    drop_head: 0,
+                    drop_tail: 0,
+                })
+            }
+            SourceInner::RangeDecoded { offset, len, .. } => {
+                let within = range.checked_range(*len).ok_or_else(|| {
+                    CodecError::InvalidByteRangeError(InvalidByteRangeError::new(range, *len))
+                })?;
+                Ok(ResolvedRange {
+                    range: ByteRange::FromStart(
+                        offset + within.start,
+                        Some(within.end - within.start),
+                    ),
                     drop_head: 0,
                     drop_tail: 0,
                 })
@@ -316,6 +413,43 @@ impl<'a> ByteSource<'a> {
                     };
                     slices.push(slice);
                 }
+                Ok(Reads::present(slices))
+            }
+            SourceInner::RangeDecoded { root, offset, len } => {
+                let mut root_ranges: SmallVec<[ByteRange; 1]> =
+                    SmallVec::with_capacity(ranges.len());
+                let mut expected_lens: SmallVec<[u64; 1]> = SmallVec::with_capacity(ranges.len());
+                for &range in ranges {
+                    let within = range.checked_range(*len).ok_or_else(|| {
+                        CodecError::InvalidByteRangeError(InvalidByteRangeError::new(range, *len))
+                    })?;
+                    let sub_len = within.end - within.start;
+                    root_ranges.push(ByteRange::FromStart(offset + within.start, Some(sub_len)));
+                    expected_lens.push(sub_len);
+                }
+                let decoded = root.decoder.decode_ranges(&root.encoded, &root_ranges)?;
+                if decoded.len() != ranges.len() {
+                    return Err(CodecError::Other(format!(
+                        "range decoder returned {} slices, expected {}",
+                        decoded.len(),
+                        ranges.len()
+                    )));
+                }
+                for (slice, expected) in std::iter::zip(&decoded, expected_lens) {
+                    if slice.len() as u64 != expected {
+                        return Err(CodecError::Other(format!(
+                            "range decoder returned {} bytes, expected {expected}",
+                            slice.len()
+                        )));
+                    }
+                }
+                let slices: SmallVec<[CowBytes<'a>; 1]> = decoded
+                    .into_iter()
+                    .map(|b| match b {
+                        CowBytes::Borrowed(s) => CowBytes::Borrowed(s),
+                        CowBytes::Shared(s) => CowBytes::Shared(s),
+                    })
+                    .collect();
                 Ok(Reads::present(slices))
             }
         }
@@ -513,5 +647,109 @@ mod tests {
                 .is_err()
         );
         assert!(ext.resolve_range(ByteRange::Suffix(u64::MAX)).is_err());
+    }
+
+    #[derive(Debug)]
+    struct FakeRangeDecoder {
+        decoded_len: u64,
+        output_len: Option<usize>,
+    }
+
+    impl RangeDecoder for FakeRangeDecoder {
+        fn decoded_len(&self, _encoded: &[u8]) -> Result<u64, CodecError> {
+            Ok(self.decoded_len)
+        }
+
+        fn decode_ranges(
+            &self,
+            _encoded: &[u8],
+            ranges: &[ByteRange],
+        ) -> Result<SmallVec<[CowBytes<'static>; 1]>, CodecError> {
+            let mut out = SmallVec::with_capacity(ranges.len());
+            for &range in ranges {
+                let len = self.output_len.unwrap_or_else(|| {
+                    let r = range.checked_range(self.decoded_len).unwrap();
+                    usize::try_from(r.end - r.start).unwrap()
+                });
+                let start_byte = match range {
+                    ByteRange::FromStart(s, _) => s as u8,
+                    ByteRange::Suffix(_) => 0,
+                };
+                out.push(CowBytes::from(
+                    (0..len)
+                        .map(|i| start_byte.wrapping_add(i as u8))
+                        .collect::<Vec<_>>(),
+                ));
+            }
+            Ok(out)
+        }
+    }
+
+    #[test]
+    fn range_decoded_sources_validate_lengths_and_strip() {
+        let dec = |decoded_len, output_len| -> Arc<dyn RangeDecoder> {
+            Arc::new(FakeRangeDecoder {
+                decoded_len,
+                output_len,
+            })
+        };
+        let encoded = CowBytes::from(vec![1u8; 5]);
+
+        assert!(
+            ByteSource::range_decoded(
+                encoded.clone(),
+                dec(15, None),
+                BytesRepresentation::FixedSize(16)
+            )
+            .is_err()
+        );
+        assert!(
+            ByteSource::range_decoded(
+                encoded.clone(),
+                dec(17, None),
+                BytesRepresentation::BoundedSize(16)
+            )
+            .is_err()
+        );
+
+        let src = ByteSource::range_decoded(
+            encoded.clone(),
+            dec(16, None),
+            BytesRepresentation::FixedSize(16),
+        )
+        .unwrap();
+        assert_eq!(src.kind(), ByteSourceKind::RangeDecoded);
+        assert!(!src.is_external());
+        assert_eq!(src.known_len(), Some(16));
+        assert_eq!(src.size_held(), 5);
+
+        let stripped = src.strip(2, 4).unwrap();
+        assert_eq!(stripped.known_len(), Some(10));
+        assert_eq!(stripped.size_held(), 5);
+        let Reads::Present { slices } = stripped
+            .read_inline(&[ByteRange::FromStart(1, Some(3)), ByteRange::Suffix(2)])
+            .unwrap()
+        else {
+            panic!("expected Present");
+        };
+        assert_eq!(slices[0].as_ref(), &[3, 4, 5]);
+        assert_eq!(slices[1].as_ref(), &[10, 11]);
+        assert!(
+            stripped
+                .read_inline(&[ByteRange::FromStart(9, Some(2))])
+                .is_err()
+        );
+        assert!(src.strip(10, 7).is_err());
+
+        let bad = ByteSource::range_decoded(
+            encoded,
+            dec(16, Some(1)),
+            BytesRepresentation::FixedSize(16),
+        )
+        .unwrap();
+        assert!(
+            bad.read_inline(&[ByteRange::FromStart(0, Some(3))])
+                .is_err()
+        );
     }
 }

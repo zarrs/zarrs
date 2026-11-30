@@ -24,6 +24,8 @@ pub enum SourceStep {
         /// Number of trailing bytes to exclude.
         suffix: u64,
     },
+    /// Read the outer source whole and wrap it in a range-decoded [`ByteSource`](crate::plan::ByteSource).
+    RangeDecode(Arc<dyn crate::plan::RangeDecoder>),
 }
 
 /// Traits for bytes to bytes codecs.

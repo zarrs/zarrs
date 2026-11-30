@@ -545,7 +545,7 @@ impl CodecChainBound {
     }
 
     /// Decode `raw` through `bytes_to_bytes[0..=from_idx]` from outermost to innermost into an
-    /// in-memory [`ByteSource`].
+    /// in-memory or range-decoded [`ByteSource`].
     fn finish_b2b_fold<'a>(
         &self,
         mut bytes: CowBytes<'a>,
@@ -554,38 +554,64 @@ impl CodecChainBound {
         options: &CodecOptions,
         resources: &ComputeResources,
     ) -> Result<ByteSource<'a>, CodecError> {
-        let mut idx = from_idx;
-        loop {
-            if let SourceStep::Strip { prefix, suffix } = self.bytes_to_bytes[idx].source_step() {
-                let len = bytes.len() as u64;
-                let stripped_len = prefix
-                    .checked_add(suffix)
-                    .and_then(|strip| len.checked_sub(strip))
-                    .ok_or_else(|| {
-                        CodecError::InvalidByteRangeError(
-                            zarrs_storage::byte_range::InvalidByteRangeError::new(
-                                ByteRange::FromStart(prefix, None),
-                                len,
-                            ),
-                        )
-                    })?;
-                let start = usize::try_from(prefix).unwrap();
-                let end = usize::try_from(prefix + stripped_len).unwrap();
-                bytes = bytes.slice(start..end);
-            } else {
-                bytes = self.bytes_to_bytes[idx].decode(
-                    bytes,
-                    &bytes_representations[idx],
-                    options,
-                    resources,
-                )?;
+        let steps: smallvec::SmallVec<[SourceStep; 2]> = (0..=from_idx)
+            .map(|i| self.bytes_to_bytes[i].source_step())
+            .collect();
+        let inner_materialize = steps.iter().position(|step| {
+            !matches!(step, SourceStep::Strip { .. } | SourceStep::RangeDecode(_))
+        });
+
+        let rem_end = if let Some(inner_mat) = inner_materialize {
+            for idx in (inner_mat..=from_idx).rev() {
+                if let SourceStep::Strip { prefix, suffix } = &steps[idx] {
+                    let len = bytes.len() as u64;
+                    let stripped_len = prefix
+                        .checked_add(*suffix)
+                        .and_then(|strip| len.checked_sub(strip))
+                        .ok_or_else(|| {
+                            CodecError::InvalidByteRangeError(
+                                zarrs_storage::byte_range::InvalidByteRangeError::new(
+                                    ByteRange::FromStart(*prefix, None),
+                                    len,
+                                ),
+                            )
+                        })?;
+                    let start = usize::try_from(*prefix).unwrap();
+                    let end = usize::try_from(*prefix + stripped_len).unwrap();
+                    bytes = bytes.slice(start..end);
+                } else {
+                    bytes = self.bytes_to_bytes[idx].decode(
+                        bytes,
+                        &bytes_representations[idx],
+                        options,
+                        resources,
+                    )?;
+                }
             }
-            if idx == 0 {
-                break;
+            inner_mat
+        } else {
+            from_idx + 1
+        };
+
+        let mut source = ByteSource::memory(bytes);
+        for (idx, step) in steps.into_iter().enumerate().take(rem_end).rev() {
+            if let SourceStep::Strip { prefix, suffix } = step {
+                source = source.strip(prefix, suffix)?;
+            } else if let SourceStep::RangeDecode(decoder) = step {
+                let Reads::Present { mut slices } =
+                    source.read_inline(&[ByteRange::FromStart(0, None)])?
+                else {
+                    return Err(CodecError::Other(
+                        "expected in-memory bytes for range decoder".to_string(),
+                    ));
+                };
+                let encoded = slices.pop().ok_or_else(|| {
+                    CodecError::Other("expected single slice for range decoder".to_string())
+                })?;
+                source = ByteSource::range_decoded(encoded, decoder, bytes_representations[idx])?;
             }
-            idx -= 1;
         }
-        Ok(ByteSource::memory(bytes))
+        Ok(source)
     }
 
     #[cfg(test)]
