@@ -350,6 +350,92 @@ impl PackBitsCodecBound {
     }
 }
 
+/// Bit ranges and corresponding packed byte ranges for a partial `packbits` selection.
+pub(crate) struct PackedRanges {
+    pub(crate) bit_ranges: Vec<Range<u64>>,
+    pub(crate) byte_ranges: Vec<Range<u64>>,
+}
+
+impl PackBitsCodecBound {
+    /// Compute the contiguous bit ranges and corresponding packed byte ranges for a validated `indexer`.
+    pub(crate) fn packed_bit_and_byte_ranges(
+        &self,
+        shape: &[NonZeroU64],
+        indexer: &dyn zarrs_chunk_grid::Indexer,
+    ) -> Result<PackedRanges, CodecError> {
+        let sizes = self.sizes(shape)?;
+        let element_size_bits_usize = usize::try_from(self.element_size_bits).unwrap();
+        let bit_ranges: Vec<Range<u64>> = indexer
+            .iter_contiguous_byte_ranges(bytemuck::must_cast_slice(shape), element_size_bits_usize)?
+            .collect();
+        let packed_start = sizes.packed.start as u64;
+        let mut byte_ranges = Vec::with_capacity(bit_ranges.len());
+        for bit_range in &bit_ranges {
+            let start = packed_start
+                .checked_add(bit_range.start / 8)
+                .ok_or("packbits byte range start overflows u64")?;
+            let end = packed_start
+                .checked_add(bit_range.end.div_ceil(8))
+                .ok_or("packbits byte range end overflows u64")?;
+            byte_ranges.push(start..end);
+        }
+        Ok(PackedRanges {
+            bit_ranges,
+            byte_ranges,
+        })
+    }
+
+    /// Unpack concatenated packed bytes matching `packed_ranges` into `num_elements` elements.
+    pub(crate) fn unpack_packed_runs<'a>(
+        &self,
+        packed_concat: &[u8],
+        packed_ranges: &PackedRanges,
+        num_elements: u64,
+    ) -> Result<ArrayBytes<'a>, CodecError> {
+        let decoded_len_u64 = num_elements
+            .checked_mul(self.data_type_size as u64)
+            .ok_or("the decoded selection size in bytes overflows u64")?;
+        let decoded_len = usize::try_from(decoded_len_u64)
+            .map_err(|_| CodecError::from("the decoded selection size in bytes overflows usize"))?;
+        let expected_packed_total: u64 = packed_ranges
+            .byte_ranges
+            .iter()
+            .try_fold(0u64, |acc, r| acc.checked_add(r.end - r.start))
+            .ok_or("the packbits packed byte length overflows u64")?;
+        let expected_packed_total = usize::try_from(expected_packed_total)
+            .map_err(|_| CodecError::from("the packbits packed byte length overflows usize"))?;
+        if packed_concat.len() != expected_packed_total {
+            return Err(
+                InvalidBytesLengthError::new(packed_concat.len(), expected_packed_total).into(),
+            );
+        }
+        let mut bytes_dec: Vec<u8> = Vec::with_capacity(decoded_len);
+        let mut bytes_dec_remaining = &mut bytes_dec.spare_capacity_mut()[..decoded_len];
+        let mut packed_offset = 0usize;
+        for (bit_range, byte_range) in
+            std::iter::zip(&packed_ranges.bit_ranges, &packed_ranges.byte_ranges)
+        {
+            let packed_len = usize::try_from(byte_range.end - byte_range.start).unwrap();
+            let packed_elements = &packed_concat[packed_offset..packed_offset + packed_len];
+            packed_offset += packed_len;
+            let run_elements = (bit_range.end - bit_range.start) / self.element_size_bits;
+            let (bytes_dec_range, remaining) = std::mem::take(&mut bytes_dec_remaining)
+                .split_at_mut_checked(usize::try_from(run_elements).unwrap() * self.data_type_size)
+                .ok_or("the packbits byte ranges exceed the decoded elements")?;
+            bytes_dec_remaining = remaining;
+            let bit_offset = (bit_range.start % 8) as u8;
+            unpack(self.layout, packed_elements, bit_offset, bytes_dec_range);
+        }
+        if !bytes_dec_remaining.is_empty() {
+            return Err("the packbits byte ranges do not cover the decoded elements".into());
+        }
+        // SAFETY: `unpack` initialised consecutive ranges of the first `decoded_len <= capacity`
+        // elements up to the empty remainder.
+        unsafe { bytes_dec.set_len(decoded_len) };
+        Ok(ArrayBytes::Fixed(self.components_to_bytes(bytes_dec)?))
+    }
+}
+
 impl ArrayCodecTraits for PackBitsCodecBound {
     fn as_any(&self) -> &dyn std::any::Any {
         self

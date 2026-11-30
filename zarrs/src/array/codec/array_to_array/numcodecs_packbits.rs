@@ -323,6 +323,65 @@ impl ArrayToArrayCodecTraits for NumcodecsPackBitsCodecBound {
         )
     }
 
+    fn plans_partial_decode(&self) -> bool {
+        true
+    }
+
+    fn plan_decode_request<'a>(
+        &self,
+        shape: &[NonZeroU64],
+        request: zarrs_codec::plan::DecodeRequest<'a>,
+    ) -> Result<zarrs_codec::plan::ArrayToArrayDecodePlan<'a>, CodecError> {
+        use zarrs_codec::plan::{
+            ArrayToArrayDecodePlan, Outcome, PlanIndexer, TaskTarget, TaskValue,
+        };
+
+        request.indexer.validate(shape)?;
+        let num_elements = request.indexer.as_indexer().len();
+        if let TaskTarget::Into(ref target) = request.target
+            && target.num_elements() != num_elements
+        {
+            return Err(zarrs_codec::InvalidNumberOfElementsError::new(
+                target.num_elements(),
+                num_elements,
+            )
+            .into());
+        }
+        let packed_ranges = self
+            .packbits
+            .packed_bit_and_byte_ranges(shape, request.indexer.as_indexer())?;
+        let encoded_indexer = if packed_ranges.byte_ranges.is_empty() {
+            PlanIndexer::Subset(ArraySubset::new_empty(1))
+        } else if packed_ranges.byte_ranges.len() == 1 {
+            PlanIndexer::Subset(ArraySubset::new_with_ranges(std::slice::from_ref(
+                &packed_ranges.byte_ranges[0],
+            )))
+        } else {
+            let subsets: Vec<ArraySubset> = packed_ranges
+                .byte_ranges
+                .iter()
+                .map(|r| ArraySubset::new_with_ranges(std::slice::from_ref(r)))
+                .collect();
+            PlanIndexer::Shared(Arc::new(subsets))
+        };
+        let packbits = Arc::clone(&self.packbits);
+        let target = request.target;
+        Ok(ArrayToArrayDecodePlan::mapped(
+            encoded_indexer,
+            move |encoded_bytes, _options, _ctx| {
+                let packed = encoded_bytes.into_fixed()?;
+                let decoded = packbits.unpack_packed_runs(&packed, &packed_ranges, num_elements)?;
+                match target {
+                    TaskTarget::Into(mut target) => {
+                        zarrs_codec::decode_into_array_bytes_target(&decoded, &mut target)?;
+                        Ok(Outcome::done())
+                    }
+                    TaskTarget::Value => Ok(Outcome::Value(TaskValue::Array(decoded))),
+                }
+            },
+        ))
+    }
+
     fn partial_decoder(
         self: Arc<Self>,
         input_handle: Arc<dyn SyncArrayPartialDecoderTraits>,
