@@ -121,6 +121,12 @@ impl ByteSource<'_> {
         matches!(self.kind(), ByteSourceKind::External)
     }
 
+    /// Return the approximate number of bytes retained in memory by this source.
+    #[must_use]
+    pub const fn size_held(&self) -> usize {
+        0
+    }
+
     /// Resolve a logical [`ByteRange`] in this window into an external [`ResolvedRange`].
     ///
     /// # Errors

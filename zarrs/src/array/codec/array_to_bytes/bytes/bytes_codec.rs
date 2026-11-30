@@ -692,6 +692,17 @@ impl ArrayToBytesCodecTraits for BytesCodecBound {
         true
     }
 
+    fn prepare_decode(
+        self: Arc<Self>,
+        source: ByteSource<'static>,
+        shape: &[NonZeroU64],
+        _options: &CodecOptions,
+    ) -> Result<zarrs_codec::plan::PrepareDecode, CodecError> {
+        Ok(zarrs_codec::plan::PrepareDecode::Ready(Arc::new(
+            zarrs_codec::plan::SourceDecoder::new(self, source, shape),
+        )))
+    }
+
     fn plan_decode<'a>(
         self: Arc<Self>,
         source: ByteSource<'a>,

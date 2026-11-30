@@ -832,11 +832,13 @@ impl ArrayToBytesCodecTraits for CodecChainBound {
     ) -> Result<Arc<dyn SyncArrayPartialDecoderTraits>, CodecError> {
         if self.plans_partial_decode() {
             return Ok(Arc::new(
-                crate::array::codec::planned_partial_decoder::PlannedArrayPartialDecoder::new(
+                crate::array::codec::planned_partial_decoder::PlannedArrayPartialDecoder::prepare_sync(
                     self,
                     input_handle,
                     shape,
-                ),
+                    options,
+                    resources,
+                )?,
             ));
         }
         let (array_representations, bytes_representations) = self.get_representations(shape)?;
@@ -966,11 +968,14 @@ impl ArrayToBytesCodecTraits for CodecChainBound {
     ) -> Result<Arc<dyn AsyncArrayPartialDecoderTraits>, CodecError> {
         if self.plans_partial_decode() {
             return Ok(Arc::new(
-                crate::array::codec::planned_partial_decoder::PlannedArrayPartialDecoder::new(
+                crate::array::codec::planned_partial_decoder::PlannedArrayPartialDecoder::prepare_async(
                     self,
                     input_handle,
                     shape,
-                ),
+                    options,
+                    resources,
+                )
+                .await?,
             ));
         }
         let (array_representations, bytes_representations) = self.get_representations(shape)?;
@@ -1154,6 +1159,21 @@ impl ArrayToBytesCodecTraits for CodecChainBound {
                 .plan_decode(source, shape, request, options);
         }
         zarrs_codec::plan::plan_decode_whole(self, source, shape, request, options)
+    }
+
+    fn prepare_decode(
+        self: Arc<Self>,
+        source: zarrs_codec::plan::ByteSource<'static>,
+        shape: &[NonZeroU64],
+        options: &CodecOptions,
+    ) -> Result<zarrs_codec::plan::PrepareDecode, CodecError> {
+        if self.array_to_array.is_empty() && self.bytes_to_bytes.is_empty() {
+            return self
+                .array_to_bytes
+                .clone()
+                .prepare_decode(source, shape, options);
+        }
+        zarrs_codec::plan::prepare_decode_default(self, source, shape, options)
     }
 }
 

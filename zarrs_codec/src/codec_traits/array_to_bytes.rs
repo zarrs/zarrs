@@ -279,6 +279,23 @@ pub trait ArrayToBytesCodecTraits: ArrayCodecTraits + core::fmt::Debug {
         crate::plan::plan_decode_whole(self.into_dyn(), source, shape, request, options)
     }
 
+    /// Prepare reusable state for repeated partial decodes of a single chunk.
+    ///
+    /// The default implementation reads and decodes the whole chunk once into a
+    /// [`DecodedDecoder`](crate::plan::DecodedDecoder) (or [`MissingDecoder`](crate::plan::MissingDecoder)
+    /// when absent).
+    ///
+    /// # Errors
+    /// Returns a [`CodecError`] if `shape` is invalid or preparation fails.
+    fn prepare_decode(
+        self: Arc<Self>,
+        source: crate::plan::ByteSource<'static>,
+        shape: &[NonZeroU64],
+        options: &CodecOptions,
+    ) -> Result<crate::plan::PrepareDecode, CodecError> {
+        crate::plan::prepare_decode_default(self.into_dyn(), source, shape, options)
+    }
+
     #[doc(hidden)]
     fn plans_partial_decode(&self) -> bool {
         false

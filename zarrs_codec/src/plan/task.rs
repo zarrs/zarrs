@@ -1,9 +1,12 @@
 //! Sans-I/O task protocol types for planned codec operations.
 
+use std::sync::Arc;
+
 use maybe_send_sync::MaybeSend;
 use smallvec::SmallVec;
 use zarrs_storage::byte_range::ByteRange;
 
+use super::prepare::PreparedDecoder;
 use super::source::ByteSource;
 use crate::{ArrayBytes, CodecError, ComputeResources, CowBytes};
 
@@ -77,6 +80,8 @@ pub enum TaskValue<'a> {
     Array(ArrayBytes<'a>),
     /// Raw bytes.
     Bytes(CowBytes<'a>),
+    /// A reusable prepared partial decoder.
+    Prepared(Arc<dyn PreparedDecoder>),
 }
 
 /// The result of stepping a [`Task`].

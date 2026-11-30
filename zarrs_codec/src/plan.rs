@@ -5,12 +5,17 @@
 //! Built-in or external drivers step tasks via [`Task::into_step`] and [`DeferredStep::run`].
 
 pub mod decode;
+pub mod prepare;
 pub mod source;
 pub mod task;
 
 pub use decode::{
     DecodeRequest, PlanIndexer, TaskTarget, decode_whole, is_whole_chunk, place_fill_value,
     plan_decode_whole, whole_chunk_hint,
+};
+pub use prepare::{
+    DecodedDecoder, MissingDecoder, PrepareDecode, PreparedDecoder, SourceDecoder,
+    prepare_decode_default,
 };
 pub use source::{ByteSource, ByteSourceKind, ResolvedRange};
 pub use task::{
