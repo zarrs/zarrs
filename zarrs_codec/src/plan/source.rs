@@ -204,6 +204,19 @@ impl<'a> ByteSource<'a> {
         }
     }
 
+    /// Returns `true` if this source is an unwindowed external storage object with no stripped
+    /// prefix or suffix bytes.
+    #[must_use]
+    pub const fn is_untransformed_external(&self) -> bool {
+        matches!(
+            self.0,
+            SourceInner::ExternalOpen {
+                prefix: 0,
+                suffix: 0
+            }
+        )
+    }
+
     /// Returns `true` if reads of this source require external I/O.
     #[must_use]
     pub const fn is_external(&self) -> bool {
@@ -937,5 +950,12 @@ mod tests {
         };
         assert_eq!(slices[0].as_ref(), &[8, 9, 10, 11]);
         assert!(rd_sub.interval(3, 2).is_err());
+
+        // 4. Untransformed external classification
+        assert!(ByteSource::external().is_untransformed_external());
+        assert!(!ext.is_untransformed_external());
+        assert!(!win.is_untransformed_external());
+        assert!(!mem_b.is_untransformed_external());
+        assert!(!rd.is_untransformed_external());
     }
 }

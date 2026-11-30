@@ -23,12 +23,15 @@ use crate::IntoConcurrentLimitIterator;
 use crate::array::concurrency::split_resources;
 
 /// External fetch work extracted from a read step before any I/O or `.await`.
-enum PreparedFetch<'a> {
+enum PreparedFetch<'a, 's> {
     /// No external I/O needed; pass these reads directly to the compute continuation.
     Immediate(Reads<'a>),
     /// Fetch a single resolved range without allocating a range vector.
     Single(ResolvedRange),
-    /// Fetch zero or multiple resolved ranges.
+    /// Fetch multiple ranges directly from an untransformed external source without allocating
+    /// intermediate resolved or external range vectors.
+    ManyPlain(&'s [ByteRange]),
+    /// Fetch zero or multiple resolved ranges through a windowed/stripped external source.
     Many {
         resolved: Vec<ResolvedRange>,
         ext_ranges: Vec<ByteRange>,
@@ -36,10 +39,10 @@ enum PreparedFetch<'a> {
 }
 
 /// Resolve a `(source, intent)` pair synchronously so no temporary `SmallVec` lives across `.await`.
-fn prepare_read_intent<'a>(
+fn prepare_read_intent<'a, 's>(
     source: Option<&ByteSource<'a>>,
-    intent: &ReadIntent,
-) -> Result<PreparedFetch<'a>, CodecError> {
+    intent: &'s ReadIntent,
+) -> Result<PreparedFetch<'a, 's>, CodecError> {
     match (source, intent) {
         (_, ReadIntent::None) => Ok(PreparedFetch::Immediate(Reads::Missing)),
         (Some(source), ReadIntent::Ranges(ranges)) => {
@@ -48,6 +51,7 @@ fn prepare_read_intent<'a>(
             }
             match ranges.as_slice() {
                 [single] => Ok(PreparedFetch::Single(source.resolve_range(*single)?)),
+                many if source.is_untransformed_external() => Ok(PreparedFetch::ManyPlain(many)),
                 many => {
                     let mut resolved = Vec::with_capacity(many.len());
                     let mut ext_ranges = Vec::with_capacity(many.len());
@@ -71,7 +75,7 @@ fn prepare_read_intent<'a>(
 }
 
 /// Resolve a deferred step's read intent synchronously so no temporary `SmallVec` lives across `.await`.
-fn prepare_step<'a>(step: &DeferredStep<'a>) -> Result<PreparedFetch<'a>, CodecError> {
+fn prepare_step<'a, 's>(step: &'s DeferredStep<'a>) -> Result<PreparedFetch<'a, 's>, CodecError> {
     prepare_read_intent(step.source(), step.intent())
 }
 
@@ -87,6 +91,36 @@ fn finish_single<'a>(
             Ok(Reads::present(SmallVec::from_buf([finished])))
         }
     }
+}
+
+/// Validate and wrap multiple fetched byte slices for an untransformed external source,
+/// reusing the returned `Vec` allocation via `SmallVec::from_vec`.
+fn finish_many_plain<'a>(
+    ranges: &[ByteRange],
+    raw: Option<Vec<CowBytes<'_>>>,
+) -> Result<Reads<'a>, CodecError> {
+    let Some(raw) = raw else {
+        return Ok(Reads::Missing);
+    };
+    if raw.len() != ranges.len() {
+        return Err(CodecError::Other(format!(
+            "storage returned {} byte ranges, expected {}",
+            raw.len(),
+            ranges.len()
+        )));
+    }
+    for (&range, bytes) in std::iter::zip(ranges, &raw) {
+        if let ByteRange::FromStart(_, Some(expected)) | ByteRange::Suffix(expected) = range {
+            let len = bytes.len() as u64;
+            if len != expected {
+                return Err(CodecError::Other(format!(
+                    "expected {expected} bytes when reading byte range {range}, got {len}"
+                )));
+            }
+        }
+    }
+    let static_slices: Vec<CowBytes<'a>> = raw.into_iter().map(CowBytes::into_static).collect();
+    Ok(Reads::present(SmallVec::from_vec(static_slices)))
 }
 
 /// Validate and wrap multiple fetched byte slices outside of any `async` state machine.
@@ -155,7 +189,7 @@ fn apply_join<'a>(
 
 /// Execute a [`PreparedFetch`] synchronously against `input`.
 fn sync_fetch<'a, H: SyncBytesPartialDecoderTraits + ?Sized>(
-    prepared: PreparedFetch<'a>,
+    prepared: PreparedFetch<'a, '_>,
     input: &H,
     options: &CodecOptions,
     resources: &Resources,
@@ -165,6 +199,11 @@ fn sync_fetch<'a, H: SyncBytesPartialDecoderTraits + ?Sized>(
         PreparedFetch::Single(resolved) => {
             let raw = input.partial_decode(resolved.external_range(), options, resources)?;
             finish_single(resolved, raw)
+        }
+        PreparedFetch::ManyPlain(ranges) => {
+            let raw =
+                input.partial_decode_many(Box::new(ranges.iter().copied()), options, resources)?;
+            finish_many_plain(ranges, raw)
         }
         PreparedFetch::Many {
             resolved,
@@ -364,7 +403,7 @@ maybe_send_sync::cfg_not_send! {
 /// Execute a [`PreparedFetch`] asynchronously against `input`.
 #[cfg(feature = "async")]
 async fn async_fetch<'a, H: AsyncBytesPartialDecoderTraits + ?Sized>(
-    prepared: PreparedFetch<'a>,
+    prepared: PreparedFetch<'a, '_>,
     input: &H,
     options: &CodecOptions,
     resources: &Resources,
@@ -376,6 +415,12 @@ async fn async_fetch<'a, H: AsyncBytesPartialDecoderTraits + ?Sized>(
                 .partial_decode(resolved.external_range(), options, resources)
                 .await?;
             finish_single(resolved, raw)
+        }
+        PreparedFetch::ManyPlain(ranges) => {
+            let raw = input
+                .partial_decode_many(Box::new(ranges.iter().copied()), options, resources)
+                .await?;
+            finish_many_plain(ranges, raw)
         }
         PreparedFetch::Many {
             resolved,
