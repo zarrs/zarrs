@@ -673,6 +673,185 @@ fn codec_a2a_decode_into(c: &mut Criterion) {
     );
 }
 
+fn a2a_partial_decode_bench_with(
+    c: &mut Criterion,
+    name: &str,
+    codec: Arc<dyn zarrs_codec::UnboundArrayToArrayCodecTraits>,
+    (data_type, fill_value, size): (zarrs::array::DataType, FillValue, usize),
+    values: &[u8],
+    shape: &[u64],
+    subset: &ArraySubset,
+) {
+    use unsafe_cell_slice::UnsafeCellSlice;
+    use zarrs::array::codec::CodecChain;
+    use zarrs::array::{ArrayBytesFixedDisjointView, ArrayBytesTarget};
+
+    let chunk_shape: Vec<std::num::NonZeroU64> = shape
+        .iter()
+        .map(|&s| std::num::NonZeroU64::new(s).unwrap())
+        .collect();
+    let options = CodecOptions::default();
+    let resources = Resources::default();
+    let chain = CodecChain::new(vec![codec], Arc::new(BytesCodec::default()), vec![])
+        .with_context(
+            data_type,
+            Some(fill_value),
+            &CodecSpecificOptions::default(),
+        )
+        .unwrap();
+    let encoded = Arc::new(
+        chain
+            .encode(
+                ArrayBytes::new_flen(values),
+                &chunk_shape,
+                &options,
+                resources.compute(),
+            )
+            .unwrap()
+            .into_static(),
+    );
+    let partial_decoder = chain
+        .partial_decoder(encoded, &chunk_shape, &options, &resources)
+        .unwrap();
+    let subset_shape = subset.shape().to_vec();
+    let subset_elements = subset.num_elements();
+    let subset_full = ArraySubset::new_with_shape(subset_shape.clone());
+
+    let mut group = c.benchmark_group(format!("codec_a2a_partial_decode/{name}"));
+    group.throughput(Throughput::Bytes(subset_elements * size as u64));
+    group.bench_function("partial_decode", |b| {
+        b.iter(|| {
+            std::hint::black_box(
+                partial_decoder
+                    .partial_decode(subset, &options, &resources)
+                    .unwrap(),
+            );
+        });
+    });
+
+    let mut output = vec![0u8; usize::try_from(subset_elements).unwrap() * size];
+    group.bench_function("partial_decode_into", |b| {
+        b.iter(|| {
+            // SAFETY: each iteration owns the only view of this output buffer.
+            let view = unsafe {
+                ArrayBytesFixedDisjointView::new(
+                    UnsafeCellSlice::new(&mut output),
+                    size,
+                    &subset_shape,
+                    subset_full.clone(),
+                )
+                .unwrap()
+            };
+            partial_decoder
+                .partial_decode_into(
+                    subset,
+                    &mut ArrayBytesTarget::Fixed(view),
+                    &options,
+                    &resources,
+                )
+                .unwrap();
+            std::hint::black_box(&output);
+        });
+    });
+    group.finish();
+}
+
+/// Measure partial decodes through array-to-array codecs.
+fn codec_a2a_partial_decode(c: &mut Criterion) {
+    use zarrs::array::codec::{ReshapeCodec, ReshapeDim, ReshapeShape, SqueezeCodec};
+
+    let f32_values: Vec<u8> = (0..128 * 256u32)
+        .flat_map(|i| ((i % 31) as f32 * 0.25).to_ne_bytes())
+        .collect();
+    let subset_2d = ArraySubset::new_with_ranges(&[32..96, 64..192]);
+    let subset_3d = ArraySubset::new_with_ranges(&[32..96, 0..1, 64..192]);
+
+    #[cfg(feature = "transpose")]
+    a2a_partial_decode_bench_with(
+        c,
+        "transpose",
+        Arc::new(zarrs::array::codec::TransposeCodec::new(
+            zarrs::array::codec::TransposeOrder::new(&[1, 0]).unwrap(),
+        )),
+        (data_type::float32(), FillValue::from(0.0f32), 4),
+        &f32_values,
+        &[128, 256],
+        &subset_2d,
+    );
+    a2a_partial_decode_bench_with(
+        c,
+        "reshape",
+        Arc::new(ReshapeCodec::new(
+            ReshapeShape::new([ReshapeDim::from([0, 1])]).unwrap(),
+        )),
+        (data_type::float32(), FillValue::from(0.0f32), 4),
+        &f32_values,
+        &[128, 256],
+        &subset_2d,
+    );
+    a2a_partial_decode_bench_with(
+        c,
+        "squeeze",
+        Arc::new(SqueezeCodec::new()),
+        (data_type::float32(), FillValue::from(0.0f32), 4),
+        &f32_values,
+        &[128, 1, 256],
+        &subset_3d,
+    );
+    #[cfg(feature = "bitround")]
+    a2a_partial_decode_bench_with(
+        c,
+        "bitround",
+        Arc::new(zarrs::array::codec::BitroundCodec::new(10)),
+        (data_type::float32(), FillValue::from(0.0f32), 4),
+        &f32_values,
+        &[128, 256],
+        &subset_2d,
+    );
+
+    let codec = |configuration: &str| -> Arc<dyn zarrs_codec::UnboundArrayToArrayCodecTraits> {
+        let metadata: zarrs::metadata::v3::MetadataV3 =
+            serde_json::from_str(configuration).unwrap();
+        match zarrs_codec::Codec::from_metadata(&metadata).unwrap() {
+            zarrs_codec::Codec::ArrayToArray(codec) => codec,
+            _ => unreachable!(),
+        }
+    };
+    a2a_partial_decode_bench_with(
+        c,
+        "fixedscaleoffset",
+        codec(
+            r#"{"name": "numcodecs.fixedscaleoffset", "configuration": {"offset": 0, "scale": 100, "dtype": "<f4", "astype": "<i2"}}"#,
+        ),
+        (data_type::float32(), FillValue::from(0.0f32), 4),
+        &f32_values,
+        &[128, 256],
+        &subset_2d,
+    );
+    let i32_values: Vec<u8> = (0..128 * 256i32)
+        .flat_map(|i| (i % 31).to_ne_bytes())
+        .collect();
+    a2a_partial_decode_bench_with(
+        c,
+        "cast_value",
+        codec(r#"{"name": "cast_value", "configuration": {"data_type": "int16"}}"#),
+        (data_type::int32(), FillValue::from(0i32), 4),
+        &i32_values,
+        &[128, 256],
+        &subset_2d,
+    );
+    let bool_values: Vec<u8> = (0..128 * 256u32).map(|i| u8::from(i % 3 == 0)).collect();
+    a2a_partial_decode_bench_with(
+        c,
+        "numcodecs_packbits",
+        codec(r#"{"name": "numcodecs.packbits"}"#),
+        (data_type::bool(), FillValue::from(false), 1),
+        &bool_values,
+        &[128, 256],
+        &subset_2d,
+    );
+}
+
 /// Decode a chain of array-to-array codecs and an array-to-bytes codec of `num_elements` elements into views with regions of each of `widths` elements: every second block of `width` elements of an `[num_elements / width, 2 * width]` array.
 fn decode_into_strided_bench(
     c: &mut Criterion,
@@ -923,6 +1102,7 @@ criterion_group!(
     codec_decode_into,
     codec_bytes_decode_into_strided,
     codec_a2a_decode_into,
+    codec_a2a_partial_decode,
     a2a_decode_into_strided,
     a2b_decode_into_strided
 );
