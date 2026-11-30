@@ -178,6 +178,10 @@ macro_rules! vlen_v2_codec {
                 self as Arc<dyn ArrayToBytesCodecTraits>
             }
 
+            fn plans_partial_decode(&self) -> bool {
+                true
+            }
+
             fn encode<'a>(
                 &self,
                 bytes: ArrayBytes<'a>,

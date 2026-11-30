@@ -205,6 +205,10 @@ impl ArrayToBytesCodecTraits for ZfpCodecBound {
         self as Arc<dyn ArrayToBytesCodecTraits>
     }
 
+    fn plans_partial_decode(&self) -> bool {
+        true
+    }
+
     fn encode<'a>(
         &self,
         bytes: ArrayBytes<'a>,
