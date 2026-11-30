@@ -1,0 +1,1093 @@
+#![allow(missing_docs)]
+
+use std::collections::HashMap;
+use std::num::NonZeroU64;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+use walkdir::WalkDir;
+use zarrs::array::codec::{
+    BytesCodec, ShardingCodecBuilder, ShardingCodecOptions, ShardingIndexLocation,
+    SubchunkWriteOrder,
+};
+use zarrs::array::storage_transformer::{
+    StorageTransformer, StorageTransformerChain, StorageTransformerCreateError,
+    StorageTransformerPlugin, StorageTransformerTraits, SyncStorageTransformerTraits,
+};
+use zarrs::array::{
+    Array, ArrayBuilder, ArrayBytes, ArrayError, ArraySubset, ArrayToBytesCodecTraits,
+    CodecOptions, CodecSpecificOptions, CowBytes, ElementOrder, Resources, SyncChunkWriter,
+    data_type,
+};
+use zarrs::metadata::Configuration;
+use zarrs::metadata::v3::MetadataV3;
+use zarrs::node::NodePath;
+use zarrs::storage::storage_adapter::performance_metrics::PerformanceMetricsStorageAdapter;
+use zarrs::storage::store::MemoryStore;
+use zarrs::storage::{
+    Bytes, MultipartCapabilities, MultipartPatch, StorageError, StoreKey, StorePrefix,
+    SyncListableStorage, SyncMultipartWriter, SyncReadableStorage, SyncReadableStorageTraits,
+    SyncReadableWritableStorage, SyncWritableStorage, SyncWritableStorageTraits, WriteHints,
+    WritePayload,
+};
+use zarrs_filesystem::FilesystemStore;
+use zarrs_storage::byte_range::{ByteRangeIterator, InvalidByteRangeError};
+
+#[derive(Default, Debug)]
+struct MockCounters {
+    set_calls: AtomicUsize,
+    set_payload_calls: AtomicUsize,
+    set_multipart_calls: AtomicUsize,
+    patch_calls: AtomicUsize,
+    finish_calls: AtomicUsize,
+    abort_calls: AtomicUsize,
+    erase_calls: AtomicUsize,
+    fail_next_multipart_write: AtomicBool,
+    /// `set_multipart` returns `Unsupported` despite the write hints.
+    multipart_unimplemented: AtomicBool,
+}
+
+#[derive(Debug)]
+struct MockMultipartStore {
+    data: Arc<Mutex<HashMap<StoreKey, Bytes>>>,
+    hints: WriteHints,
+    counters: Arc<MockCounters>,
+}
+
+impl MockMultipartStore {
+    fn new(hints: WriteHints) -> Self {
+        Self {
+            data: Arc::new(Mutex::new(HashMap::new())),
+            hints,
+            counters: Arc::new(MockCounters::default()),
+        }
+    }
+
+    fn counters(&self) -> &Arc<MockCounters> {
+        &self.counters
+    }
+}
+
+struct MockSyncMultipartWriter {
+    data: Arc<Mutex<HashMap<StoreKey, Bytes>>>,
+    key: StoreKey,
+    patch: MultipartPatch,
+    counters: Arc<MockCounters>,
+    buffer: Vec<u8>,
+    finished: bool,
+    aborted: bool,
+}
+
+impl SyncMultipartWriter for MockSyncMultipartWriter {
+    fn write(&mut self, part: CowBytes<'_>) -> Result<(), StorageError> {
+        if self
+            .counters
+            .fail_next_multipart_write
+            .swap(false, Ordering::SeqCst)
+        {
+            return Err(StorageError::Other("injected multipart write error".into()));
+        }
+        self.buffer.extend_from_slice(&part);
+        Ok(())
+    }
+
+    fn patch(&mut self, offset: u64, bytes: CowBytes<'_>) -> Result<(), StorageError> {
+        self.counters.patch_calls.fetch_add(1, Ordering::SeqCst);
+        let len = bytes.len() as u64;
+        if !self.patch.supports_range(offset, len) {
+            return Err(StorageError::Unsupported(format!(
+                "patch offset={offset} len={len} exceeds {:?}",
+                self.patch
+            )));
+        }
+        let start = usize::try_from(offset)
+            .map_err(|_| StorageError::Other("patch offset out of bounds".into()))?;
+        let end = start
+            .checked_add(bytes.len())
+            .ok_or_else(|| StorageError::Other("patch range overflow".into()))?;
+        if end > self.buffer.len() {
+            return Err(StorageError::Other(format!(
+                "patch range {start}..{end} exceeds written length {}",
+                self.buffer.len()
+            )));
+        }
+        self.buffer[start..end].copy_from_slice(&bytes);
+        Ok(())
+    }
+
+    fn finish(mut self: Box<Self>) -> Result<(), StorageError> {
+        self.counters.finish_calls.fetch_add(1, Ordering::SeqCst);
+        self.finished = true;
+        self.data.lock().unwrap().insert(
+            self.key.clone(),
+            Bytes::from(std::mem::take(&mut self.buffer)),
+        );
+        Ok(())
+    }
+
+    fn abort(mut self: Box<Self>) -> Result<(), StorageError> {
+        self.counters.abort_calls.fetch_add(1, Ordering::SeqCst);
+        self.aborted = true;
+        self.buffer.clear();
+        Ok(())
+    }
+}
+
+impl SyncReadableStorageTraits for MockMultipartStore {
+    fn get_partial_many<'a>(
+        &'a self,
+        key: &StoreKey,
+        byte_ranges: ByteRangeIterator<'a>,
+    ) -> Result<zarrs_storage::SyncMaybeBytesIterator<'a>, StorageError> {
+        let Some(value) = self.data.lock().unwrap().get(key).cloned() else {
+            return Ok(None);
+        };
+        let mut results = Vec::new();
+        for range in byte_ranges {
+            let r = range
+                .checked_range(value.len() as u64)
+                .ok_or_else(|| InvalidByteRangeError::new(range, value.len() as u64))?;
+            let start = usize::try_from(r.start).unwrap();
+            let end = usize::try_from(r.end).unwrap();
+            results.push(Ok(value.slice(start..end)));
+        }
+        Ok(Some(Box::new(results.into_iter())))
+    }
+
+    fn size_key(&self, key: &StoreKey) -> Result<Option<u64>, StorageError> {
+        Ok(self.data.lock().unwrap().get(key).map(|v| v.len() as u64))
+    }
+
+    fn supports_get_partial(&self) -> bool {
+        true
+    }
+}
+
+impl SyncWritableStorageTraits for MockMultipartStore {
+    fn set(&self, key: &StoreKey, value: CowBytes<'_>) -> Result<(), StorageError> {
+        self.counters.set_calls.fetch_add(1, Ordering::SeqCst);
+        self.data
+            .lock()
+            .unwrap()
+            .insert(key.clone(), value.into_bytes());
+        Ok(())
+    }
+
+    fn set_payload(&self, key: &StoreKey, payload: WritePayload<'_>) -> Result<(), StorageError> {
+        self.counters
+            .set_payload_calls
+            .fetch_add(1, Ordering::SeqCst);
+        self.data
+            .lock()
+            .unwrap()
+            .insert(key.clone(), payload.into_contiguous().into_bytes());
+        Ok(())
+    }
+
+    fn set_partial_many(
+        &self,
+        _key: &StoreKey,
+        _offset_values: zarrs_storage::OffsetBytesIterator<'_>,
+    ) -> Result<(), StorageError> {
+        Err(StorageError::Unsupported("set_partial_many".into()))
+    }
+
+    fn erase(&self, key: &StoreKey) -> Result<(), StorageError> {
+        self.counters.erase_calls.fetch_add(1, Ordering::SeqCst);
+        self.data.lock().unwrap().remove(key);
+        Ok(())
+    }
+
+    fn erase_prefix(&self, prefix: &StorePrefix) -> Result<(), StorageError> {
+        self.data
+            .lock()
+            .unwrap()
+            .retain(|k, _| !k.has_prefix(prefix));
+        Ok(())
+    }
+
+    fn supports_set_partial(&self) -> bool {
+        false
+    }
+
+    fn write_hints(&self) -> WriteHints {
+        self.hints
+    }
+
+    fn set_multipart(&self, key: &StoreKey) -> Result<Box<dyn SyncMultipartWriter>, StorageError> {
+        if !self.hints.multipart.supported
+            || self.counters.multipart_unimplemented.load(Ordering::SeqCst)
+        {
+            return Err(StorageError::Unsupported("multipart".into()));
+        }
+        self.counters
+            .set_multipart_calls
+            .fetch_add(1, Ordering::SeqCst);
+        Ok(Box::new(MockSyncMultipartWriter {
+            data: Arc::clone(&self.data),
+            key: key.clone(),
+            patch: self.hints.multipart.patch,
+            counters: Arc::clone(&self.counters),
+            buffer: Vec::new(),
+            finished: false,
+            aborted: false,
+        }))
+    }
+
+    fn flush(&self) -> Result<(), StorageError> {
+        Ok(())
+    }
+}
+
+fn build_sharded_array<TStorage: ?Sized>(
+    storage: Arc<TStorage>,
+    shape: Vec<u64>,
+    chunk_shape: Vec<u64>,
+    subchunk_shape: Vec<u64>,
+    index_location: ShardingIndexLocation,
+    order: SubchunkWriteOrder,
+    compressed: bool,
+) -> Array<TStorage> {
+    let subchunk_nz: Vec<NonZeroU64> = subchunk_shape
+        .iter()
+        .map(|&v| NonZeroU64::new(v).unwrap())
+        .collect();
+    let mut sharding = ShardingCodecBuilder::new(subchunk_nz, &data_type::uint16());
+    sharding
+        .index_location(index_location)
+        .array_to_bytes_codec(Arc::new(BytesCodec::little()));
+    #[cfg(feature = "zstd")]
+    if compressed {
+        sharding.bytes_to_bytes_codecs(vec![Arc::new(zarrs::array::codec::ZstdCodec::new(
+            0, false,
+        ))]);
+    }
+    #[cfg(not(feature = "zstd"))]
+    let _ = compressed;
+
+    let mut builder = ArrayBuilder::new(shape, chunk_shape, data_type::uint16(), 7u16);
+    builder.array_to_bytes_codec(sharding.build_arc());
+    let array = builder.build(storage, "/array").unwrap();
+    array
+        .with_codec_specific_options(
+            &CodecSpecificOptions::default()
+                .with_option(ShardingCodecOptions::default().with_subchunk_write_order(order)),
+        )
+        .unwrap()
+}
+
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+#[test]
+fn sync_chunk_writer_is_send_static() {
+    fn assert_send_static<T: Send + 'static>() {}
+    assert_send_static::<SyncChunkWriter>();
+}
+
+#[test]
+fn sync_chunk_writer_memory_deterministic_orders_byte_identical() {
+    let resources = Resources::default();
+    // 12x12 chunk with 3x4 subchunks -> 4x3 subchunk grid; top 3 rows are fill value so the top
+    // row of subchunks is omitted.
+    let data: Vec<u16> = (0..144u16)
+        .map(|i| if i < 36 { 7 } else { i + 10 })
+        .collect();
+
+    for location in [ShardingIndexLocation::End, ShardingIndexLocation::Start] {
+        for order in [
+            #[allow(deprecated)]
+            SubchunkWriteOrder::C,
+            SubchunkWriteOrder::Lexicographic,
+            SubchunkWriteOrder::Colexicographic,
+            SubchunkWriteOrder::Morton,
+        ] {
+            for compressed in [false, true] {
+                let ref_store = Arc::new(MemoryStore::new());
+                let ref_array = build_sharded_array(
+                    ref_store.clone(),
+                    vec![12, 12],
+                    vec![12, 12],
+                    vec![3, 4],
+                    location,
+                    order,
+                    compressed,
+                );
+                ref_array
+                    .store_chunk(&[0, 0], data.clone(), &resources)
+                    .unwrap();
+                let expected = ref_array
+                    .retrieve_encoded_chunk(&[0, 0])
+                    .unwrap()
+                    .expect("reference shard stored");
+
+                let inc_store = Arc::new(MemoryStore::new());
+                let inc_array = build_sharded_array(
+                    inc_store.clone(),
+                    vec![12, 12],
+                    vec![12, 12],
+                    vec![3, 4],
+                    location,
+                    order,
+                    compressed,
+                );
+                let chunk_shape = inc_array.chunk_shape(&[0, 0]).unwrap();
+                let encoder = inc_array
+                    .codecs_bound()
+                    .clone()
+                    .create_incremental_encoder(
+                        &chunk_shape,
+                        zarrs::array::codec::stream::StreamCapabilities::default()
+                            .with_patch(zarrs::array::codec::stream::PatchSupport::Anywhere),
+                        inc_array.codec_options(),
+                    )
+                    .unwrap()
+                    .unwrap();
+                let plan = encoder.subchunk_plan().unwrap();
+
+                let mut writer = inc_array.chunk_writer(&[0, 0]).unwrap();
+                let full_bytes =
+                    ArrayBytes::from(zarrs::array::transmute_to_bytes_vec(data.clone()));
+                for sub in &plan.subchunks {
+                    let sub_bytes = full_bytes
+                        .extract_array_subset(&sub.subset, &[12, 12], &data_type::uint16())
+                        .unwrap();
+                    writer
+                        .write_subchunk(&sub.indices, sub_bytes, &resources)
+                        .unwrap();
+                }
+                writer.finish(&resources).unwrap();
+
+                let actual = inc_array
+                    .retrieve_encoded_chunk(&[0, 0])
+                    .unwrap()
+                    .expect("incremental shard stored");
+                assert_eq!(
+                    actual, expected,
+                    "location={location:?} order={order:?} compressed={compressed}"
+                );
+                let roundtrip: Vec<u16> = inc_array.retrieve_chunk(&[0, 0], &resources).unwrap();
+                assert_eq!(roundtrip, data);
+            }
+        }
+    }
+}
+
+#[test]
+fn sync_chunk_writer_memory_parallel_batch_and_arbitrary_order() {
+    let store = Arc::new(MemoryStore::new());
+    let array = build_sharded_array(
+        store,
+        vec![8, 8],
+        vec![8, 8],
+        vec![4, 4],
+        ShardingIndexLocation::Start,
+        SubchunkWriteOrder::Unordered,
+        true,
+    );
+
+    // Parallel batch with compute_target = 4, writing in arbitrary order with one fill subchunk
+    // and leaving [1, 0] unwritten.
+    let resources = Resources::default().with_compute_target(4);
+    let mut writer = array.chunk_writer(&[0, 0]).unwrap();
+    writer
+        .write_subchunks(
+            [
+                ([1u64, 1], vec![44u16; 16]),
+                ([0, 0], vec![7u16; 16]), // fill value -> omitted
+                ([0, 1], vec![22u16; 16]),
+            ],
+            &resources,
+        )
+        .unwrap();
+    writer.finish(&resources).unwrap();
+
+    let decoded: Vec<u16> = array.retrieve_chunk(&[0, 0], &resources).unwrap();
+    for r in 0..8usize {
+        for c in 0..8usize {
+            let expected = match (r / 4, c / 4) {
+                (0, 1) => 22,
+                (1, 1) => 44,
+                _ => 7,
+            };
+            assert_eq!(decoded[r * 8 + c], expected, "at ({r}, {c})");
+        }
+    }
+
+    // Also exercise compute_target = 1 sequential path in write_subchunks.
+    let serial_resources = Resources::default().with_compute_target(1);
+    let mut writer = array.chunk_writer(&[0, 0]).unwrap();
+    writer
+        .write_subchunks(
+            [([0u64, 0], vec![10u16; 16]), ([1, 0], vec![30u16; 16])],
+            &serial_resources,
+        )
+        .unwrap();
+    writer.finish(&serial_resources).unwrap();
+    let decoded: Vec<u16> = array.retrieve_chunk(&[0, 0], &serial_resources).unwrap();
+    assert_eq!(decoded[0], 10);
+    assert_eq!(decoded[4 * 8], 30);
+    assert_eq!(decoded[4], 7);
+}
+
+#[test]
+fn sync_chunk_writer_validation_errors_and_element_order() {
+    let store = Arc::new(MemoryStore::new());
+    let array = build_sharded_array(
+        store.clone(),
+        vec![4, 6],
+        vec![4, 6],
+        vec![2, 3],
+        ShardingIndexLocation::End,
+        SubchunkWriteOrder::Lexicographic,
+        false,
+    );
+    let resources = Resources::default();
+
+    // Out-of-bounds chunk_indices rejected
+    assert!(array.chunk_writer(&[1, 0]).is_err());
+    assert!(array.chunk_writer(&[0]).is_err());
+
+    let mut writer = array.chunk_writer(&[0, 0]).unwrap();
+    // Out-of-bounds subchunk, wrong dimensionality, wrong length -> Err, writer stays usable
+    assert!(
+        writer
+            .write_subchunk(&[2, 0], vec![1u16; 6], &resources)
+            .is_err()
+    );
+    assert!(
+        writer
+            .write_subchunk(&[0], vec![1u16; 6], &resources)
+            .is_err()
+    );
+    assert!(
+        writer
+            .write_subchunk(&[0, 0], vec![1u16; 5], &resources)
+            .is_err()
+    );
+
+    // Write valid subchunk, then duplicate -> Err, writer stays usable
+    writer
+        .write_subchunk(&[0, 0], vec![1u16, 2, 3, 4, 5, 6], &resources)
+        .unwrap();
+    assert!(
+        writer
+            .write_subchunk(&[0, 0], vec![9u16; 6], &resources)
+            .is_err()
+    );
+    assert!(
+        writer
+            .write_subchunk(&[0, 0], vec![7u16; 6], &resources)
+            .is_err()
+    );
+
+    // Write fill subchunk, then duplicate -> Err
+    writer
+        .write_subchunk(&[0, 1], vec![7u16; 6], &resources)
+        .unwrap();
+    assert!(
+        writer
+            .write_subchunk(&[0, 1], vec![7u16; 6], &resources)
+            .is_err()
+    );
+    assert!(
+        writer
+            .write_subchunk(&[0, 1], vec![9u16; 6], &resources)
+            .is_err()
+    );
+
+    // Finish succeeds with the valid writes
+    writer.finish(&resources).unwrap();
+    let sub: Vec<u16> = array
+        .retrieve_partial_chunk(
+            &[0, 0],
+            &ArraySubset::new_with_ranges(&[0..2, 0..3]),
+            &resources,
+        )
+        .unwrap();
+    assert_eq!(sub, vec![1, 2, 3, 4, 5, 6]);
+
+    // ElementOrder::F input is reordered to C order before encoding
+    let f_array = array.with_element_order(ElementOrder::F);
+    let mut writer = f_array.chunk_writer(&[0, 0]).unwrap();
+    // 2x3 matrix in Fortran (column-major) order: [[1, 3, 5], [2, 4, 6]] -> flat F = [1, 2, 3, 4, 5, 6]
+    writer
+        .write_subchunk(&[0, 0], vec![1u16, 2, 3, 4, 5, 6], &resources)
+        .unwrap();
+    writer.finish(&resources).unwrap();
+    let c_sub: Vec<u16> = f_array
+        .with_element_order(ElementOrder::C)
+        .retrieve_partial_chunk(
+            &[0, 0],
+            &ArraySubset::new_with_ranges(&[0..2, 0..3]),
+            &resources,
+        )
+        .unwrap();
+    assert_eq!(c_sub, vec![1, 3, 5, 2, 4, 6]);
+
+    // Unsupported codecs return ArrayError::UnsupportedMethod
+    let plain_array = ArrayBuilder::new(vec![4, 4], vec![4, 4], data_type::uint16(), 0u16)
+        .build(store.clone(), "/plain")
+        .unwrap();
+    assert!(matches!(
+        plain_array.chunk_writer(&[0, 0]),
+        Err(ArrayError::UnsupportedMethod(_))
+    ));
+
+    #[cfg(feature = "crc32c")]
+    {
+        let mut b = ArrayBuilder::new(vec![4, 4], vec![4, 4], data_type::uint16(), 0u16);
+        b.array_to_bytes_codec(
+            ShardingCodecBuilder::new(
+                vec![NonZeroU64::new(2).unwrap(), NonZeroU64::new(2).unwrap()],
+                &data_type::uint16(),
+            )
+            .build_arc(),
+        );
+        b.bytes_to_bytes_codecs(vec![Arc::new(zarrs::array::codec::Crc32cCodec::new())]);
+        let b2b_array = b.build(store, "/sharded_b2b").unwrap();
+        assert!(matches!(
+            b2b_array.chunk_writer(&[0, 0]),
+            Err(ArrayError::UnsupportedMethod(_))
+        ));
+    }
+}
+
+fn find_zarrs_tmp_files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    WalkDir::new(dir)
+        .into_iter()
+        .filter_map(Result::ok)
+        .filter(|e| e.file_name().to_string_lossy().ends_with(".zarrs.tmp"))
+        .map(|e| e.into_path())
+        .collect()
+}
+
+#[test]
+fn sync_chunk_writer_filesystem_multipart_atomicity_drop_and_abort() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(FilesystemStore::new(dir.path()).unwrap());
+    let resources = Resources::default();
+
+    for location in [ShardingIndexLocation::End, ShardingIndexLocation::Start] {
+        let array = build_sharded_array(
+            store.clone(),
+            vec![8, 8],
+            vec![8, 8],
+            vec![4, 4],
+            location,
+            SubchunkWriteOrder::Lexicographic,
+            true,
+        );
+
+        // Seed an initial chunk so we can verify invisibility before finish and preservation on
+        // drop/abort.
+        let initial: Vec<u16> = (0..64).map(|i| 100 + i).collect();
+        array
+            .store_chunk(&[0, 0], initial.clone(), &resources)
+            .unwrap();
+
+        // Start streaming a replacement; before finish, old value is still visible.
+        let mut writer = array.chunk_writer(&[0, 0]).unwrap();
+        writer
+            .write_subchunk(&[0, 0], vec![500u16; 16], &resources)
+            .unwrap();
+        let observed: Vec<u16> = array.retrieve_chunk(&[0, 0], &resources).unwrap();
+        assert_eq!(observed, initial);
+
+        // Dropping mid-stream cleans up `.zarrs.tmp` and leaves old value intact.
+        drop(writer);
+        assert!(
+            find_zarrs_tmp_files(dir.path()).is_empty(),
+            "leftover .zarrs.tmp after drop"
+        );
+        let observed: Vec<u16> = array.retrieve_chunk(&[0, 0], &resources).unwrap();
+        assert_eq!(observed, initial);
+
+        // Explicit abort cleans up `.zarrs.tmp` and leaves old value intact.
+        let mut writer = array.chunk_writer(&[0, 0]).unwrap();
+        writer
+            .write_subchunk(&[0, 1], vec![600u16; 16], &resources)
+            .unwrap();
+        writer.abort().unwrap();
+        assert!(
+            find_zarrs_tmp_files(dir.path()).is_empty(),
+            "leftover .zarrs.tmp after abort"
+        );
+        let observed: Vec<u16> = array.retrieve_chunk(&[0, 0], &resources).unwrap();
+        assert_eq!(observed, initial);
+
+        // Complete commit replaces the chunk atomically with no leftover `.zarrs.tmp`.
+        let mut writer = array.chunk_writer(&[0, 0]).unwrap();
+        writer
+            .write_subchunks(
+                [([0u64, 0], vec![11u16; 16]), ([1, 1], vec![22u16; 16])],
+                &resources,
+            )
+            .unwrap();
+        writer.finish(&resources).unwrap();
+        assert!(find_zarrs_tmp_files(dir.path()).is_empty());
+
+        let committed: Vec<u16> = array.retrieve_chunk(&[0, 0], &resources).unwrap();
+        assert_eq!(committed[0], 11);
+        assert_eq!(committed[4 * 8 + 4], 22);
+        assert_eq!(committed[4], 7);
+    }
+}
+
+#[test]
+fn sync_chunk_writer_all_fill_zero_multipart_and_erases_existing() {
+    let resources = Resources::default();
+    let hints = WriteHints::default().with_multipart(
+        MultipartCapabilities::default()
+            .with_supported(true)
+            .with_patch(MultipartPatch::Anywhere),
+    );
+
+    for location in [ShardingIndexLocation::End, ShardingIndexLocation::Start] {
+        let store = Arc::new(MockMultipartStore::new(hints));
+        let array = build_sharded_array(
+            store.clone(),
+            vec![4, 4],
+            vec![4, 4],
+            vec![2, 2],
+            location,
+            SubchunkWriteOrder::Lexicographic,
+            false,
+        );
+
+        // Pre-populate chunk so we verify erase removes it.
+        array
+            .store_chunk(&[0, 0], vec![99u16; 16], &resources)
+            .unwrap();
+        assert!(array.retrieve_encoded_chunk(&[0, 0]).unwrap().is_some());
+
+        // Write only fill-value subchunks -> 0 set_multipart calls, erases existing chunk.
+        let mut writer = array.chunk_writer(&[0, 0]).unwrap();
+        writer
+            .write_subchunk(&[0, 0], vec![7u16; 4], &resources)
+            .unwrap();
+        writer
+            .write_subchunk(&[1, 1], vec![7u16; 4], &resources)
+            .unwrap();
+        writer.finish(&resources).unwrap();
+
+        assert_eq!(
+            store.counters().set_multipart_calls.load(Ordering::SeqCst),
+            0
+        );
+        assert_eq!(store.counters().erase_calls.load(Ordering::SeqCst), 1);
+        assert!(array.retrieve_encoded_chunk(&[0, 0]).unwrap().is_none());
+
+        // Finish immediately with zero writes -> 0 set_multipart calls, erases existing chunk.
+        array
+            .store_chunk(&[0, 0], vec![88u16; 16], &resources)
+            .unwrap();
+        let writer = array.chunk_writer(&[0, 0]).unwrap();
+        writer.finish(&resources).unwrap();
+        assert_eq!(
+            store.counters().set_multipart_calls.load(Ordering::SeqCst),
+            0
+        );
+        assert_eq!(store.counters().erase_calls.load(Ordering::SeqCst), 2);
+        assert!(array.retrieve_encoded_chunk(&[0, 0]).unwrap().is_none());
+
+        // With store_empty_chunks == true -> still 0 set_multipart calls, commits index-only shard
+        // via set_payload byte-identical to store_chunk.
+        let store_empty_array =
+            array.with_codec_options(CodecOptions::default().with_store_empty_chunks(true));
+        let ref_store = Arc::new(MemoryStore::new());
+        let ref_array = build_sharded_array(
+            ref_store,
+            vec![4, 4],
+            vec![4, 4],
+            vec![2, 2],
+            location,
+            SubchunkWriteOrder::Lexicographic,
+            false,
+        )
+        .with_codec_options(CodecOptions::default().with_store_empty_chunks(true));
+        ref_array
+            .store_chunk(&[0, 0], vec![7u16; 16], &resources)
+            .unwrap();
+        let expected = ref_array.retrieve_encoded_chunk(&[0, 0]).unwrap().unwrap();
+
+        let mut writer = store_empty_array.chunk_writer(&[0, 0]).unwrap();
+        writer
+            .write_subchunk(&[0, 0], vec![7u16; 4], &resources)
+            .unwrap();
+        writer.finish(&resources).unwrap();
+        assert_eq!(
+            store.counters().set_multipart_calls.load(Ordering::SeqCst),
+            0
+        );
+        assert_eq!(store.counters().set_payload_calls.load(Ordering::SeqCst), 1);
+        let actual = store_empty_array
+            .retrieve_encoded_chunk(&[0, 0])
+            .unwrap()
+            .unwrap();
+        assert_eq!(actual, expected);
+    }
+}
+
+#[test]
+fn sync_chunk_writer_falls_back_when_multipart_is_unimplemented() {
+    let resources = Resources::default();
+    for patch in [MultipartPatch::Unsupported, MultipartPatch::Anywhere] {
+        for location in [ShardingIndexLocation::End, ShardingIndexLocation::Start] {
+            let hints = WriteHints::default().with_multipart(
+                MultipartCapabilities::default()
+                    .with_supported(true)
+                    .with_patch(patch),
+            );
+            let store = Arc::new(MockMultipartStore::new(hints));
+            store
+                .counters()
+                .multipart_unimplemented
+                .store(true, Ordering::SeqCst);
+            let array = build_sharded_array(
+                store.clone(),
+                vec![4, 4],
+                vec![4, 4],
+                vec![2, 2],
+                location,
+                SubchunkWriteOrder::Lexicographic,
+                false,
+            );
+            let mut w = array.chunk_writer(&[0, 0]).unwrap();
+            w.write_subchunk(&[0, 0], vec![1u16; 4], &resources)
+                .unwrap();
+            w.write_subchunk(&[1, 1], vec![2u16; 4], &resources)
+                .unwrap();
+            w.finish(&resources).unwrap();
+            assert_eq!(store.counters().set_payload_calls.load(Ordering::SeqCst), 1);
+            let decoded: Vec<u16> = array.retrieve_chunk(&[0, 0], &resources).unwrap();
+            assert_eq!(decoded[0], 1);
+            assert_eq!(decoded[2 * 4 + 2], 2);
+            assert_eq!(decoded[2], 7);
+        }
+    }
+}
+
+#[test]
+fn sync_chunk_writer_patch_capabilities_matrix() {
+    let resources = Resources::default();
+    // 2x2 subchunks -> 4 * 16 bytes + 4 bytes crc32c = 68 bytes (or 64 without crc32c).
+    let index_size = if cfg!(feature = "crc32c") {
+        68u64
+    } else {
+        64u64
+    };
+
+    // 1. MultipartPatch::Unsupported:
+    //    - End index streams via set_multipart with 0 patch calls.
+    //    - Start index falls back to buffered set_payload with 0 set_multipart calls.
+    {
+        let hints = WriteHints::default().with_multipart(
+            MultipartCapabilities::default()
+                .with_supported(true)
+                .with_patch(MultipartPatch::Unsupported)
+                .with_min_part_size(5 * 1024 * 1024),
+        );
+        let store = Arc::new(MockMultipartStore::new(hints));
+        let end_array = build_sharded_array(
+            store.clone(),
+            vec![4, 4],
+            vec![4, 4],
+            vec![2, 2],
+            ShardingIndexLocation::End,
+            SubchunkWriteOrder::Lexicographic,
+            false,
+        );
+        let mut w = end_array.chunk_writer(&[0, 0]).unwrap();
+        w.write_subchunk(&[0, 0], vec![1u16; 4], &resources)
+            .unwrap();
+        w.finish(&resources).unwrap();
+        assert_eq!(
+            store.counters().set_multipart_calls.load(Ordering::SeqCst),
+            1
+        );
+        assert_eq!(store.counters().patch_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(store.counters().set_payload_calls.load(Ordering::SeqCst), 0);
+        let decoded: Vec<u16> = end_array.retrieve_chunk(&[0, 0], &resources).unwrap();
+        assert_eq!(decoded[0], 1);
+
+        let store = Arc::new(MockMultipartStore::new(hints));
+        let start_array = build_sharded_array(
+            store.clone(),
+            vec![4, 4],
+            vec![4, 4],
+            vec![2, 2],
+            ShardingIndexLocation::Start,
+            SubchunkWriteOrder::Lexicographic,
+            false,
+        );
+        let mut w = start_array.chunk_writer(&[0, 0]).unwrap();
+        w.write_subchunk(&[1, 1], vec![2u16; 4], &resources)
+            .unwrap();
+        w.finish(&resources).unwrap();
+        assert_eq!(
+            store.counters().set_multipart_calls.load(Ordering::SeqCst),
+            0
+        );
+        assert_eq!(store.counters().set_payload_calls.load(Ordering::SeqCst), 1);
+        let decoded: Vec<u16> = start_array.retrieve_chunk(&[0, 0], &resources).unwrap();
+        assert_eq!(decoded[2 * 4 + 2], 2);
+    }
+
+    // 2. MultipartPatch::Prefix(max_patch_prefix):
+    //    - Start index with index_size <= max_patch_prefix AND total size < min_part_size streams
+    //      via set_multipart + patch(0, ...).
+    //    - Start index with index_size > max_patch_prefix falls back to buffered set_payload.
+    {
+        let hints_fits = WriteHints::default().with_multipart(
+            MultipartCapabilities::default()
+                .with_supported(true)
+                .with_patch(MultipartPatch::Prefix(index_size))
+                .with_min_part_size(5 * 1024 * 1024),
+        );
+        let store = Arc::new(MockMultipartStore::new(hints_fits));
+        let start_array = build_sharded_array(
+            store.clone(),
+            vec![4, 4],
+            vec![4, 4],
+            vec![2, 2],
+            ShardingIndexLocation::Start,
+            SubchunkWriteOrder::Lexicographic,
+            false,
+        );
+        let mut w = start_array.chunk_writer(&[0, 0]).unwrap();
+        w.write_subchunk(&[0, 1], vec![3u16; 4], &resources)
+            .unwrap();
+        w.finish(&resources).unwrap();
+        assert_eq!(
+            store.counters().set_multipart_calls.load(Ordering::SeqCst),
+            1
+        );
+        assert_eq!(store.counters().patch_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(store.counters().set_payload_calls.load(Ordering::SeqCst), 0);
+        let encoded = start_array
+            .retrieve_encoded_chunk(&[0, 0])
+            .unwrap()
+            .unwrap();
+        assert!((encoded.len() as u64) < hints_fits.multipart.min_part_size);
+        let decoded: Vec<u16> = start_array.retrieve_chunk(&[0, 0], &resources).unwrap();
+        assert_eq!(decoded[2], 3);
+
+        // Also test Prefix(max_patch_prefix) when total written bytes >= min_part_size.
+        let hints_small_min_part = WriteHints::default().with_multipart(
+            MultipartCapabilities::default()
+                .with_supported(true)
+                .with_patch(MultipartPatch::Prefix(index_size))
+                .with_min_part_size(32),
+        );
+        let store = Arc::new(MockMultipartStore::new(hints_small_min_part));
+        let start_array = build_sharded_array(
+            store.clone(),
+            vec![4, 4],
+            vec![4, 4],
+            vec![2, 2],
+            ShardingIndexLocation::Start,
+            SubchunkWriteOrder::Lexicographic,
+            false,
+        );
+        let mut w = start_array.chunk_writer(&[0, 0]).unwrap();
+        w.write_subchunk(&[0, 0], vec![5u16; 4], &resources)
+            .unwrap();
+        w.write_subchunk(&[1, 1], vec![6u16; 4], &resources)
+            .unwrap();
+        w.finish(&resources).unwrap();
+        assert_eq!(
+            store.counters().set_multipart_calls.load(Ordering::SeqCst),
+            1
+        );
+        assert_eq!(store.counters().patch_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(store.counters().set_payload_calls.load(Ordering::SeqCst), 0);
+        let encoded = start_array
+            .retrieve_encoded_chunk(&[0, 0])
+            .unwrap()
+            .unwrap();
+        assert!((encoded.len() as u64) >= hints_small_min_part.multipart.min_part_size);
+        let decoded: Vec<u16> = start_array.retrieve_chunk(&[0, 0], &resources).unwrap();
+        assert_eq!(decoded[0], 5);
+        assert_eq!(decoded[2 * 4 + 2], 6);
+
+        let hints_too_small = WriteHints::default().with_multipart(
+            MultipartCapabilities::default()
+                .with_supported(true)
+                .with_patch(MultipartPatch::Prefix(index_size - 1))
+                .with_min_part_size(5 * 1024 * 1024),
+        );
+        let store = Arc::new(MockMultipartStore::new(hints_too_small));
+        let start_array = build_sharded_array(
+            store.clone(),
+            vec![4, 4],
+            vec![4, 4],
+            vec![2, 2],
+            ShardingIndexLocation::Start,
+            SubchunkWriteOrder::Lexicographic,
+            false,
+        );
+        let mut w = start_array.chunk_writer(&[0, 0]).unwrap();
+        w.write_subchunk(&[0, 1], vec![4u16; 4], &resources)
+            .unwrap();
+        w.finish(&resources).unwrap();
+        assert_eq!(
+            store.counters().set_multipart_calls.load(Ordering::SeqCst),
+            0
+        );
+        assert_eq!(store.counters().patch_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(store.counters().set_payload_calls.load(Ordering::SeqCst), 1);
+        let decoded: Vec<u16> = start_array.retrieve_chunk(&[0, 0], &resources).unwrap();
+        assert_eq!(decoded[2], 4);
+    }
+
+    // 3. MultipartPatch::Anywhere streams both Start and End via set_multipart, and aborts +
+    //    poisons on mid-stream I/O error.
+    {
+        let hints = WriteHints::default().with_multipart(
+            MultipartCapabilities::default()
+                .with_supported(true)
+                .with_patch(MultipartPatch::Anywhere),
+        );
+        let store = Arc::new(MockMultipartStore::new(hints));
+        let start_array = build_sharded_array(
+            store.clone(),
+            vec![4, 4],
+            vec![4, 4],
+            vec![2, 2],
+            ShardingIndexLocation::Start,
+            SubchunkWriteOrder::Lexicographic,
+            false,
+        );
+        start_array
+            .store_chunk(&[0, 0], vec![55u16; 16], &resources)
+            .unwrap();
+
+        let mut w = start_array.chunk_writer(&[0, 0]).unwrap();
+        store
+            .counters()
+            .fail_next_multipart_write
+            .store(true, Ordering::SeqCst);
+        assert!(
+            w.write_subchunk(&[0, 0], vec![1u16; 4], &resources)
+                .is_err()
+        );
+        assert_eq!(store.counters().abort_calls.load(Ordering::SeqCst), 1);
+        // Subsequent write and finish are rejected; existing chunk remains intact.
+        assert!(
+            w.write_subchunk(&[0, 1], vec![2u16; 4], &resources)
+                .is_err()
+        );
+        assert!(w.finish(&resources).is_err());
+        assert_eq!(store.counters().finish_calls.load(Ordering::SeqCst), 0);
+        let preserved: Vec<u16> = start_array.retrieve_chunk(&[0, 0], &resources).unwrap();
+        assert_eq!(preserved, vec![55u16; 16]);
+    }
+}
+
+zarrs::plugin::impl_extension_aliases!(MetricsStorageTransformer,
+    v3: "zarrs.test_chunk_writer_metrics", []
+);
+
+inventory::submit! {
+    StorageTransformerPlugin::new::<MetricsStorageTransformer>()
+}
+
+static TRANSFORMER_CREATED_WRITABLE: AtomicUsize = AtomicUsize::new(0);
+static TRANSFORMER_LAST_METRICS: Mutex<
+    Option<Arc<PerformanceMetricsStorageAdapter<dyn SyncWritableStorageTraits>>>,
+> = Mutex::new(None);
+
+#[derive(Debug, Default)]
+struct MetricsStorageTransformer;
+
+impl StorageTransformerTraits for MetricsStorageTransformer {
+    fn create(
+        _metadata: &MetadataV3,
+        _path: &NodePath,
+    ) -> Result<StorageTransformer, StorageTransformerCreateError> {
+        Ok(Arc::new(Self))
+    }
+
+    fn configuration(&self) -> Configuration {
+        Configuration::default()
+    }
+
+    fn into_sync(self: Arc<Self>) -> Option<Arc<dyn SyncStorageTransformerTraits>> {
+        Some(self)
+    }
+}
+
+impl SyncStorageTransformerTraits for MetricsStorageTransformer {
+    fn create_readable_transformer(
+        self: Arc<Self>,
+        storage: SyncReadableStorage,
+    ) -> Result<SyncReadableStorage, StorageError> {
+        Ok(storage)
+    }
+
+    fn create_writable_transformer(
+        self: Arc<Self>,
+        storage: SyncWritableStorage,
+    ) -> Result<SyncWritableStorage, StorageError> {
+        TRANSFORMER_CREATED_WRITABLE.fetch_add(1, Ordering::SeqCst);
+        let adapter = Arc::new(PerformanceMetricsStorageAdapter::new(storage));
+        *TRANSFORMER_LAST_METRICS.lock().unwrap() = Some(adapter.clone());
+        Ok(adapter)
+    }
+
+    fn create_readable_writable_transformer(
+        self: Arc<Self>,
+        storage: SyncReadableWritableStorage,
+    ) -> Result<SyncReadableWritableStorage, StorageError> {
+        Ok(storage)
+    }
+
+    fn create_listable_transformer(
+        self: Arc<Self>,
+        storage: SyncListableStorage,
+    ) -> Result<SyncListableStorage, StorageError> {
+        Ok(storage)
+    }
+}
+
+#[test]
+fn sync_chunk_writer_goes_through_storage_transformers() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(FilesystemStore::new(dir.path()).unwrap());
+    let mut builder = ArrayBuilder::new(vec![4, 4], vec![4, 4], data_type::uint16(), 7u16);
+    builder
+        .array_to_bytes_codec(
+            ShardingCodecBuilder::new(
+                vec![NonZeroU64::new(2).unwrap(), NonZeroU64::new(2).unwrap()],
+                &data_type::uint16(),
+            )
+            .build_arc(),
+        )
+        .storage_transformers(StorageTransformerChain::new(vec![Arc::new(
+            MetricsStorageTransformer,
+        )]));
+    let array = builder.build(store, "/transformed").unwrap();
+
+    let before = TRANSFORMER_CREATED_WRITABLE.load(Ordering::SeqCst);
+    let resources = Resources::default();
+    let mut writer = array.chunk_writer(&[0, 0]).unwrap();
+    writer
+        .write_subchunk(&[0, 0], vec![123u16; 4], &resources)
+        .unwrap();
+    writer.finish(&resources).unwrap();
+
+    assert_eq!(
+        TRANSFORMER_CREATED_WRITABLE.load(Ordering::SeqCst),
+        before + 1
+    );
+    let metrics = TRANSFORMER_LAST_METRICS
+        .lock()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .clone();
+    assert!(metrics.writes() >= 1);
+    assert!(metrics.bytes_written() > 0);
+    let decoded: Vec<u16> = array.retrieve_chunk(&[0, 0], &resources).unwrap();
+    assert_eq!(decoded[0], 123);
+    assert_eq!(decoded[2], 7);
+}

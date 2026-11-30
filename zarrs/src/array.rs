@@ -26,6 +26,7 @@ mod array_cached;
 mod array_errors;
 mod array_metadata_options;
 mod array_ops;
+mod chunk_writer;
 mod element;
 mod element_layout;
 mod element_order;
@@ -107,6 +108,7 @@ pub use self::array_ops::{
 #[cfg(feature = "async")]
 pub use self::array_ops::{AsyncArrayReadOps, AsyncArrayUpdateOps, AsyncArrayWriteOps};
 use self::chunk_grid::RegularChunkGrid;
+pub use self::chunk_writer::SyncChunkWriter;
 pub use self::codec::{CodecChain, CodecChainBound};
 pub use self::element::{Element, ElementError, ElementOwned};
 pub use self::element_order::ElementOrder;
@@ -192,6 +194,7 @@ pub fn chunk_shape_to_array_shape(chunk_shape: &[std::num::NonZeroU64]) -> Array
 ///    - [`store_chunk`](Array::store_chunk)
 ///    - [`store_chunks`](Array::store_chunks)
 ///    - [`store_encoded_chunk`](Array::store_encoded_chunk)
+///    - [`chunk_writer`](Array::chunk_writer)
 ///    - [`erase_chunk`](Array::erase_chunk)
 ///    - [`erase_chunks`](Array::erase_chunks)
 ///  - [`[Async]SyncReadableWritableStorageTraits`](crate::storage::SyncReadableWritableStorageTraits): store operations requiring reading *and* writing

@@ -358,7 +358,7 @@ fn into_ordered_array_bytes<'a, T: super::IntoArrayBytes<'a>>(
 }
 
 /// Validate `data`'s shape (if it has a layout) and convert `data` of `shape` into validated C-order [`ArrayBytes`](super::ArrayBytes).
-fn into_c_order_array_bytes<'a, T: super::IntoArrayBytes<'a>>(
+pub(in crate::array) fn into_c_order_array_bytes<'a, T: super::IntoArrayBytes<'a>>(
     data: T,
     data_type: &DataType,
     shape: &[u64],
