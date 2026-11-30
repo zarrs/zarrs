@@ -323,6 +323,35 @@ impl ArrayToArrayCodecTraits for SqueezeCodecBound {
         target.reshaped(&encoded_shape)
     }
 
+    fn plans_partial_decode(&self) -> bool {
+        true
+    }
+
+    fn plan_decode_request<'a>(
+        &self,
+        shape: &[NonZeroU64],
+        mut request: zarrs_codec::plan::DecodeRequest<'a>,
+    ) -> Result<zarrs_codec::plan::ArrayToArrayDecodePlan<'a>, CodecError> {
+        use zarrs_codec::plan::{ArrayToArrayDecodePlan, DecodeRequest, PlanIndexer, TaskTarget};
+
+        if let Some(subset) = request.indexer.as_array_subset() {
+            let squeezed = super::get_squeezed_array_subset(subset, shape)?;
+            if let TaskTarget::Into(ref mut target) = request.target {
+                let _ = target.reshape_in_place(squeezed.shape());
+            }
+            Ok(ArrayToArrayDecodePlan::PassThrough(DecodeRequest {
+                indexer: PlanIndexer::Subset(squeezed),
+                target: request.target,
+            }))
+        } else {
+            let squeezed = super::get_squeezed_indexer(request.indexer.as_indexer(), shape)?;
+            Ok(ArrayToArrayDecodePlan::PassThrough(DecodeRequest {
+                indexer: PlanIndexer::Shared(Arc::new(squeezed)),
+                target: request.target,
+            }))
+        }
+    }
+
     fn partial_decoder(
         self: Arc<Self>,
         input_handle: Arc<dyn SyncArrayPartialDecoderTraits>,
