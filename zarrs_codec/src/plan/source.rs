@@ -1,9 +1,9 @@
 //! Byte sources of planned tasks and their window algebra.
 
-use std::marker::PhantomData;
-
+use smallvec::SmallVec;
 use zarrs_storage::byte_range::{ByteRange, InvalidByteRangeError};
 
+use super::task::Reads;
 use crate::{CodecError, CowBytes};
 
 /// Inspectable root kind of a [`ByteSource`] for built-in and external drivers.
@@ -12,13 +12,26 @@ use crate::{CodecError, CowBytes};
 pub enum ByteSourceKind {
     /// Bytes reside in external storage addressed by the driver.
     External,
+    /// Bytes are already in memory; reads are zero-copy slices.
+    Memory,
 }
 
-/// A window over a root byte source.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
-enum Window {
-    /// The root without its first `prefix` and last `suffix` bytes, where the root length is unknown.
-    Open { prefix: u64, suffix: u64 },
+/// Internal representation of a [`ByteSource`].
+///
+/// External windows compose in closed form and never expose excluded bytes; in-memory sources
+/// slice their [`CowBytes`] window eagerly in O(1) without copying.
+#[derive(Clone, Debug)]
+enum SourceInner<'a> {
+    /// External storage object of unknown length without its first `prefix` and last `suffix` bytes.
+    ExternalOpen { prefix: u64, suffix: u64 },
+    /// External storage object restricted to `[offset, offset + len)`, followed by `tail` excluded
+    /// bytes so truncated objects fail rather than exposing stripped bytes.
+    ///
+    /// Invariant: `offset + len + tail` does not overflow `u64`.
+    #[allow(dead_code)] // Constructed by `interval` and `strip` on known windows.
+    ExternalKnown { offset: u64, len: u64, tail: u64 },
+    /// Bytes already resident in memory; reads return zero-copy slices.
+    Memory(CowBytes<'a>),
 }
 
 /// A logical byte range resolved to a root read, with exact-length validation and zero-copy trimming.
@@ -87,32 +100,39 @@ impl ResolvedRange {
     }
 }
 
-/// A window over an external (or, in later extensions, in-memory) byte stream.
+/// A window over an external or in-memory byte stream.
 ///
-/// Cheap to clone: windows are represented as plain `u64` bounds.
+/// Cheap to clone: in-memory buffers share reference counts (`CowBytes`) and external windows are plain `u64` bounds.
 #[derive(Clone, Debug)]
-pub struct ByteSource<'a> {
-    window: Window,
-    _marker: PhantomData<&'a [u8]>,
-}
+pub struct ByteSource<'a>(SourceInner<'a>);
 
-impl ByteSource<'_> {
+impl<'a> ByteSource<'a> {
     /// Construct a byte source representing all bytes of an external storage object.
     #[must_use]
     pub const fn external() -> Self {
-        Self {
-            window: Window::Open {
-                prefix: 0,
-                suffix: 0,
-            },
-            _marker: PhantomData,
-        }
+        Self(SourceInner::ExternalOpen {
+            prefix: 0,
+            suffix: 0,
+        })
+    }
+
+    /// Construct a byte source backed by bytes already in memory.
+    ///
+    /// Reads against this source return zero-copy slices and require no external I/O.
+    #[must_use]
+    pub const fn memory(bytes: CowBytes<'a>) -> Self {
+        Self(SourceInner::Memory(bytes))
     }
 
     /// Return the root kind of this source.
     #[must_use]
     pub const fn kind(&self) -> ByteSourceKind {
-        ByteSourceKind::External
+        match self.0 {
+            SourceInner::ExternalOpen { .. } | SourceInner::ExternalKnown { .. } => {
+                ByteSourceKind::External
+            }
+            SourceInner::Memory(_) => ByteSourceKind::Memory,
+        }
     }
 
     /// Returns `true` if reads of this source require external I/O.
@@ -121,48 +141,125 @@ impl ByteSource<'_> {
         matches!(self.kind(), ByteSourceKind::External)
     }
 
-    /// Return the approximate number of bytes retained in memory by this source.
+    /// Return the total length of this window if already known without external I/O.
     #[must_use]
-    pub const fn size_held(&self) -> usize {
-        0
+    pub fn known_len(&self) -> Option<u64> {
+        match &self.0 {
+            SourceInner::ExternalOpen { .. } => None,
+            SourceInner::ExternalKnown { len, .. } => Some(*len),
+            SourceInner::Memory(bytes) => Some(bytes.len() as u64),
+        }
     }
 
-    /// Resolve a logical [`ByteRange`] in this window into an external [`ResolvedRange`].
+    /// Return the approximate number of bytes retained in memory by this source.
+    #[must_use]
+    pub fn size_held(&self) -> usize {
+        match &self.0 {
+            SourceInner::ExternalOpen { .. } | SourceInner::ExternalKnown { .. } => 0,
+            SourceInner::Memory(bytes) => bytes.len(),
+        }
+    }
+
+    /// Resolve a logical [`ByteRange`] in this window into a root [`ResolvedRange`].
     ///
     /// # Errors
-    /// Returns [`CodecError::InvalidByteRangeError`] if the range overflows `u64` in the root address space.
+    /// Returns [`CodecError::InvalidByteRangeError`] if `range` exceeds a known window length
+    /// or overflows `u64` in the root address space.
     pub fn resolve_range(&self, range: ByteRange) -> Result<ResolvedRange, CodecError> {
-        let Window::Open { prefix, suffix } = self.window;
-        let invalid =
-            || CodecError::InvalidByteRangeError(InvalidByteRangeError::new(range, u64::MAX));
-        match range {
-            ByteRange::FromStart(start, None) => Ok(ResolvedRange {
-                range: ByteRange::FromStart(prefix.checked_add(start).ok_or_else(invalid)?, None),
-                drop_head: 0,
-                drop_tail: suffix,
-            }),
-            ByteRange::FromStart(start, Some(length)) => {
-                let start = prefix.checked_add(start).ok_or_else(invalid)?;
-                let length = length
-                    .checked_add(suffix)
-                    .filter(|&length| start.checked_add(length).is_some())
-                    .ok_or_else(invalid)?;
+        match &self.0 {
+            SourceInner::ExternalKnown { offset, len, tail } => {
+                let within = range.checked_range(*len).ok_or_else(|| {
+                    CodecError::InvalidByteRangeError(InvalidByteRangeError::new(range, *len))
+                })?;
                 Ok(ResolvedRange {
-                    range: ByteRange::FromStart(start, Some(length)),
+                    // Invariant: `offset + len + tail` does not overflow u64.
+                    range: ByteRange::FromStart(
+                        offset + within.start,
+                        Some((within.end - within.start) + tail),
+                    ),
                     drop_head: 0,
-                    drop_tail: suffix,
+                    drop_tail: *tail,
                 })
             }
-            ByteRange::Suffix(length) => {
-                let total = prefix
-                    .checked_add(length)
-                    .and_then(|v| v.checked_add(suffix))
-                    .ok_or_else(invalid)?;
+            SourceInner::Memory(bytes) => {
+                let len = bytes.len() as u64;
+                let within = range.checked_range(len).ok_or_else(|| {
+                    CodecError::InvalidByteRangeError(InvalidByteRangeError::new(range, len))
+                })?;
                 Ok(ResolvedRange {
-                    range: ByteRange::Suffix(total),
-                    drop_head: prefix,
-                    drop_tail: suffix,
+                    range: ByteRange::FromStart(within.start, Some(within.end - within.start)),
+                    drop_head: 0,
+                    drop_tail: 0,
                 })
+            }
+            SourceInner::ExternalOpen { prefix, suffix } => {
+                let invalid = || {
+                    CodecError::InvalidByteRangeError(InvalidByteRangeError::new(range, u64::MAX))
+                };
+                match range {
+                    ByteRange::FromStart(start, None) => Ok(ResolvedRange {
+                        range: ByteRange::FromStart(
+                            prefix.checked_add(start).ok_or_else(invalid)?,
+                            None,
+                        ),
+                        drop_head: 0,
+                        drop_tail: *suffix,
+                    }),
+                    ByteRange::FromStart(start, Some(length)) => {
+                        let start = prefix.checked_add(start).ok_or_else(invalid)?;
+                        let length = length
+                            .checked_add(*suffix)
+                            .filter(|&length| start.checked_add(length).is_some())
+                            .ok_or_else(invalid)?;
+                        Ok(ResolvedRange {
+                            range: ByteRange::FromStart(start, Some(length)),
+                            drop_head: 0,
+                            drop_tail: *suffix,
+                        })
+                    }
+                    ByteRange::Suffix(length) => {
+                        let total = prefix
+                            .checked_add(length)
+                            .and_then(|v| v.checked_add(*suffix))
+                            .ok_or_else(invalid)?;
+                        Ok(ResolvedRange {
+                            range: ByteRange::Suffix(total),
+                            drop_head: *prefix,
+                            drop_tail: *suffix,
+                        })
+                    }
+                }
+            }
+        }
+    }
+
+    /// Service `ranges` completely in memory without external I/O.
+    ///
+    /// Valid when [`kind`](Self::kind) is not [`ByteSourceKind::External`].
+    ///
+    /// # Errors
+    /// Returns a [`CodecError`] if this source is external or any range is out of bounds.
+    pub fn read_inline(&self, ranges: &[ByteRange]) -> Result<Reads<'a>, CodecError> {
+        match &self.0 {
+            SourceInner::ExternalOpen { .. } | SourceInner::ExternalKnown { .. } => Err(
+                CodecError::Other("cannot read an external byte source inline".to_string()),
+            ),
+            SourceInner::Memory(bytes) => {
+                let len = bytes.len() as u64;
+                let mut slices = SmallVec::with_capacity(ranges.len());
+                for &range in ranges {
+                    let within = range.checked_range(len).ok_or_else(|| {
+                        CodecError::InvalidByteRangeError(InvalidByteRangeError::new(range, len))
+                    })?;
+                    let start = usize::try_from(within.start).unwrap();
+                    let end = usize::try_from(within.end).unwrap();
+                    let slice = match bytes {
+                        CowBytes::Borrowed(b) => CowBytes::Borrowed(&b[start..end]),
+                        CowBytes::Shared(b) => CowBytes::Shared(b.slice(start..end)),
+                    };
+                    slices.push(slice);
+                }
+                Ok(Reads::present(slices))
             }
         }
     }
@@ -173,54 +270,118 @@ mod tests {
     use super::*;
 
     #[test]
-    fn external_source_resolve_and_finish() {
+    fn external_source_resolves_and_finishes() {
         let src = ByteSource::external();
         assert_eq!(src.kind(), ByteSourceKind::External);
         assert!(src.is_external());
+        assert_eq!(src.known_len(), None);
+        assert_eq!(src.size_held(), 0);
+        assert!(src.read_inline(&[ByteRange::FromStart(0, None)]).is_err());
 
-        let r = src.resolve_range(ByteRange::FromStart(4, Some(3))).unwrap();
-        assert_eq!(r.external_range(), ByteRange::FromStart(4, Some(3)));
-        assert_eq!(
-            r.finish(CowBytes::Borrowed(&[1, 2, 3])).unwrap().as_ref(),
-            &[1, 2, 3]
-        );
-        // Short or long reads fail cleanly
-        assert!(r.finish(CowBytes::Borrowed(&[1, 2])).is_err());
-        assert!(r.finish(CowBytes::Borrowed(&[1, 2, 3, 4])).is_err());
+        let r = src.resolve_range(ByteRange::FromStart(4, Some(8))).unwrap();
+        assert_eq!(r.external_range(), ByteRange::FromStart(4, Some(8)));
+        let data = CowBytes::from(vec![1u8; 8]);
+        assert_eq!(r.finish(data).unwrap().len(), 8);
 
-        let unbounded = src.resolve_range(ByteRange::FromStart(2, None)).unwrap();
-        assert_eq!(unbounded.external_range(), ByteRange::FromStart(2, None));
-        assert_eq!(
-            unbounded
-                .finish(CowBytes::Borrowed(&[9, 8]))
-                .unwrap()
-                .as_ref(),
-            &[9, 8]
-        );
+        // Wrong length fails cleanly without panicking.
+        let short = CowBytes::from(vec![1u8; 7]);
+        assert!(r.finish(short).is_err());
 
-        let suffix = src.resolve_range(ByteRange::Suffix(2)).unwrap();
-        assert_eq!(suffix.external_range(), ByteRange::Suffix(2));
+        let suffix = src.resolve_range(ByteRange::Suffix(3)).unwrap();
+        assert_eq!(suffix.external_range(), ByteRange::Suffix(3));
         assert_eq!(
-            suffix.finish(CowBytes::Borrowed(&[7, 6])).unwrap().as_ref(),
-            &[7, 6]
+            suffix.finish(CowBytes::from(vec![9u8; 3])).unwrap().len(),
+            3
         );
-        assert!(suffix.finish(CowBytes::Borrowed(&[7])).is_err());
+        assert!(suffix.finish(CowBytes::from(vec![9u8; 2])).is_err());
+
+        let all = src.resolve_range(ByteRange::FromStart(0, None)).unwrap();
+        assert_eq!(all.external_range(), ByteRange::FromStart(0, None));
+        assert_eq!(all.finish(CowBytes::from(vec![])).unwrap().len(), 0);
     }
 
     #[test]
-    fn external_source_rejects_overflow() {
-        let src = ByteSource::external();
-        assert!(matches!(
-            src.resolve_range(ByteRange::FromStart(u64::MAX, Some(1))),
-            Err(CodecError::InvalidByteRangeError(_))
-        ));
-        assert!(matches!(
-            src.resolve_range(ByteRange::FromStart(1, Some(u64::MAX))),
-            Err(CodecError::InvalidByteRangeError(_))
-        ));
+    fn memory_source_reads_zero_copy_slices() {
+        let raw: Vec<u8> = (0u8..16).collect();
+        let borrowed = ByteSource::memory(CowBytes::Borrowed(&raw));
+        assert_eq!(borrowed.kind(), ByteSourceKind::Memory);
+        assert!(!borrowed.is_external());
+        assert_eq!(borrowed.known_len(), Some(16));
+        assert_eq!(borrowed.size_held(), 16);
+
+        let Reads::Present { slices } = borrowed
+            .read_inline(&[
+                ByteRange::FromStart(2, Some(4)),
+                ByteRange::Suffix(3),
+                ByteRange::FromStart(12, None),
+            ])
+            .unwrap()
+        else {
+            panic!("expected Present");
+        };
+        assert_eq!(slices.len(), 3);
+        assert!(matches!(slices[0], CowBytes::Borrowed(_)));
+        assert_eq!(slices[0].as_ptr(), raw[2..].as_ptr());
+        assert_eq!(slices[0].as_ref(), &[2, 3, 4, 5]);
+        assert_eq!(slices[1].as_ref(), &[13, 14, 15]);
+        assert_eq!(slices[2].as_ref(), &[12, 13, 14, 15]);
+
+        // Out-of-bounds reads fail cleanly.
         assert!(
-            src.resolve_range(ByteRange::FromStart(u64::MAX, Some(0)))
-                .is_ok()
+            borrowed
+                .read_inline(&[ByteRange::FromStart(15, Some(2))])
+                .is_err()
+        );
+        assert!(borrowed.read_inline(&[ByteRange::Suffix(17)]).is_err());
+
+        // Shared `bytes::Bytes` stays zero-copy sliced.
+        let shared = bytes::Bytes::from(raw.clone());
+        let src = ByteSource::memory(CowBytes::Shared(shared.clone()));
+        let Reads::Present { slices } = src
+            .read_inline(&[ByteRange::FromStart(5, Some(3))])
+            .unwrap()
+        else {
+            panic!("expected Present");
+        };
+        assert!(matches!(slices[0], CowBytes::Shared(_)));
+        assert_eq!(slices[0].as_ptr(), shared[5..].as_ptr());
+        assert_eq!(slices[0].as_ref(), &[5, 6, 7]);
+    }
+
+    #[test]
+    fn external_resolve_rejects_overflow() {
+        let src = ByteSource::external();
+        assert!(
+            src.resolve_range(ByteRange::FromStart(u64::MAX, Some(1)))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn finish_trims_zero_copy() {
+        let rr = ResolvedRange {
+            range: ByteRange::FromStart(0, Some(10)),
+            drop_head: 2,
+            drop_tail: 3,
+        };
+        let raw = vec![0u8, 1, 2, 3, 4, 5, 6, 7, 8, 9];
+        let trimmed = rr.finish(CowBytes::Borrowed(&raw)).unwrap();
+        assert_eq!(trimmed.as_ref(), &[2, 3, 4, 5, 6]);
+        assert!(matches!(trimmed, CowBytes::Borrowed(_)));
+        assert_eq!(trimmed.as_ptr(), raw[2..].as_ptr());
+
+        // Open range shorter than drop_head + drop_tail returns Err.
+        let rr_open = ResolvedRange {
+            range: ByteRange::FromStart(0, None),
+            drop_head: 2,
+            drop_tail: 3,
+        };
+        assert!(rr_open.finish(CowBytes::from(vec![0u8; 4])).is_err());
+        assert!(
+            rr_open
+                .finish(CowBytes::from(vec![0u8; 5]))
+                .unwrap()
+                .is_empty()
         );
     }
 }

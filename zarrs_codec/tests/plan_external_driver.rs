@@ -61,27 +61,37 @@ fn drive_in_memory<'a>(
                 let reads = match (step.source(), step.intent()) {
                     (_, ReadIntent::None) => Reads::Missing,
                     (Some(src), ReadIntent::Ranges(ranges)) => {
-                        assert!(step.needs_external_io());
-                        external_reads += 1;
-                        let resolved: SmallVec<[ResolvedRange; 1]> = ranges
-                            .iter()
-                            .map(|&r| src.resolve_range(r))
-                            .collect::<Result<_, _>>()?;
-                        match object {
-                            None => Reads::Missing,
-                            Some(data) => {
-                                let mut slices = SmallVec::with_capacity(resolved.len());
-                                for r in resolved {
-                                    let ext = r.external_range();
-                                    let bounds =
-                                        ext.checked_range_usize(data.len()).ok_or_else(|| {
-                                            CodecError::InvalidByteRangeError(
-                                                InvalidByteRangeError::new(ext, data.len() as u64),
-                                            )
-                                        })?;
-                                    slices.push(r.finish(CowBytes::from(data[bounds].to_vec()))?);
+                        if !src.is_external() {
+                            assert!(!step.needs_external_io());
+                            src.read_inline(ranges)?
+                        } else {
+                            assert!(step.needs_external_io());
+                            external_reads += 1;
+                            let resolved: SmallVec<[ResolvedRange; 1]> = ranges
+                                .iter()
+                                .map(|&r| src.resolve_range(r))
+                                .collect::<Result<_, _>>()?;
+                            match object {
+                                None => Reads::Missing,
+                                Some(data) => {
+                                    let mut slices = SmallVec::with_capacity(resolved.len());
+                                    for r in resolved {
+                                        let ext = r.external_range();
+                                        let bounds = ext
+                                            .checked_range_usize(data.len())
+                                            .ok_or_else(|| {
+                                                CodecError::InvalidByteRangeError(
+                                                    InvalidByteRangeError::new(
+                                                        ext,
+                                                        data.len() as u64,
+                                                    ),
+                                                )
+                                            })?;
+                                        slices
+                                            .push(r.finish(CowBytes::from(data[bounds].to_vec()))?);
+                                    }
+                                    Reads::present(slices)
                                 }
-                                Reads::present(slices)
                             }
                         }
                     }

@@ -10,6 +10,10 @@ use crate::array::codec::{ArrayPartialDecoderCache, BytesPartialDecoderCache};
 use crate::array::{
     ArrayBytes, BytesRepresentation, ChunkGrid, ChunkShape, CowBytes, DataType, FillValue,
 };
+use zarrs_codec::plan::{
+    ByteSource, DecodeRequest, MissingDecoder, Outcome, PrepareDecode, Reads, SourceStep, Task,
+    TaskValue, place_fill_value, plan_decode_whole, prepare_decode_default, whole_chunk_hint,
+};
 use zarrs_codec::{
     ArrayBytesTarget, ArrayCodecTraits, ArrayToArrayCodecTraits,
     ArrayToBytesCodecSubchunkingTraits, ArrayToBytesCodecTraits, BytesDecodeInput,
@@ -27,9 +31,22 @@ use zarrs_codec::{
 };
 use zarrs_metadata::Configuration;
 use zarrs_metadata::v3::MetadataV3;
+use zarrs_storage::byte_range::ByteRange;
 
 type ArrayRepresentations = Vec<(ChunkShape, DataType)>;
 type BytesRepresentations = Vec<BytesRepresentation>;
+
+/// Result of folding the outer bytes-to-bytes codecs of a [`CodecChainBound`].
+enum FoldedB2B<'a> {
+    /// All bytes-to-bytes codecs folded directly into the returned source without reading it.
+    Direct(ByteSource<'a>),
+    /// Must read `source` whole and fold codecs `0..=from_idx`.
+    ReadAndFold {
+        source: ByteSource<'a>,
+        bytes_representations: BytesRepresentations,
+        from_idx: usize,
+    },
+}
 
 fn cumulative_boundaries(edge_lengths: &[NonZeroU64]) -> Vec<u64> {
     let mut offset = 0;
@@ -500,6 +517,51 @@ impl CodecChainBound {
     #[must_use]
     pub fn bytes_to_bytes_codecs(&self) -> &[Arc<dyn BytesToBytesCodecTraits>] {
         &self.bytes_to_bytes
+    }
+
+    /// Fold outer bytes-to-bytes codecs that need no read from `source`, stopping at the outermost
+    /// codec that requires materializing or decoding the full input.
+    fn fold_b2b_source<'a>(
+        &self,
+        source: ByteSource<'a>,
+        inner_shape: &[NonZeroU64],
+    ) -> Result<FoldedB2B<'a>, CodecError> {
+        if self.bytes_to_bytes.is_empty() {
+            return Ok(FoldedB2B::Direct(source));
+        }
+        let bytes_representations = self.get_bytes_representations(inner_shape)?;
+        if let Some(idx) = self.bytes_to_bytes.len().checked_sub(1) {
+            let _ = matches!(
+                self.bytes_to_bytes[idx].source_step(),
+                SourceStep::Materialize
+            );
+            return Ok(FoldedB2B::ReadAndFold {
+                source,
+                bytes_representations,
+                from_idx: idx,
+            });
+        }
+        Ok(FoldedB2B::Direct(source))
+    }
+
+    /// Decode `raw` through `bytes_to_bytes[0..=from_idx]` from outermost to innermost into an
+    /// in-memory [`ByteSource`].
+    fn finish_b2b_fold<'a>(
+        &self,
+        raw: CowBytes<'a>,
+        bytes_representations: &[BytesRepresentation],
+        from_idx: usize,
+        options: &CodecOptions,
+        resources: &ComputeResources,
+    ) -> Result<ByteSource<'a>, CodecError> {
+        let decoded = self.decode_bytes_to_bytes(
+            raw,
+            bytes_representations,
+            0..from_idx + 1,
+            options,
+            resources,
+        )?;
+        Ok(ByteSource::memory(decoded))
     }
 
     #[cfg(test)]
@@ -1147,33 +1209,133 @@ impl ArrayToBytesCodecTraits for CodecChainBound {
 
     fn plan_decode<'a>(
         self: Arc<Self>,
-        source: zarrs_codec::plan::ByteSource<'a>,
+        source: ByteSource<'a>,
         shape: &[NonZeroU64],
-        request: zarrs_codec::plan::DecodeRequest<'a>,
+        request: DecodeRequest<'a>,
         options: &CodecOptions,
-    ) -> Result<zarrs_codec::plan::Task<'a>, CodecError> {
-        if self.array_to_array.is_empty() && self.bytes_to_bytes.is_empty() {
-            return self
-                .array_to_bytes
-                .clone()
-                .plan_decode(source, shape, request, options);
+    ) -> Result<Task<'a>, CodecError> {
+        if !self.array_to_array.is_empty() {
+            return plan_decode_whole(self, source, shape, request, options);
         }
-        zarrs_codec::plan::plan_decode_whole(self, source, shape, request, options)
+        match self.fold_b2b_source(source, shape)? {
+            FoldedB2B::Direct(inner_source) => {
+                self.array_to_bytes
+                    .clone()
+                    .plan_decode(inner_source, shape, request, options)
+            }
+            FoldedB2B::ReadAndFold {
+                source,
+                bytes_representations,
+                from_idx,
+            } => {
+                request.indexer.validate(shape)?;
+                if request.indexer.is_whole(shape) && from_idx + 1 == self.bytes_to_bytes.len() {
+                    return plan_decode_whole(self, source, shape, request, options);
+                }
+                let shape_owned: ChunkShape = shape.to_vec();
+                let hint = whole_chunk_hint(&*self, shape);
+                let options = *options;
+                Ok(Task::read(
+                    source,
+                    [ByteRange::FromStart(0, None)],
+                    move |reads, ctx| {
+                        let Reads::Present { mut slices } = reads else {
+                            let fill_value =
+                                self.fill_value().ok_or(CodecError::UndefinedFillValue)?;
+                            return place_fill_value(self.data_type(), fill_value, request);
+                        };
+                        let raw = slices.pop().ok_or_else(|| {
+                            CodecError::Other(
+                                "expected whole-chunk read slice for bytes-to-bytes decode"
+                                    .to_string(),
+                            )
+                        })?;
+                        let inner_source = self.finish_b2b_fold(
+                            raw,
+                            &bytes_representations,
+                            from_idx,
+                            &options,
+                            ctx.resources(),
+                        )?;
+                        let next = self.array_to_bytes.clone().plan_decode(
+                            inner_source,
+                            &shape_owned,
+                            request,
+                            &options,
+                        )?;
+                        Ok(Outcome::Next(Box::new(next)))
+                    },
+                )
+                .with_hint(hint))
+            }
+        }
     }
 
     fn prepare_decode(
         self: Arc<Self>,
-        source: zarrs_codec::plan::ByteSource<'static>,
+        source: ByteSource<'static>,
         shape: &[NonZeroU64],
         options: &CodecOptions,
-    ) -> Result<zarrs_codec::plan::PrepareDecode, CodecError> {
-        if self.array_to_array.is_empty() && self.bytes_to_bytes.is_empty() {
-            return self
-                .array_to_bytes
-                .clone()
-                .prepare_decode(source, shape, options);
+    ) -> Result<PrepareDecode, CodecError> {
+        if !self.array_to_array.is_empty() {
+            return prepare_decode_default(self, source, shape, options);
         }
-        zarrs_codec::plan::prepare_decode_default(self, source, shape, options)
+        match self.fold_b2b_source(source, shape)? {
+            FoldedB2B::Direct(inner_source) => {
+                self.array_to_bytes
+                    .clone()
+                    .prepare_decode(inner_source, shape, options)
+            }
+            FoldedB2B::ReadAndFold {
+                source,
+                bytes_representations,
+                from_idx,
+            } => {
+                let shape_owned: ChunkShape = shape.to_vec();
+                let hint = whole_chunk_hint(&*self, shape);
+                let options = *options;
+                let task = Task::read(
+                    source,
+                    [ByteRange::FromStart(0, None)],
+                    move |reads, ctx| {
+                        let Reads::Present { mut slices } = reads else {
+                            let prepared: Arc<dyn zarrs_codec::plan::PreparedDecoder> =
+                                Arc::new(MissingDecoder::new(
+                                    self.data_type().clone(),
+                                    self.fill_value().cloned(),
+                                    &shape_owned,
+                                ));
+                            return Ok(Outcome::Value(TaskValue::Prepared(prepared)));
+                        };
+                        let raw = slices.pop().ok_or_else(|| {
+                            CodecError::Other(
+                                "expected whole-chunk read slice for bytes-to-bytes prepare"
+                                    .to_string(),
+                            )
+                        })?;
+                        let inner_source = self.finish_b2b_fold(
+                            raw,
+                            &bytes_representations,
+                            from_idx,
+                            &options,
+                            ctx.resources(),
+                        )?;
+                        match self.array_to_bytes.clone().prepare_decode(
+                            inner_source,
+                            &shape_owned,
+                            &options,
+                        )? {
+                            PrepareDecode::Ready(prepared) => {
+                                Ok(Outcome::Value(TaskValue::Prepared(prepared)))
+                            }
+                            PrepareDecode::Plan(task) => Ok(Outcome::Next(Box::new(task))),
+                        }
+                    },
+                )
+                .with_hint(hint);
+                Ok(PrepareDecode::Plan(task))
+            }
+        }
     }
 }
 

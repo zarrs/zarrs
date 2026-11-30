@@ -27,22 +27,27 @@ enum PreparedFetch<'a> {
 fn prepare_step<'a>(step: &DeferredStep<'a>) -> Result<PreparedFetch<'a>, CodecError> {
     match (step.source(), step.intent()) {
         (_, ReadIntent::None) => Ok(PreparedFetch::Immediate(Reads::Missing)),
-        (Some(source), ReadIntent::Ranges(ranges)) => match ranges.as_slice() {
-            [single] => Ok(PreparedFetch::Single(source.resolve_range(*single)?)),
-            many => {
-                let mut resolved = Vec::with_capacity(many.len());
-                let mut ext_ranges = Vec::with_capacity(many.len());
-                for &range in many {
-                    let r = source.resolve_range(range)?;
-                    ext_ranges.push(r.external_range());
-                    resolved.push(r);
-                }
-                Ok(PreparedFetch::Many {
-                    resolved,
-                    ext_ranges,
-                })
+        (Some(source), ReadIntent::Ranges(ranges)) => {
+            if !source.is_external() {
+                return Ok(PreparedFetch::Immediate(source.read_inline(ranges)?));
             }
-        },
+            match ranges.as_slice() {
+                [single] => Ok(PreparedFetch::Single(source.resolve_range(*single)?)),
+                many => {
+                    let mut resolved = Vec::with_capacity(many.len());
+                    let mut ext_ranges = Vec::with_capacity(many.len());
+                    for &range in many {
+                        let r = source.resolve_range(range)?;
+                        ext_ranges.push(r.external_range());
+                        resolved.push(r);
+                    }
+                    Ok(PreparedFetch::Many {
+                        resolved,
+                        ext_ranges,
+                    })
+                }
+            }
+        }
         (None, ReadIntent::Ranges(_)) => Err(CodecError::Other(
             "deferred range step has no byte source".to_string(),
         )),
@@ -341,5 +346,31 @@ mod tests {
             panic!("expected Bytes");
         };
         assert_eq!(b.as_ref(), &[99]);
+
+        // In-memory ByteSource is serviced inline without touching external storage
+        let mem = ByteSource::memory(CowBytes::from(vec![10u8, 20, 30, 40]));
+        let val = async_drive(
+            Task::read(
+                mem,
+                vec![ByteRange::FromStart(1, Some(2)), ByteRange::Suffix(1)],
+                |reads, _| {
+                    let Reads::Present { slices } = reads else {
+                        panic!("expected Present");
+                    };
+                    Ok(Outcome::Value(TaskValue::Bytes(CowBytes::from(
+                        [slices[0].as_ref(), slices[1].as_ref()].concat(),
+                    ))))
+                },
+            ),
+            &missing,
+            &options,
+            &resources,
+        )
+        .await
+        .unwrap();
+        let TaskValue::Bytes(b) = val else {
+            panic!("expected Bytes");
+        };
+        assert_eq!(b.as_ref(), &[20, 30, 40]);
     }
 }

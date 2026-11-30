@@ -9,6 +9,7 @@ pub mod prepare;
 pub mod source;
 pub mod task;
 
+pub use crate::SourceStep;
 pub use decode::{
     DecodeRequest, PlanIndexer, TaskTarget, decode_whole, is_whole_chunk, place_fill_value,
     plan_decode_whole, whole_chunk_hint,

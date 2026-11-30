@@ -10,6 +10,15 @@ use crate::{
     SyncBytesPartialEncoderTraits, slice_assume_init_mut, write_copy_of_slice,
 };
 
+/// How a partial decode traverses a bytes-to-bytes codec (from outer encoded bytes to inner decoded bytes).
+#[non_exhaustive]
+#[derive(Clone, Debug, Default)]
+pub enum SourceStep {
+    /// Read the outer source whole and decode it into an in-memory [`ByteSource`](crate::plan::ByteSource).
+    #[default]
+    Materialize,
+}
+
 /// Traits for bytes to bytes codecs.
 #[cfg_attr(feature = "async", maybe_send_sync::async_trait)]
 pub trait BytesToBytesCodecTraits: CodecTraits + core::fmt::Debug {
@@ -165,6 +174,13 @@ pub trait BytesToBytesCodecTraits: CodecTraits + core::fmt::Debug {
             *decoded_representation,
             self.into_dyn(),
         )))
+    }
+
+    /// Describe how partial reads traverse this bytes-to-bytes codec.
+    ///
+    /// Defaults to [`SourceStep::Materialize`], which reads and decodes the entire input.
+    fn source_step(&self) -> SourceStep {
+        SourceStep::Materialize
     }
 
     #[doc(hidden)]
