@@ -204,6 +204,21 @@ impl ArrayToArrayCodecTraits for BitroundCodecBound {
         Some(target.reborrow())
     }
 
+    fn plans_partial_decode(&self) -> bool {
+        true
+    }
+
+    fn plan_decode_request<'a>(
+        &self,
+        shape: &[NonZeroU64],
+        request: zarrs_codec::plan::DecodeRequest<'a>,
+    ) -> Result<zarrs_codec::plan::ArrayToArrayDecodePlan<'a>, CodecError> {
+        request.indexer.validate(shape)?;
+        Ok(zarrs_codec::plan::ArrayToArrayDecodePlan::PassThrough(
+            request,
+        ))
+    }
+
     fn partial_decoder(
         self: Arc<Self>,
         input_handle: Arc<dyn SyncArrayPartialDecoderTraits>,
