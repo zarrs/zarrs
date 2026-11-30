@@ -316,6 +316,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `crc32c`/`adler32`/`fletcher32`: Reuse the input allocation (if possible) when appending/stripping the checksum
 - `crc32c`/`adler32`/`fletcher32`: Fix partial decoders returning incorrect bytes for a `ByteRange::Suffix` request with the checksum at the end
 - `numcodecs.fletcher32`: Fix checksums of data with an odd length, which omitted the last byte, and read those written by `zarrs` 0.19 to 0.23 for backwards compatibility
+- `crc32c`/`adler32`/`fletcher32`: Validate the checksum on partial reads, and configure that with the new `ValidateChecksums` mode instead of the `validate_checksums` boolean
+  - **Breaking**: `CodecOptions::validate_checksums` and `Config::validate_checksums` are a `ValidateChecksums` (`Always` (default), `WholeChunks` or `Never`), and a serialised `Config` stores the mode as a string
+  - `Always` validates every decode, so a partial read decodes the entire encoded chunk; `WholeChunks` only validates whole-chunk decodes and strips the checksum on partial reads; `Never` never validates
 - `numcodecs.fixedscaleoffset`: Decode directly into output views whose contiguous regions have at least 16 elements
 - `numcodecs.fixedscaleoffset`: Decode twice as fast, and encode faster, by transforming elements into a pre-sized output
 - `numcodecs.fixedscaleoffset`: Fix encoding to match `numcodecs`

@@ -24,7 +24,9 @@
 //!
 //! ```rust,no_run
 //! # use std::sync::Arc;
-//! # use zarrs::array::{Array, ArrayOps, SyncArrayReadOps, CodecOptions, Resources};
+//! # use zarrs::array::{
+//! #     Array, ArrayOps, SyncArrayReadOps, CodecOptions, Resources, ValidateChecksums,
+//! # };
 //! # let store = Arc::new(zarrs::storage::store::MemoryStore::new());
 //! # let array = Array::open(store, "/group/array")?;
 //! // Default options and resources
@@ -35,7 +37,9 @@
 //! let chunk: Vec<f32> = array.retrieve_chunk(&[0, 0], &resources)?;
 //!
 //! // Overridden options. Derive once and reuse, rather than per operation.
-//! let tuned = array.with_codec_options(CodecOptions::default().with_validate_checksums(false));
+//! let tuned = array.with_codec_options(
+//!     CodecOptions::default().with_validate_checksums(ValidateChecksums::Never),
+//! );
 //! let chunk: Vec<f32> = tuned.retrieve_chunk(&[0, 0], &resources)?;
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```

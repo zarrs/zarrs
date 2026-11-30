@@ -80,8 +80,8 @@ pub use zarrs_codec::{
     SyncArrayPartialDecoderTraits, SyncArrayPartialEncoder, SyncArrayPartialEncoderTraits,
     SyncBytesPartialDecoder, SyncBytesPartialDecoderTraits, SyncBytesPartialEncoder,
     SyncBytesPartialEncoderTraits, UnboundArrayToArrayCodec, UnboundArrayToArrayCodecTraits,
-    UnboundArrayToBytesCodec, UnboundArrayToBytesCodecTraits, WithOptionalMaskError,
-    copy_fill_value_into, update_array_bytes,
+    UnboundArrayToBytesCodec, UnboundArrayToBytesCodecTraits, ValidateChecksums,
+    WithOptionalMaskError, copy_fill_value_into, update_array_bytes,
 };
 #[cfg(feature = "async")]
 pub use zarrs_codec::{
