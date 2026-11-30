@@ -187,6 +187,128 @@ pub(super) fn decoded_len(
     Ok((num_elements, len))
 }
 
+/// Planned byte-range fetch strategy for a non-empty partial decode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PlannedRanges {
+    /// A single contiguous byte range covering exactly the requested elements.
+    Single(ByteRange),
+    /// One bounding byte range `(min_start, span)` covering scattered element ranges.
+    Bounding { min_start: u64, span: u64 },
+    /// Read each contiguous byte range from the indexer individually.
+    Individual,
+}
+
+/// Choose between a single contiguous range, one bounding range, or individual indexer ranges.
+///
+/// Estimates the range count `n` and bounding byte `span` from `indexer` without allocating a range vector.
+/// Returns `PlannedRanges::Bounding` when `n > 1 && n > (span / 4096).max(16)`.
+fn plan_ranges_for_indexer(
+    indexer: &dyn zarrs_chunk_grid::Indexer,
+    shape: &[u64],
+    data_type_size: usize,
+    num_elements: u64,
+) -> Result<PlannedRanges, CodecError> {
+    if data_type_size == 0 {
+        return Ok(PlannedRanges::Individual);
+    }
+    let elem_size = data_type_size as u64;
+    if let Some(subset) = indexer.as_array_subset() {
+        let sub_start = subset.start();
+        let sub_shape = subset.shape();
+        let mut contiguous = true;
+        let mut n = 1u64;
+        for (&start, &sub_len, &dim) in itertools::izip!(
+            sub_start.iter().rev(),
+            sub_shape.iter().rev(),
+            shape.iter().rev(),
+        ) {
+            if contiguous {
+                contiguous = start == 0 && sub_len == dim;
+            } else {
+                n = n.saturating_mul(sub_len);
+            }
+        }
+        if n == 1 {
+            let mut first_elem = 0u64;
+            for (&dim, &start) in std::iter::zip(shape, sub_start.iter()) {
+                first_elem = first_elem
+                    .checked_mul(dim)
+                    .and_then(|v| v.checked_add(start))
+                    .ok_or("byte range offset overflows u64")?;
+            }
+            let min_start = first_elem
+                .checked_mul(elem_size)
+                .ok_or("byte range offset overflows u64")?;
+            let len_bytes = num_elements
+                .checked_mul(elem_size)
+                .ok_or("byte range length overflows u64")?;
+            return Ok(PlannedRanges::Single(ByteRange::FromStart(
+                min_start,
+                Some(len_bytes),
+            )));
+        }
+        if n <= 16 {
+            return Ok(PlannedRanges::Individual);
+        }
+        let mut first_elem = 0u64;
+        let mut last_elem = 0u64;
+        for (&dim, &start, &sub_len) in itertools::izip!(shape, sub_start.iter(), sub_shape.iter())
+        {
+            first_elem = first_elem
+                .checked_mul(dim)
+                .and_then(|v| v.checked_add(start))
+                .ok_or("byte range offset overflows u64")?;
+            let end_inclusive = start
+                .checked_add(sub_len)
+                .and_then(|v| v.checked_sub(1))
+                .ok_or("byte range offset overflows u64")?;
+            last_elem = last_elem
+                .checked_mul(dim)
+                .and_then(|v| v.checked_add(end_inclusive))
+                .ok_or("byte range offset overflows u64")?;
+        }
+        let min_start = first_elem
+            .checked_mul(elem_size)
+            .ok_or("byte range offset overflows u64")?;
+        let max_end = last_elem
+            .checked_add(1)
+            .and_then(|v| v.checked_mul(elem_size))
+            .ok_or("byte range offset overflows u64")?;
+        let Some(span) = max_end.checked_sub(min_start) else {
+            return Ok(PlannedRanges::Individual);
+        };
+        if span <= usize::MAX as u64 && n > (span / 4096).max(16) {
+            return Ok(PlannedRanges::Bounding { min_start, span });
+        }
+        return Ok(PlannedRanges::Individual);
+    }
+
+    if num_elements <= 16 {
+        return Ok(PlannedRanges::Individual);
+    }
+    let mut n = 0u64;
+    let mut min_start = u64::MAX;
+    let mut max_end = 0u64;
+    for range in indexer.iter_contiguous_byte_ranges(shape, data_type_size)? {
+        if range.start < range.end {
+            n += 1;
+            min_start = min_start.min(range.start);
+            max_end = max_end.max(range.end);
+        }
+    }
+    if n <= 16 {
+        return Ok(PlannedRanges::Individual);
+    }
+    let Some(span) = max_end.checked_sub(min_start) else {
+        return Ok(PlannedRanges::Individual);
+    };
+    if span <= usize::MAX as u64 && n > (span / 4096).max(16) {
+        Ok(PlannedRanges::Bounding { min_start, span })
+    } else {
+        Ok(PlannedRanges::Individual)
+    }
+}
+
 /// The minimum region length in bytes of a strided output to decode each region once it is copied, rather than decoding the whole input into a temporary buffer.
 const FUSED_DECODE_MIN_REGION_LEN: usize = 256;
 
@@ -246,6 +368,67 @@ impl BytesCodecBound {
                     );
                     written += take;
                     slice_offset += take;
+                }
+                if self.mode == DecodeMode::InPlace {
+                    // SAFETY: every byte in `dst` was just initialized above.
+                    let init = crate::slice_assume_init_mut(dst);
+                    self.decode_in_place(init)?;
+                }
+                Ok(())
+            })
+        }
+    }
+
+    /// Extract selected byte ranges (relative to `min_start`) from a single bounding `raw` slice
+    /// directly into `view` region-by-region, decoding in place when needed.
+    fn decode_bounding_into_view(
+        &self,
+        raw: &[u8],
+        min_start: u64,
+        mut ranges: impl Iterator<Item = std::ops::Range<u64>>,
+        view: &mut ArrayBytesFixedDisjointView<'_>,
+    ) -> Result<(), CodecError> {
+        if view.data_type_size() != self.data_type_size {
+            return Err(
+                InvalidBytesLengthError::new(self.data_type_size, view.data_type_size()).into(),
+            );
+        }
+        let mut current: &[u8] = &[];
+        let mut offset = 0usize;
+        // SAFETY: the caller validated that `ranges` sum to `view.num_elements() * data_type_size`,
+        // and we verify every slice is in bounds of `raw` before copying so every byte of every
+        // region is initialized before returning `Ok`.
+        unsafe {
+            view.for_each_region_mut(|dst| -> Result<(), CodecError> {
+                let mut written = 0usize;
+                while written < dst.len() {
+                    while offset == current.len() {
+                        let range = ranges.next().ok_or_else(|| {
+                            CodecError::Other(
+                                "bounding range extraction ran out of byte ranges".to_string(),
+                            )
+                        })?;
+                        let rel_start = range
+                            .start
+                            .checked_sub(min_start)
+                            .and_then(|v| usize::try_from(v).ok())
+                            .ok_or("bounding range start out of bounds")?;
+                        let rel_end = range
+                            .end
+                            .checked_sub(min_start)
+                            .and_then(|v| usize::try_from(v).ok())
+                            .filter(|&e| e >= rel_start && e <= raw.len())
+                            .ok_or("bounding range end out of bounds")?;
+                        current = &raw[rel_start..rel_end];
+                        offset = 0;
+                    }
+                    let take = (current.len() - offset).min(dst.len() - written);
+                    crate::write_copy_of_slice(
+                        &mut dst[written..written + take],
+                        &current[offset..offset + take],
+                    );
+                    written += take;
+                    offset += take;
                 }
                 if self.mode == DecodeMode::InPlace {
                     // SAFETY: every byte in `dst` was just initialized above.
@@ -561,10 +744,86 @@ impl ArrayToBytesCodecTraits for BytesCodecBound {
             .ok_or("the decoded selection size in bytes overflows u64")?;
         let expected_len = usize::try_from(num_bytes)
             .map_err(|_| CodecError::from("the decoded selection size in bytes overflows usize"))?;
-        let ranges: SmallVec<[ByteRange; 1]> = indexer
-            .iter_contiguous_byte_ranges(bytemuck::must_cast_slice(shape), self.data_type_size)?
-            .map(ByteRange::new)
-            .collect();
+        let shape_u64 = bytemuck::must_cast_slice(shape);
+        let ranges =
+            match plan_ranges_for_indexer(indexer, shape_u64, self.data_type_size, num_elements)? {
+                PlannedRanges::Single(range) => smallvec::smallvec![range],
+                PlannedRanges::Bounding { min_start, span } => {
+                    let shape_small: SmallVec<[NonZeroU64; 4]> = shape.into();
+                    let options = *options;
+                    return Ok(Task::read(
+                        source,
+                        [ByteRange::FromStart(min_start, Some(span))],
+                        move |reads, ctx| {
+                            let Reads::Present { mut slices } = reads else {
+                                let fill_value = self
+                                    .fill_value
+                                    .as_ref()
+                                    .ok_or(CodecError::UndefinedFillValue)?;
+                                return place_fill_value(&self.data_type, fill_value, request);
+                            };
+                            let raw = slices.pop().expect("checked single bounding slice");
+                            let shape_u64 = bytemuck::must_cast_slice(&shape_small);
+                            let ranges = request
+                                .indexer
+                                .as_indexer()
+                                .iter_contiguous_byte_ranges(shape_u64, self.data_type_size)?;
+                            if self.mode != DecodeMode::Decode
+                                && let TaskTarget::Into(target) = request.target
+                            {
+                                let ArrayBytesTarget::Fixed(mut view) = target else {
+                                    return Err(ExpectedFixedLengthBytesError.into());
+                                };
+                                self.decode_bounding_into_view(&raw, min_start, ranges, &mut view)?;
+                                return Ok(Outcome::done());
+                            }
+                            let mut buf = Vec::with_capacity(expected_len);
+                            for range in ranges {
+                                let rel_start = range
+                                    .start
+                                    .checked_sub(min_start)
+                                    .and_then(|v| usize::try_from(v).ok())
+                                    .ok_or("bounding range start out of bounds")?;
+                                let rel_end = range
+                                    .end
+                                    .checked_sub(min_start)
+                                    .and_then(|v| usize::try_from(v).ok())
+                                    .filter(|&e| e >= rel_start && e <= raw.len())
+                                    .ok_or("bounding range end out of bounds")?;
+                                buf.extend_from_slice(&raw[rel_start..rel_end]);
+                            }
+                            let bytes = CowBytes::from(buf);
+                            match request.target {
+                                TaskTarget::Into(mut target) => {
+                                    self.decode_into(
+                                        BytesDecodeInput::Bytes(bytes),
+                                        &[num_elements_nz],
+                                        &mut target,
+                                        &options,
+                                        ctx.resources(),
+                                    )?;
+                                    Ok(Outcome::done())
+                                }
+                                TaskTarget::Value => {
+                                    Ok(Outcome::Value(TaskValue::Array(self.decode(
+                                        bytes,
+                                        &[num_elements_nz],
+                                        &options,
+                                        ctx.resources(),
+                                    )?)))
+                                }
+                            }
+                        },
+                    )
+                    .with_hint(StepHint {
+                        compute_bytes: num_bytes,
+                    }));
+                }
+                PlannedRanges::Individual => indexer
+                    .iter_contiguous_byte_ranges(shape_u64, self.data_type_size)?
+                    .map(ByteRange::new)
+                    .collect(),
+            };
         let options = *options;
         Ok(Task::read(source, ranges, move |reads, ctx| {
             let Reads::Present { mut slices } = reads else {
@@ -887,6 +1146,212 @@ mod tests {
                 result.unwrap();
                 assert_eq!(output, values);
             }
+        }
+    }
+
+    #[test]
+    fn plan_ranges_heuristics() {
+        // Single-element and single-run subsets resolve directly to one exact byte range.
+        let single = ArraySubset::new_with_start_shape(vec![3, 2], vec![1, 1]).unwrap();
+        assert_eq!(
+            plan_ranges_for_indexer(&single, &[32, 8], 4, 1).unwrap(),
+            PlannedRanges::Single(ByteRange::FromStart((3 * 8 + 2) * 4, Some(4)))
+        );
+        let row_slice = ArraySubset::new_with_start_shape(vec![1, 0], vec![2, 8]).unwrap();
+        assert_eq!(
+            plan_ranges_for_indexer(&row_slice, &[32, 8], 4, 16).unwrap(),
+            PlannedRanges::Single(ByteRange::FromStart(8 * 4, Some(16 * 4)))
+        );
+
+        // Scattered subset with span < 4096 and n = 20 > 16 coalesces into one bounding range.
+        let small_span = ArraySubset::new_with_start_shape(vec![2, 1], vec![20, 1]).unwrap();
+        let expected_start = (2 * 8 + 1) * 4;
+        let expected_end = ((21 * 8 + 1) + 1) * 4;
+        assert_eq!(
+            plan_ranges_for_indexer(&small_span, &[32, 8], 4, 20).unwrap(),
+            PlannedRanges::Bounding {
+                min_start: expected_start,
+                span: expected_end - expected_start,
+            }
+        );
+
+        // Exactly n = 16 does not coalesce (threshold is strictly > 16).
+        let threshold_16 = ArraySubset::new_with_start_shape(vec![0, 1], vec![16, 1]).unwrap();
+        assert_eq!(
+            plan_ranges_for_indexer(&threshold_16, &[32, 8], 4, 16).unwrap(),
+            PlannedRanges::Individual
+        );
+
+        // Large span (> 4096): 32 rows × 1024-byte row stride => span ≈ 31 KiB, span/4096 = 7, n = 32 > 16 => coalesces.
+        let large_span_dense = ArraySubset::new_with_start_shape(vec![0, 0], vec![32, 1]).unwrap();
+        assert!(matches!(
+            plan_ranges_for_indexer(&large_span_dense, &[64, 256], 4, 32).unwrap(),
+            PlannedRanges::Bounding { min_start: 0, .. }
+        ));
+
+        // Large span with huge stride: 20 rows × 64 KiB stride => span ≈ 1.2 MiB, span/4096 ≈ 304 >= 20 => individual.
+        let large_span_sparse = ArraySubset::new_with_start_shape(vec![0, 0], vec![20, 1]).unwrap();
+        assert_eq!(
+            plan_ranges_for_indexer(&large_span_sparse, &[32, 16384], 4, 20).unwrap(),
+            PlannedRanges::Individual
+        );
+
+        // Generic non-monotonic coordinate indexer with n = 18 > 16 and small span coalesces.
+        let coords: Vec<Vec<u64>> = (0..18).rev().map(|r| vec![r, r % 2]).collect();
+        let planned = plan_ranges_for_indexer(&coords, &[20, 4], 2, 18).unwrap();
+        assert!(matches!(planned, PlannedRanges::Bounding { .. }));
+    }
+
+    #[test]
+    fn plan_decode_bounding_range_sync_and_into() {
+        use zarrs_codec::plan::{DecodeRequest, PlanIndexer, ReadIntent, TaskStep, TaskTarget};
+
+        let shape = [NonZeroU64::new(24).unwrap(), NonZeroU64::new(4).unwrap()];
+        let values: Vec<u16> = (0u16..96).collect();
+        let non_native = if Endianness::native() == Endianness::Little {
+            Endianness::Big
+        } else {
+            Endianness::Little
+        };
+
+        for endian in [Endianness::native(), non_native] {
+            let codec = BytesCodec::new(Some(endian))
+                .with_context(
+                    data_type::uint16(),
+                    Some(FillValue::from(0xAA55u16)),
+                    &CodecSpecificOptions::default(),
+                )
+                .unwrap();
+            let encoded = codec
+                .encode(
+                    ArrayBytes::from(bytemuck::cast_slice::<u16, u8>(&values).to_vec()),
+                    &shape,
+                    &CodecOptions::default(),
+                    &ComputeResources::default(),
+                )
+                .unwrap();
+
+            // 20 scattered non-monotonic coordinates => triggers bounding range read.
+            let coords: Vec<Vec<u64>> =
+                (0u64..20).rev().map(|r| vec![r + 2, (r * 3) % 4]).collect();
+            let expected: Vec<u16> = coords
+                .iter()
+                .map(|c| values[usize::try_from(c[0] * 4 + c[1]).unwrap()])
+                .collect();
+
+            // Verify the task emits a single bounding byte range.
+            let task = codec
+                .clone()
+                .plan_decode(
+                    ByteSource::external(),
+                    &shape,
+                    DecodeRequest {
+                        indexer: PlanIndexer::Borrowed(&coords),
+                        target: TaskTarget::Value,
+                    },
+                    &CodecOptions::default(),
+                )
+                .unwrap();
+            let TaskStep::Deferred(deferred) = task.into_step() else {
+                panic!("expected deferred read task");
+            };
+            let ReadIntent::Ranges(ranges) = deferred.intent() else {
+                panic!("expected range read intent");
+            };
+            assert_eq!(ranges.len(), 1, "scattered ranges should coalesce to 1");
+
+            // Drive TaskTarget::Value against present bytes.
+            let handle: Arc<dyn SyncBytesPartialDecoderTraits> = Arc::new(encoded.to_vec());
+            let task = codec
+                .clone()
+                .plan_decode(
+                    ByteSource::external(),
+                    &shape,
+                    DecodeRequest {
+                        indexer: PlanIndexer::Borrowed(&coords),
+                        target: TaskTarget::Value,
+                    },
+                    &CodecOptions::default(),
+                )
+                .unwrap();
+            let TaskValue::Array(decoded) = crate::array::codec::driver::drive(
+                task,
+                &*handle,
+                &CodecOptions::default(),
+                &Resources::default(),
+            )
+            .unwrap() else {
+                panic!("expected array value");
+            };
+            assert_eq!(
+                bytemuck::cast_slice::<u8, u16>(&decoded.into_fixed().unwrap()),
+                expected.as_slice()
+            );
+
+            // Drive TaskTarget::Into directly into a strided output view.
+            let mut out = vec![0u16; 40];
+            {
+                let view = unsafe {
+                    ArrayBytesFixedDisjointView::new(
+                        UnsafeCellSlice::new(bytemuck::cast_slice_mut::<u16, u8>(&mut out)),
+                        size_of::<u16>(),
+                        &[20, 2],
+                        ArraySubset::new_with_start_shape(vec![0, 1], vec![20, 1]).unwrap(),
+                    )
+                    .unwrap()
+                };
+                let task = codec
+                    .clone()
+                    .plan_decode(
+                        ByteSource::external(),
+                        &shape,
+                        DecodeRequest {
+                            indexer: PlanIndexer::Borrowed(&coords),
+                            target: TaskTarget::Into(ArrayBytesTarget::Fixed(view)),
+                        },
+                        &CodecOptions::default(),
+                    )
+                    .unwrap();
+                crate::array::codec::driver::drive(
+                    task,
+                    &*handle,
+                    &CodecOptions::default(),
+                    &Resources::default(),
+                )
+                .unwrap();
+            }
+            for (i, &val) in expected.iter().enumerate() {
+                assert_eq!(out[i * 2], 0);
+                assert_eq!(out[i * 2 + 1], val);
+            }
+
+            // Missing chunk produces fill value via the bounding range path.
+            let missing: Arc<dyn SyncBytesPartialDecoderTraits> =
+                Arc::new(std::sync::Mutex::new(None::<Vec<u8>>));
+            let task = codec
+                .plan_decode(
+                    ByteSource::external(),
+                    &shape,
+                    DecodeRequest {
+                        indexer: PlanIndexer::Borrowed(&coords),
+                        target: TaskTarget::Value,
+                    },
+                    &CodecOptions::default(),
+                )
+                .unwrap();
+            let TaskValue::Array(decoded) = crate::array::codec::driver::drive(
+                task,
+                &*missing,
+                &CodecOptions::default(),
+                &Resources::default(),
+            )
+            .unwrap() else {
+                panic!("expected array value");
+            };
+            assert_eq!(
+                bytemuck::cast_slice::<u8, u16>(&decoded.into_fixed().unwrap()),
+                vec![0xAA55u16; 20].as_slice()
+            );
         }
     }
 }
