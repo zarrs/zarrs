@@ -69,6 +69,7 @@ pub use bytes_to_bytes::zstd::*;
 
 mod array_partial_decoder_cache;
 mod bytes_partial_decoder_cache;
+pub(crate) mod driver;
 pub(crate) use array_partial_decoder_cache::ArrayPartialDecoderCache;
 pub(crate) use bytes_partial_decoder_cache::BytesPartialDecoderCache;
 
