@@ -8,8 +8,13 @@ use super::{
     pack, pack_bits_components, unpack, unpack_to_vec,
 };
 use crate::array::{ArrayBytes, BytesRepresentation, CowBytes, DataType, FillValue};
+use smallvec::SmallVec;
 use std::num::NonZeroU64;
 use std::ops::Range;
+use zarrs_codec::plan::{
+    ByteSource, DecodeRequest, Outcome, PrepareDecode, Reads, SourceDecoder, StepHint, Task,
+    TaskTarget, TaskValue, place_fill_value, plan_decode_whole,
+};
 use zarrs_codec::{
     ArrayBytesTarget, ArrayCodecTraits, ArrayToBytesCodecTraits, BytesDecodeInput,
     CodecCreateError, CodecError, CodecMetadataOptions, CodecOptions, CodecSpecificOptions,
@@ -22,6 +27,7 @@ use zarrs_codec::{
 use zarrs_codec::{AsyncArrayPartialDecoderTraits, AsyncBytesPartialDecoderTraits};
 use zarrs_metadata::Configuration;
 use zarrs_metadata_ext::codec::packbits::PackBitsPaddingEncoding;
+use zarrs_storage::byte_range::ByteRange;
 
 use super::{PackBitsDataTypeExt, PackBitsDataTypeTraitsArc};
 
@@ -531,5 +537,146 @@ impl ArrayToBytesCodecTraits for PackBitsCodecBound {
         shape: &[NonZeroU64],
     ) -> Result<BytesRepresentation, CodecError> {
         Ok(BytesRepresentation::FixedSize(self.encoded_size(shape)?))
+    }
+
+    fn plans_partial_decode(&self) -> bool {
+        true
+    }
+
+    fn prepare_decode(
+        self: Arc<Self>,
+        source: ByteSource<'static>,
+        shape: &[NonZeroU64],
+        _options: &CodecOptions,
+    ) -> Result<PrepareDecode, CodecError> {
+        Ok(PrepareDecode::Ready(Arc::new(SourceDecoder::new(
+            self, source, shape,
+        ))))
+    }
+
+    fn plan_decode<'a>(
+        self: Arc<Self>,
+        source: ByteSource<'a>,
+        shape: &[NonZeroU64],
+        request: DecodeRequest<'a>,
+        options: &CodecOptions,
+    ) -> Result<Task<'a>, CodecError> {
+        if request.indexer.is_whole(shape) {
+            return plan_decode_whole(self, source, shape, request, options);
+        }
+        request.indexer.validate(shape)?;
+        let num_elements = request.indexer.as_indexer().len();
+        if let TaskTarget::Into(ref target) = request.target
+            && target.num_elements() != num_elements
+        {
+            return Err(
+                InvalidNumberOfElementsError::new(target.num_elements(), num_elements).into(),
+            );
+        }
+        if num_elements == 0 {
+            if let Some(fill_value) = &self.fill_value {
+                return Ok(Task::ready(place_fill_value(
+                    &self.data_type,
+                    fill_value,
+                    request,
+                )?));
+            }
+            return Ok(Task::read(source, SmallVec::new(), move |reads, _| {
+                if matches!(reads, Reads::Missing) {
+                    return Err(CodecError::UndefinedFillValue);
+                }
+                let empty = ArrayBytes::new_flen(Vec::new());
+                match request.target {
+                    TaskTarget::Into(mut target) => {
+                        decode_into_array_bytes_target(&empty, &mut target)?;
+                        Ok(Outcome::done())
+                    }
+                    TaskTarget::Value => Ok(Outcome::Value(TaskValue::Array(empty))),
+                }
+            }));
+        }
+
+        let sizes = self.sizes(shape)?;
+        let element_size_bits = self.element_size_bits;
+        let element_size_bits_usize = usize::try_from(element_size_bits).unwrap();
+        let bit_ranges: Vec<Range<u64>> = request
+            .indexer
+            .as_indexer()
+            .iter_contiguous_byte_ranges(bytemuck::must_cast_slice(shape), element_size_bits_usize)?
+            .collect();
+        let packed_start = sizes.packed.start as u64;
+        let mut byte_ranges: SmallVec<[ByteRange; 1]> = SmallVec::with_capacity(bit_ranges.len());
+        for bit_range in &bit_ranges {
+            let start = packed_start
+                .checked_add(bit_range.start / 8)
+                .ok_or("packbits byte range start overflows u64")?;
+            let end = packed_start
+                .checked_add(bit_range.end.div_ceil(8))
+                .ok_or("packbits byte range end overflows u64")?;
+            byte_ranges.push(ByteRange::FromStart(start, Some(end - start)));
+        }
+
+        let decoded_len_u64 = num_elements
+            .checked_mul(self.data_type_size as u64)
+            .ok_or("the decoded selection size in bytes overflows u64")?;
+        let decoded_len = usize::try_from(decoded_len_u64)
+            .map_err(|_| CodecError::from("the decoded selection size in bytes overflows usize"))?;
+        let data_type_size_dec = self.data_type_size;
+
+        Ok(Task::read(source, byte_ranges, move |reads, _ctx| {
+            let Reads::Present { slices } = reads else {
+                let fill_value = self
+                    .fill_value
+                    .as_ref()
+                    .ok_or(CodecError::UndefinedFillValue)?;
+                return place_fill_value(&self.data_type, fill_value, request);
+            };
+            if slices.len() != bit_ranges.len() {
+                return Err(CodecError::Other(format!(
+                    "expected {} byte ranges from the packbits codec input, got {}",
+                    bit_ranges.len(),
+                    slices.len()
+                )));
+            }
+            let mut bytes_dec: Vec<u8> = Vec::with_capacity(decoded_len);
+            let mut bytes_dec_remaining = &mut bytes_dec.spare_capacity_mut()[..decoded_len];
+            for (packed_elements, bit_range) in std::iter::zip(slices, &bit_ranges) {
+                let expected_packed_len =
+                    usize::try_from(bit_range.end.div_ceil(8) - bit_range.start / 8).unwrap();
+                if packed_elements.len() != expected_packed_len {
+                    return Err(InvalidBytesLengthError::new(
+                        packed_elements.len(),
+                        expected_packed_len,
+                    )
+                    .into());
+                }
+                let run_elements = (bit_range.end - bit_range.start) / element_size_bits;
+                let (bytes_dec_range, remaining) = std::mem::take(&mut bytes_dec_remaining)
+                    .split_at_mut_checked(
+                        usize::try_from(run_elements).unwrap() * data_type_size_dec,
+                    )
+                    .ok_or("the packbits byte ranges exceed the decoded elements")?;
+                bytes_dec_remaining = remaining;
+                let bit_offset = (bit_range.start % 8) as u8;
+                unpack(self.layout, &packed_elements, bit_offset, bytes_dec_range);
+            }
+            if !bytes_dec_remaining.is_empty() {
+                return Err("the packbits byte ranges do not cover the decoded elements".into());
+            }
+            // SAFETY: `unpack` initialised consecutive ranges of the first `decoded_len <= capacity`
+            // elements up to the empty remainder.
+            unsafe { bytes_dec.set_len(decoded_len) };
+            let decoded = ArrayBytes::Fixed(self.components_to_bytes(bytes_dec)?);
+            match request.target {
+                TaskTarget::Into(mut target) => {
+                    decode_into_array_bytes_target(&decoded, &mut target)?;
+                    Ok(Outcome::done())
+                }
+                TaskTarget::Value => Ok(Outcome::Value(TaskValue::Array(decoded))),
+            }
+        })
+        .with_hint(StepHint {
+            compute_bytes: decoded_len_u64,
+        }))
     }
 }
