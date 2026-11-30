@@ -13,10 +13,14 @@ use super::{
     Array, ArrayError, ArraySubsetTraits, AsyncArrayReadOps, AsyncReadableStorageTraits, ChunkGrid,
     CodecOptions, FromArrayBytes, Indexer, recommended_codec_concurrency,
 };
+use crate::array::codec::planned_partial_decoder::{
+    PlannedArrayPartialDecoder, plan_and_drive_decode_async, plan_and_drive_decode_into_async,
+};
 use crate::array::{ArrayBytes, ArraySubset, ChunkShapeTraits};
+use zarrs_codec::plan::ByteSource;
 use zarrs_codec::{
-    ArrayBytesTarget, ArrayToBytesCodecTraits, AsyncArrayPartialDecoderTraits, CodecError,
-    InvalidNumberOfElementsError, copy_fill_value_into,
+    ArrayBytesTarget, AsyncArrayPartialDecoderTraits, CodecError, InvalidNumberOfElementsError,
+    copy_fill_value_into,
 };
 use zarrs_storage::Bytes;
 
@@ -502,14 +506,17 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits + 'static> Array<TStorage> {
 
         let chunk_key = self.chunk_key(chunk_indices)?;
         let storage_transformer = self.async_readable_storage().await?;
-        let input_handle = Arc::new((storage_transformer, chunk_key));
-        let bytes = self
-            .codecs_bound()
-            .async_partial_decoder(input_handle, chunk_shape, options, resources)
-            .await?
-            .partial_decode(indexer, options, resources)
-            .await?
-            .into_owned();
+        let input_handle = (storage_transformer, chunk_key);
+        let bytes = plan_and_drive_decode_async(
+            self.codecs_bound().clone(),
+            ByteSource::external(),
+            &input_handle,
+            chunk_shape,
+            indexer,
+            options,
+            resources,
+        )
+        .await?;
         bytes.validate(indexer.len(), self.data_type())?;
         Ok(bytes)
     }
@@ -560,12 +567,18 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits + 'static> Array<TStorage> {
 
         let chunk_key = self.chunk_key(chunk_indices)?;
         let storage_transformer = self.async_readable_storage().await?;
-        let input_handle = Arc::new((storage_transformer, chunk_key));
-        self.codecs_bound()
-            .async_partial_decoder(input_handle, chunk_shape, options, resources)
-            .await?
-            .partial_decode_into(indexer, output_target, options, resources)
-            .await?;
+        let input_handle = (storage_transformer, chunk_key);
+        plan_and_drive_decode_into_async(
+            self.codecs_bound().clone(),
+            ByteSource::external(),
+            &input_handle,
+            chunk_shape,
+            indexer,
+            output_target,
+            options,
+            resources,
+        )
+        .await?;
         Ok(())
     }
 
@@ -593,15 +606,16 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits + 'static> Array<TStorage> {
         let chunk_key = self.chunk_key(chunk_indices)?;
         let storage_transformer = self.async_readable_storage().await?;
         let input_handle = Arc::new((storage_transformer, chunk_key));
-        Ok(self
-            .codecs_bound()
-            .async_partial_decoder(
+        Ok(Arc::new(
+            PlannedArrayPartialDecoder::prepare_async(
+                self.codecs_bound().clone(),
                 input_handle,
                 &self.chunk_shape(chunk_indices)?,
                 options,
                 resources,
             )
-            .await?)
+            .await?,
+        ))
     }
     /// Helper method to retrieve multiple chunks with variable-length data types (async).
     /// Also handles optional data types with variable-length inner types (including nested optionals).

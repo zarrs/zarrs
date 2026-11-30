@@ -18,13 +18,13 @@ use zarrs_codec::{
     AsyncBytesPartialDecoderTraits,
 };
 use zarrs_data_type::DataType;
-use zarrs_storage::StorageError;
 use zarrs_storage::byte_range::ByteRangeIterator;
+use zarrs_storage::{Bytes, StorageError};
 
 use super::driver;
 
-/// Placeholder handle used when a [`PreparedDecoder`] requires no external I/O.
-struct NoExternalHandle;
+/// Placeholder handle used when a [`PreparedDecoder`] or in-memory task requires no external I/O.
+pub(crate) struct NoExternalHandle;
 
 impl SyncBytesPartialDecoderTraits for NoExternalHandle {
     fn exists(&self) -> Result<bool, StorageError> {
@@ -78,10 +78,42 @@ impl AsyncBytesPartialDecoderTraits for NoExternalHandle {
     }
 }
 
+/// Zero-sized handle representing a known-absent chunk without heap allocation.
+struct MissingExternalHandle;
+
+impl SyncBytesPartialDecoderTraits for MissingExternalHandle {
+    fn exists(&self) -> Result<bool, StorageError> {
+        Ok(false)
+    }
+
+    fn size_held(&self) -> usize {
+        0
+    }
+
+    fn partial_decode_many(
+        &self,
+        _decoded_regions: ByteRangeIterator,
+        _options: &CodecOptions,
+        _resources: &Resources,
+    ) -> Result<Option<Vec<CowBytes<'_>>>, CodecError> {
+        Ok(None)
+    }
+
+    fn supports_partial_decode(&self) -> bool {
+        true
+    }
+}
+
+enum ExternalHandle<H: ?Sized> {
+    None,
+    Missing,
+    Present(Arc<H>),
+}
+
 /// A partial array decoder backed by a reusable [`PreparedDecoder`] and driven via the sans-I/O drivers.
 pub(crate) struct PlannedArrayPartialDecoder<H: ?Sized> {
     prepared: Arc<dyn PreparedDecoder>,
-    input_handle: Option<Arc<H>>,
+    input_handle: ExternalHandle<H>,
     data_type: DataType,
 }
 
@@ -95,7 +127,7 @@ fn expect_prepared_value(value: TaskValue<'_>) -> Result<Arc<dyn PreparedDecoder
     }
 }
 
-fn expect_array_value(value: TaskValue<'_>) -> Result<ArrayBytes<'static>, CodecError> {
+pub(crate) fn expect_array_value(value: TaskValue<'_>) -> Result<ArrayBytes<'static>, CodecError> {
     if let TaskValue::Array(bytes) = value {
         Ok(bytes.into_owned())
     } else {
@@ -103,6 +135,88 @@ fn expect_array_value(value: TaskValue<'_>) -> Result<ArrayBytes<'static>, Codec
             "planned decode produced unexpected task value: {value:?}"
         )))
     }
+}
+
+/// Plan and drive a one-shot synchronous partial decode directly, without building a reusable
+/// [`PreparedDecoder`] facade.
+pub(crate) fn plan_and_drive_decode_sync<H: SyncBytesPartialDecoderTraits + ?Sized>(
+    codec: Arc<dyn ArrayToBytesCodecTraits>,
+    source: ByteSource<'_>,
+    handle: &H,
+    shape: &[NonZeroU64],
+    indexer: &dyn Indexer,
+    options: &CodecOptions,
+    resources: &Resources,
+) -> Result<ArrayBytes<'static>, CodecError> {
+    let request = DecodeRequest {
+        indexer: PlanIndexer::Borrowed(indexer),
+        target: TaskTarget::Value,
+    };
+    let task = codec.plan_decode(source, shape, request, options)?;
+    expect_array_value(driver::drive(task, handle, options, resources)?)
+}
+
+/// Plan and drive a one-shot synchronous partial decode into `output_target` directly.
+#[expect(clippy::too_many_arguments)]
+pub(crate) fn plan_and_drive_decode_into_sync<H: SyncBytesPartialDecoderTraits + ?Sized>(
+    codec: Arc<dyn ArrayToBytesCodecTraits>,
+    source: ByteSource<'_>,
+    handle: &H,
+    shape: &[NonZeroU64],
+    indexer: &dyn Indexer,
+    output_target: &mut ArrayBytesTarget<'_>,
+    options: &CodecOptions,
+    resources: &Resources,
+) -> Result<(), CodecError> {
+    let request = DecodeRequest {
+        indexer: PlanIndexer::Borrowed(indexer),
+        target: TaskTarget::Into(output_target.reborrow()),
+    };
+    let task = codec.plan_decode(source, shape, request, options)?;
+    let _ = driver::drive(task, handle, options, resources)?;
+    Ok(())
+}
+
+/// Plan and drive a one-shot asynchronous partial decode directly, without building a reusable
+/// [`PreparedDecoder`] facade.
+#[cfg(feature = "async")]
+pub(crate) async fn plan_and_drive_decode_async<H: AsyncBytesPartialDecoderTraits + ?Sized>(
+    codec: Arc<dyn ArrayToBytesCodecTraits>,
+    source: ByteSource<'_>,
+    handle: &H,
+    shape: &[NonZeroU64],
+    indexer: &dyn Indexer,
+    options: &CodecOptions,
+    resources: &Resources,
+) -> Result<ArrayBytes<'static>, CodecError> {
+    let request = DecodeRequest {
+        indexer: PlanIndexer::Borrowed(indexer),
+        target: TaskTarget::Value,
+    };
+    let task = codec.plan_decode(source, shape, request, options)?;
+    expect_array_value(driver::async_drive(task, handle, options, resources).await?)
+}
+
+/// Plan and drive a one-shot asynchronous partial decode into `output_target` directly.
+#[cfg(feature = "async")]
+#[expect(clippy::too_many_arguments)]
+pub(crate) async fn plan_and_drive_decode_into_async<H: AsyncBytesPartialDecoderTraits + ?Sized>(
+    codec: Arc<dyn ArrayToBytesCodecTraits>,
+    source: ByteSource<'_>,
+    handle: &H,
+    shape: &[NonZeroU64],
+    indexer: &dyn Indexer,
+    output_target: &mut ArrayBytesTarget<'_>,
+    options: &CodecOptions,
+    resources: &Resources,
+) -> Result<(), CodecError> {
+    let request = DecodeRequest {
+        indexer: PlanIndexer::Borrowed(indexer),
+        target: TaskTarget::Into(output_target.reborrow()),
+    };
+    let task = codec.plan_decode(source, shape, request, options)?;
+    let _ = driver::async_drive(task, handle, options, resources).await?;
+    Ok(())
 }
 
 impl<H: ?Sized> PlannedArrayPartialDecoder<H> {
@@ -114,11 +228,72 @@ impl<H: ?Sized> PlannedArrayPartialDecoder<H> {
         input_handle: Arc<H>,
         data_type: DataType,
     ) -> Self {
-        let input_handle = prepared.needs_external_io().then_some(input_handle);
+        let input_handle = if prepared.needs_external_io() {
+            ExternalHandle::Present(input_handle)
+        } else {
+            ExternalHandle::None
+        };
         Self {
             prepared,
             input_handle,
             data_type,
+        }
+    }
+}
+
+impl PlannedArrayPartialDecoder<NoExternalHandle> {
+    /// Prepare a planned partial decoder over in-memory encoded chunk bytes (or a known-missing
+    /// chunk when `encoded` is `None`).
+    ///
+    /// The returned decoder performs no external I/O and implements both sync and async partial
+    /// decoder traits without extra wrapper allocations.
+    pub(crate) fn prepare_in_memory(
+        codec: Arc<dyn ArrayToBytesCodecTraits>,
+        encoded: Option<Bytes>,
+        shape: &[NonZeroU64],
+        options: &CodecOptions,
+        resources: &Resources,
+    ) -> Result<Self, CodecError> {
+        let data_type = codec.data_type().clone();
+        match encoded {
+            Some(encoded) => {
+                let source = ByteSource::memory(CowBytes::Shared(encoded));
+                let prepared = match codec.prepare_decode(source, shape, options)? {
+                    PrepareDecode::Ready(prepared) => prepared,
+                    PrepareDecode::Plan(task) => expect_prepared_value(driver::drive(
+                        task,
+                        &NoExternalHandle,
+                        options,
+                        resources,
+                    )?)?,
+                };
+                Ok(Self {
+                    prepared,
+                    input_handle: ExternalHandle::None,
+                    data_type,
+                })
+            }
+            None => {
+                let prepared = match codec.prepare_decode(ByteSource::external(), shape, options)? {
+                    PrepareDecode::Ready(prepared) => prepared,
+                    PrepareDecode::Plan(task) => expect_prepared_value(driver::drive(
+                        task,
+                        &MissingExternalHandle,
+                        options,
+                        resources,
+                    )?)?,
+                };
+                let input_handle = if prepared.needs_external_io() {
+                    ExternalHandle::Missing
+                } else {
+                    ExternalHandle::None
+                };
+                Ok(Self {
+                    prepared,
+                    input_handle,
+                    data_type,
+                })
+            }
         }
     }
 }
@@ -194,7 +369,7 @@ where
     fn exists(&self) -> Result<bool, StorageError> {
         if let Some(exists) = self.prepared.exists() {
             Ok(exists)
-        } else if let Some(handle) = &self.input_handle {
+        } else if let ExternalHandle::Present(handle) = &self.input_handle {
             handle.exists()
         } else {
             Ok(false)
@@ -202,7 +377,11 @@ where
     }
 
     fn size_held(&self) -> usize {
-        self.prepared.size_held() + self.input_handle.as_ref().map_or(0, |h| h.size_held())
+        self.prepared.size_held()
+            + match &self.input_handle {
+                ExternalHandle::Present(handle) => handle.size_held(),
+                ExternalHandle::None | ExternalHandle::Missing => 0,
+            }
     }
 
     fn partial_decode(
@@ -217,8 +396,11 @@ where
         };
         let task = self.prepared.clone().plan_decode(request, options)?;
         let value = match &self.input_handle {
-            Some(handle) => driver::drive(task, &**handle, options, resources)?,
-            None => driver::drive(task, &NoExternalHandle, options, resources)?,
+            ExternalHandle::Present(handle) => driver::drive(task, &**handle, options, resources)?,
+            ExternalHandle::Missing => {
+                driver::drive(task, &MissingExternalHandle, options, resources)?
+            }
+            ExternalHandle::None => driver::drive(task, &NoExternalHandle, options, resources)?,
         };
         expect_array_value(value)
     }
@@ -236,16 +418,19 @@ where
         };
         let task = self.prepared.clone().plan_decode(request, options)?;
         let _ = match &self.input_handle {
-            Some(handle) => driver::drive(task, &**handle, options, resources)?,
-            None => driver::drive(task, &NoExternalHandle, options, resources)?,
+            ExternalHandle::Present(handle) => driver::drive(task, &**handle, options, resources)?,
+            ExternalHandle::Missing => {
+                driver::drive(task, &MissingExternalHandle, options, resources)?
+            }
+            ExternalHandle::None => driver::drive(task, &NoExternalHandle, options, resources)?,
         };
         Ok(())
     }
 
     fn supports_partial_decode(&self) -> bool {
         match &self.input_handle {
-            Some(handle) => handle.supports_partial_decode(),
-            None => true,
+            ExternalHandle::Present(handle) => handle.supports_partial_decode(),
+            ExternalHandle::None | ExternalHandle::Missing => true,
         }
     }
 }
@@ -278,7 +463,7 @@ where
     async fn exists(&self) -> Result<bool, StorageError> {
         if let Some(exists) = self.prepared.exists() {
             Ok(exists)
-        } else if let Some(handle) = &self.input_handle {
+        } else if let ExternalHandle::Present(handle) = &self.input_handle {
             handle.exists().await
         } else {
             Ok(false)
@@ -286,7 +471,11 @@ where
     }
 
     fn size_held(&self) -> usize {
-        self.prepared.size_held() + self.input_handle.as_ref().map_or(0, |h| h.size_held())
+        self.prepared.size_held()
+            + match &self.input_handle {
+                ExternalHandle::Present(handle) => handle.size_held(),
+                ExternalHandle::None | ExternalHandle::Missing => 0,
+            }
     }
 
     async fn partial_decode<'a>(
@@ -301,8 +490,13 @@ where
         };
         let task = self.prepared.clone().plan_decode(request, options)?;
         let value = match &self.input_handle {
-            Some(handle) => driver::async_drive(task, &**handle, options, resources).await?,
-            None => driver::async_drive(task, &NoExternalHandle, options, resources).await?,
+            ExternalHandle::Present(handle) => {
+                driver::async_drive(task, &**handle, options, resources).await?
+            }
+            ExternalHandle::Missing => {
+                driver::drive(task, &MissingExternalHandle, options, resources)?
+            }
+            ExternalHandle::None => driver::drive(task, &NoExternalHandle, options, resources)?,
         };
         expect_array_value(value)
     }
@@ -320,16 +514,21 @@ where
         };
         let task = self.prepared.clone().plan_decode(request, options)?;
         let _ = match &self.input_handle {
-            Some(handle) => driver::async_drive(task, &**handle, options, resources).await?,
-            None => driver::async_drive(task, &NoExternalHandle, options, resources).await?,
+            ExternalHandle::Present(handle) => {
+                driver::async_drive(task, &**handle, options, resources).await?
+            }
+            ExternalHandle::Missing => {
+                driver::drive(task, &MissingExternalHandle, options, resources)?
+            }
+            ExternalHandle::None => driver::drive(task, &NoExternalHandle, options, resources)?,
         };
         Ok(())
     }
 
     fn supports_partial_decode(&self) -> bool {
         match &self.input_handle {
-            Some(handle) => handle.supports_partial_decode(),
-            None => true,
+            ExternalHandle::Present(handle) => handle.supports_partial_decode(),
+            ExternalHandle::None | ExternalHandle::Missing => true,
         }
     }
 }

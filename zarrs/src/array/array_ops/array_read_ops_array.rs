@@ -12,12 +12,16 @@ use super::{
     SyncArrayReadOps, SyncReadableStorageTraits, recommended_codec_concurrency,
 };
 use crate::IntoConcurrentLimitIterator;
+use crate::array::codec::planned_partial_decoder::{
+    PlannedArrayPartialDecoder, plan_and_drive_decode_into_sync, plan_and_drive_decode_sync,
+};
 use crate::array::{ArrayBytes, ArraySubset, ChunkShapeTraits};
 #[cfg(not(target_arch = "wasm32"))]
 use rayon::iter::ParallelIterator;
+use zarrs_codec::plan::ByteSource;
 use zarrs_codec::{
-    ArrayBytesTarget, ArrayToBytesCodecTraits, InvalidNumberOfElementsError,
-    SyncArrayPartialDecoderTraits, copy_fill_value_into,
+    ArrayBytesTarget, InvalidNumberOfElementsError, SyncArrayPartialDecoderTraits,
+    copy_fill_value_into,
 };
 use zarrs_storage::Bytes;
 
@@ -456,11 +460,16 @@ impl<TStorage: ?Sized + SyncReadableStorageTraits + 'static> Array<TStorage> {
         let bytes = {
             let chunk_key = self.chunk_key(chunk_indices)?;
             let storage_transformer = self.readable_storage()?;
-            let input_handle = Arc::new((storage_transformer, chunk_key));
-            self.codecs_bound()
-                .partial_decoder(input_handle, chunk_shape, options, resources)?
-                .partial_decode(indexer, options, resources)?
-                .into_owned()
+            let input_handle = (storage_transformer, chunk_key);
+            plan_and_drive_decode_sync(
+                self.codecs_bound().clone(),
+                ByteSource::external(),
+                &input_handle,
+                chunk_shape,
+                indexer,
+                options,
+                resources,
+            )?
         };
         bytes.validate(indexer.len(), self.data_type())?;
         Ok(bytes)
@@ -509,10 +518,17 @@ impl<TStorage: ?Sized + SyncReadableStorageTraits + 'static> Array<TStorage> {
 
         let chunk_key = self.chunk_key(chunk_indices)?;
         let storage_transformer = self.readable_storage()?;
-        let input_handle = Arc::new((storage_transformer, chunk_key));
-        self.codecs_bound()
-            .partial_decoder(input_handle, chunk_shape, options, resources)?
-            .partial_decode_into(indexer, output_target, options, resources)?;
+        let input_handle = (storage_transformer, chunk_key);
+        plan_and_drive_decode_into_sync(
+            self.codecs_bound().clone(),
+            ByteSource::external(),
+            &input_handle,
+            chunk_shape,
+            indexer,
+            output_target,
+            options,
+            resources,
+        )?;
         Ok(())
     }
 
@@ -540,12 +556,13 @@ impl<TStorage: ?Sized + SyncReadableStorageTraits + 'static> Array<TStorage> {
         let chunk_key = self.chunk_key(chunk_indices)?;
         let storage_transformer = self.readable_storage()?;
         let input_handle = Arc::new((storage_transformer, chunk_key));
-        Ok(self.codecs_bound().partial_decoder(
+        Ok(Arc::new(PlannedArrayPartialDecoder::prepare_sync(
+            self.codecs_bound().clone(),
             input_handle,
             &self.chunk_shape(chunk_indices)?,
             options,
             resources,
-        )?)
+        )?))
     }
 
     /// Helper method to retrieve multiple chunks with variable-length data types.
