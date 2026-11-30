@@ -72,6 +72,7 @@ pub use bytes_to_bytes::zstd::*;
 /// The API is mostly useful to implementors of custom codecs.
 /// Users can import less used types (e.g. errors) from this crate if needed.
 pub use zarrs_codec as api;
+pub use zarrs_codec::{plan, stream};
 
 /// Returns the default array-to-bytes codec for a given data type.
 ///

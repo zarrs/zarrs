@@ -114,5 +114,8 @@ version = "0.3.21"
 [workspace.dependencies.paste]
 version = "1.0.15"
 
+[workspace.dependencies.smallvec]
+version = "1.13"
+
 [workspace.dependencies.thiserror]
 version = "2.0.12"

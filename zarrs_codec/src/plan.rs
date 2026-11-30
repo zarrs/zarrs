@@ -1,0 +1,18 @@
+//! Pure sans-I/O task protocol for planned codec execution.
+//!
+//! Codecs describe partial reads (and later writes) as composable [`Task`] values over
+//! [`ByteSource`] windows without touching storage traits, async runtimes, or thread pools.
+//! Built-in or external drivers step tasks via [`Task::into_step`] and [`DeferredStep::run`].
+
+pub mod decode;
+pub mod source;
+pub mod task;
+
+pub use decode::{
+    DecodeRequest, PlanIndexer, TaskTarget, decode_whole, is_whole_chunk, place_fill_value,
+    plan_decode_whole, whole_chunk_hint,
+};
+pub use source::{ByteSource, ByteSourceKind, ResolvedRange};
+pub use task::{
+    ComputeCtx, DeferredStep, Outcome, ReadIntent, Reads, StepHint, Task, TaskStep, TaskValue,
+};
