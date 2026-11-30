@@ -188,7 +188,7 @@ fn get_transposed_indexer(
     order: &[usize],
     shape: &[NonZeroU64],
     indexer: &dyn Indexer,
-) -> Result<impl Indexer, CodecError> {
+) -> Result<impl Indexer + use<>, CodecError> {
     // Permuting an out-of-bounds index yields an index that is out-of-bounds of the permuted
     // shape, but it is reported in encoded coordinates. Validate here for a useful error.
     indexer.validate(bytemuck::must_cast_slice(shape))?;

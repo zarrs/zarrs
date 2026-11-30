@@ -123,6 +123,46 @@ where
 
 type ComputeFn<'a> = Box<dyn ComputeFnBox<'a> + 'a>;
 
+/// Object-safe wrapper around a `FnOnce` value mapper that respects [`MaybeSend`].
+trait MapFnBox<'a>: MaybeSend {
+    fn call(self: Box<Self>, value: TaskValue<'a>) -> TaskValue<'a>;
+}
+
+impl<'a, F> MapFnBox<'a> for F
+where
+    F: FnOnce(TaskValue<'a>) -> TaskValue<'a> + MaybeSend + 'a,
+{
+    fn call(self: Box<Self>, value: TaskValue<'a>) -> TaskValue<'a> {
+        (*self)(value)
+    }
+}
+
+type MapFn<'a> = Box<dyn MapFnBox<'a> + 'a>;
+
+/// Object-safe wrapper around a fallible `FnOnce` post-step continuation that respects [`MaybeSend`].
+trait AndThenFnBox<'a>: MaybeSend {
+    fn call(
+        self: Box<Self>,
+        value: TaskValue<'a>,
+        ctx: &ComputeCtx,
+    ) -> Result<TaskValue<'a>, CodecError>;
+}
+
+impl<'a, F> AndThenFnBox<'a> for F
+where
+    F: FnOnce(TaskValue<'a>, &ComputeCtx) -> Result<TaskValue<'a>, CodecError> + MaybeSend + 'a,
+{
+    fn call(
+        self: Box<Self>,
+        value: TaskValue<'a>,
+        ctx: &ComputeCtx,
+    ) -> Result<TaskValue<'a>, CodecError> {
+        (*self)(value, ctx)
+    }
+}
+
+type AndThenFn<'a> = Box<dyn AndThenFnBox<'a> + 'a>;
+
 /// A deferred sans-I/O step exposing everything a built-in or external driver needs.
 pub struct DeferredStep<'a> {
     source: Option<ByteSource<'a>>,
@@ -247,6 +287,90 @@ impl<'a> Task<'a> {
         self
     }
 
+    /// Transform the terminal [`TaskValue`] produced by this task.
+    ///
+    /// Runs inline with zero heap allocation when this task is already [`Ready`](TaskStep::Ready)
+    /// with [`Outcome::Value`].
+    #[must_use]
+    pub fn map(self, f: impl FnOnce(TaskValue<'a>) -> TaskValue<'a> + MaybeSend + 'a) -> Self {
+        match self.0 {
+            TaskStep::Ready(Outcome::Value(value)) => Self::value(f(value)),
+            other => Self(other).map_boxed(Box::new(f)),
+        }
+    }
+
+    fn map_boxed(self, f: MapFn<'a>) -> Self {
+        match self.0 {
+            TaskStep::Ready(Outcome::Value(value)) => Self::value(f.call(value)),
+            TaskStep::Ready(Outcome::Next(next)) => {
+                Self::ready(Outcome::Next(Box::new((*next).map_boxed(f))))
+            }
+            TaskStep::Deferred(step) => {
+                let DeferredStep {
+                    source,
+                    intent,
+                    hint,
+                    compute,
+                } = step;
+                Self(TaskStep::Deferred(DeferredStep {
+                    source,
+                    intent,
+                    hint,
+                    compute: Box::new(move |reads: Reads<'a>, ctx: &ComputeCtx| {
+                        match compute.call(reads, ctx)? {
+                            Outcome::Value(value) => Ok(Outcome::Value(f.call(value))),
+                            Outcome::Next(next) => {
+                                Ok(Outcome::Next(Box::new((*next).map_boxed(f))))
+                            }
+                        }
+                    }),
+                }))
+            }
+        }
+    }
+
+    /// Attach a fallible post-step continuation executed with [`ComputeCtx`] once this task yields
+    /// its terminal [`TaskValue`] (after any [`Outcome::Next`] trampolines complete).
+    #[must_use]
+    pub fn and_then(
+        self,
+        f: impl FnOnce(TaskValue<'a>, &ComputeCtx) -> Result<TaskValue<'a>, CodecError> + MaybeSend + 'a,
+    ) -> Self {
+        self.and_then_boxed(Box::new(f))
+    }
+
+    fn and_then_boxed(self, f: AndThenFn<'a>) -> Self {
+        match self.0 {
+            TaskStep::Ready(Outcome::Value(value)) => {
+                Self::compute(move |ctx| f.call(value, ctx).map(Outcome::Value))
+            }
+            TaskStep::Ready(Outcome::Next(next)) => {
+                Self::ready(Outcome::Next(Box::new((*next).and_then_boxed(f))))
+            }
+            TaskStep::Deferred(step) => {
+                let DeferredStep {
+                    source,
+                    intent,
+                    hint,
+                    compute,
+                } = step;
+                Self(TaskStep::Deferred(DeferredStep {
+                    source,
+                    intent,
+                    hint,
+                    compute: Box::new(move |reads: Reads<'a>, ctx: &ComputeCtx| {
+                        match compute.call(reads, ctx)? {
+                            Outcome::Value(value) => f.call(value, ctx).map(Outcome::Value),
+                            Outcome::Next(next) => {
+                                Ok(Outcome::Next(Box::new((*next).and_then_boxed(f))))
+                            }
+                        }
+                    }),
+                }))
+            }
+        }
+    }
+
     /// Decompose this task into its next [`TaskStep`] for execution by a driver.
     #[must_use]
     pub fn into_step(self) -> TaskStep<'a> {
@@ -326,5 +450,48 @@ mod tests {
         };
         assert!(step.needs_external_io());
         assert!(step.source().is_some_and(ByteSource::is_external));
+    }
+
+    #[test]
+    fn map_and_and_then_propagate_across_next() {
+        let ctx = ComputeCtx::new(ComputeResources::default());
+
+        let task = Task::value(TaskValue::Bytes(CowBytes::from(vec![1u8, 2]))).map(|v| {
+            let TaskValue::Bytes(b) = v else {
+                panic!("expected Bytes");
+            };
+            TaskValue::Bytes(CowBytes::from(b.iter().map(|x| x + 10).collect::<Vec<_>>()))
+        });
+        let TaskStep::Ready(Outcome::Value(TaskValue::Bytes(b))) = task.into_step() else {
+            panic!("expected Ready(Value)");
+        };
+        assert_eq!(b.as_ref(), &[11, 12]);
+
+        let mut task = Task::compute(|_| {
+            Ok(Outcome::Next(Box::new(Task::compute(|_| {
+                Ok(Outcome::Value(TaskValue::Bytes(CowBytes::from(vec![5u8]))))
+            }))))
+        })
+        .and_then(|v, _| {
+            let TaskValue::Bytes(b) = v else {
+                panic!("expected Bytes");
+            };
+            Ok(TaskValue::Bytes(CowBytes::from(vec![b[0] * 3])))
+        });
+
+        let result = loop {
+            let outcome = match task.into_step() {
+                TaskStep::Ready(o) => o,
+                TaskStep::Deferred(s) => s.run(Reads::Missing, &ctx).unwrap(),
+            };
+            match outcome {
+                Outcome::Value(v) => break v,
+                Outcome::Next(next) => task = *next,
+            }
+        };
+        let TaskValue::Bytes(b) = result else {
+            panic!("expected Bytes");
+        };
+        assert_eq!(b.as_ref(), &[15]);
     }
 }

@@ -276,11 +276,54 @@ impl<'a> ArrayBytesTarget<'a> {
         self.map_views(&mut |view| view.reshaped(shape))
     }
 
+    /// Permute the dimensions of this target in place, keeping its lifetime.
+    ///
+    /// Returns `false` without modifying this target if `order` is not a permutation of its dimensions.
+    #[must_use]
+    pub fn permute_axes_in_place(&mut self, order: &[usize]) -> bool {
+        let dims = self.data_view().shape().len();
+        if dims != order.len()
+            || order
+                .iter()
+                .enumerate()
+                .any(|(i, &axis)| axis >= dims || order[..i].contains(&axis))
+        {
+            return false;
+        }
+        self.apply_in_place(&mut |view| view.permute_axes_in_place(order))
+    }
+
+    /// Reshape this target in place to `shape` in C order, keeping its lifetime.
+    ///
+    /// Returns `false` without modifying this target if it cannot be reshaped to `shape`.
+    #[must_use]
+    pub fn reshape_in_place(&mut self, shape: &[u64]) -> bool {
+        let can_reshape = match self {
+            Self::Fixed(data) => return data.reshape_in_place(shape),
+            Self::Optional(optional) => optional.mask.reshaped(shape).is_some(),
+        };
+        if !can_reshape {
+            return false;
+        }
+        self.apply_in_place(&mut |view| view.reshape_in_place(shape))
+    }
+
     /// Reborrow this target with a shorter lifetime.
     #[must_use]
     pub fn reborrow(&mut self) -> ArrayBytesTarget<'_> {
         self.map_views(&mut |view| Some(view.reborrow()))
             .expect("reborrow is infallible")
+    }
+
+    /// Apply an in-place view transform to the data view and every optional mask view.
+    fn apply_in_place(
+        &mut self,
+        f: &mut impl FnMut(&mut ArrayBytesFixedDisjointView<'a>) -> bool,
+    ) -> bool {
+        match self {
+            Self::Fixed(data) => f(data),
+            Self::Optional(optional) => f(&mut optional.mask) && optional.data.apply_in_place(f),
+        }
     }
 
     /// Apply `f` to the data view and every mask view, returning [`None`] if it returns [`None`] for any.

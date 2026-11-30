@@ -4,13 +4,15 @@ use std::num::NonZeroU64;
 use std::ops::Deref;
 use std::sync::Arc;
 
+use maybe_send_sync::MaybeSend;
 use smallvec::SmallVec;
 use zarrs_chunk_grid::{ArraySubset, Indexer, IndexerError};
 use zarrs_data_type::{DataType, FillValue};
+use zarrs_metadata::ChunkShape;
 use zarrs_storage::byte_range::ByteRange;
 
 use super::source::ByteSource;
-use super::task::{Outcome, Reads, StepHint, Task, TaskValue};
+use super::task::{ComputeCtx, Outcome, Reads, StepHint, Task, TaskValue};
 use crate::{
     ArrayBytes, ArrayBytesTarget, ArrayToBytesCodecTraits, BytesDecodeInput, CodecError,
     CodecOptions, ComputeResources, InvalidNumberOfElementsError, copy_fill_value_into,
@@ -117,6 +119,112 @@ pub struct DecodeRequest<'a> {
     pub indexer: PlanIndexer<'a>,
     /// Where to place the decoded elements.
     pub target: TaskTarget<'a>,
+}
+
+/// Object-safe wrapper around a post-decode closure for [`ArrayToArrayDecodePlan::Mapped`].
+trait MappedDecodeFnBox<'a>: MaybeSend {
+    fn call(
+        self: Box<Self>,
+        encoded: ArrayBytes<'a>,
+        options: &CodecOptions,
+        ctx: &ComputeCtx,
+    ) -> Result<Outcome<'a>, CodecError>;
+}
+
+impl<'a, F> MappedDecodeFnBox<'a> for F
+where
+    F: FnOnce(ArrayBytes<'a>, &CodecOptions, &ComputeCtx) -> Result<Outcome<'a>, CodecError>
+        + MaybeSend
+        + 'a,
+{
+    fn call(
+        self: Box<Self>,
+        encoded: ArrayBytes<'a>,
+        options: &CodecOptions,
+        ctx: &ComputeCtx,
+    ) -> Result<Outcome<'a>, CodecError> {
+        (*self)(encoded, options, ctx)
+    }
+}
+
+/// Post-decode transformation for [`ArrayToArrayDecodePlan::Mapped`].
+pub struct MappedDecodeFn<'a>(Box<dyn MappedDecodeFnBox<'a> + 'a>);
+
+impl std::fmt::Debug for MappedDecodeFn<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("MappedDecodeFn(..)")
+    }
+}
+
+impl<'a> MappedDecodeFn<'a> {
+    /// Wrap a post-decode closure.
+    #[must_use]
+    pub fn new(
+        f: impl FnOnce(ArrayBytes<'a>, &CodecOptions, &ComputeCtx) -> Result<Outcome<'a>, CodecError>
+        + MaybeSend
+        + 'a,
+    ) -> Self {
+        Self(Box::new(f))
+    }
+
+    /// Invoke the post-decode transformation on the inner codec's decoded `encoded` array bytes.
+    ///
+    /// # Errors
+    /// Returns a [`CodecError`] if the transformation fails.
+    pub fn call(
+        self,
+        encoded: ArrayBytes<'a>,
+        options: &CodecOptions,
+        ctx: &ComputeCtx,
+    ) -> Result<Outcome<'a>, CodecError> {
+        self.0.call(encoded, options, ctx)
+    }
+}
+
+/// How an array-to-array codec maps a partial decode request onto its encoded (inner) array.
+#[derive(Debug)]
+pub enum ArrayToArrayDecodePlan<'a> {
+    /// Safe default: decode the entire encoded chunk, run this codec's full decode, and extract `request`.
+    Whole(DecodeRequest<'a>),
+    /// Forward the mapped request directly to the inner codec with zero post-step.
+    PassThrough(DecodeRequest<'a>),
+    /// Fetch `encoded_indexer` as a value from the inner codec, then run this codec's `decode` /
+    /// `decode_into` with `decoded_shape` into `target`.
+    Subarray {
+        /// Element selection in the encoded array.
+        encoded_indexer: PlanIndexer<'a>,
+        /// Decoded shape of the subarray corresponding to `encoded_indexer`.
+        decoded_shape: ChunkShape,
+        /// Destination for the decoded subarray.
+        target: TaskTarget<'a>,
+    },
+    /// Fetch `encoded_indexer` as a value from the inner codec, then run a custom post-decode step.
+    Mapped {
+        /// Element selection in the encoded array.
+        encoded_indexer: PlanIndexer<'a>,
+        /// Post-decode step producing the final [`Outcome`].
+        decode: MappedDecodeFn<'a>,
+    },
+}
+
+impl<'a> ArrayToArrayDecodePlan<'a> {
+    /// Construct [`ArrayToArrayDecodePlan::Mapped`] from `encoded_indexer` and a post-decode closure.
+    #[must_use]
+    pub fn mapped(
+        encoded_indexer: PlanIndexer<'a>,
+        decode: impl FnOnce(
+            ArrayBytes<'a>,
+            &CodecOptions,
+            &ComputeCtx,
+        ) -> Result<Outcome<'a>, CodecError>
+        + MaybeSend
+        + 'a,
+    ) -> Self {
+        Self::Mapped {
+            encoded_indexer,
+            decode: MappedDecodeFn::new(decode),
+        }
+    }
 }
 
 /// Returns `true` if `indexer` selects every element of a chunk with `shape` in C order.

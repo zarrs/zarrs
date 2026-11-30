@@ -305,6 +305,89 @@ impl ArrayToArrayCodecTraits for TransposeCodecBound {
         target.permuted_axes(&self.order.0)
     }
 
+    fn plans_partial_decode(&self) -> bool {
+        true
+    }
+
+    fn plan_decode_request<'a>(
+        &self,
+        shape: &[NonZeroU64],
+        request: zarrs_codec::plan::DecodeRequest<'a>,
+    ) -> Result<zarrs_codec::plan::ArrayToArrayDecodePlan<'a>, CodecError> {
+        use zarrs_codec::plan::{ArrayToArrayDecodePlan, DecodeRequest, PlanIndexer, TaskTarget};
+
+        self.validate(shape)?;
+        request.indexer.validate(shape)?;
+
+        if let Some(subset) = request.indexer.as_array_subset() {
+            let transposed_subset = get_transposed_array_subset(&self.order.0, shape, subset)?;
+            let sub_shape = subset.shape();
+            let order_is_identity = {
+                let mut prev = None;
+                let mut identity = true;
+                for &axis in &self.order.0 {
+                    if sub_shape[axis] > 1 {
+                        if let Some(p) = prev
+                            && axis < p
+                        {
+                            identity = false;
+                            break;
+                        }
+                        prev = Some(axis);
+                    }
+                }
+                identity
+            };
+            if subset.is_empty() || order_is_identity {
+                return Ok(ArrayToArrayDecodePlan::PassThrough(DecodeRequest {
+                    indexer: PlanIndexer::Subset(transposed_subset),
+                    target: request.target,
+                }));
+            }
+            let target = match request.target {
+                TaskTarget::Into(mut target) => {
+                    if target.num_elements() != subset.num_elements() {
+                        return Err(zarrs_codec::InvalidNumberOfElementsError::new(
+                            target.num_elements(),
+                            subset.num_elements(),
+                        )
+                        .into());
+                    }
+                    if (target.shape() == sub_shape.as_ref()
+                        || target.reshape_in_place(sub_shape.as_ref()))
+                        && target.permute_axes_in_place(&self.order.0)
+                    {
+                        return Ok(ArrayToArrayDecodePlan::PassThrough(DecodeRequest {
+                            indexer: PlanIndexer::Subset(transposed_subset),
+                            target: TaskTarget::Into(target),
+                        }));
+                    }
+                    TaskTarget::Into(target)
+                }
+                TaskTarget::Value => TaskTarget::Value,
+            };
+            let decoded_shape: ChunkShape = sub_shape
+                .iter()
+                .map(|&d| {
+                    NonZeroU64::new(d)
+                        .ok_or_else(|| CodecError::Other("unexpected zero subset dim".to_string()))
+                })
+                .collect::<Result<_, _>>()?;
+            Ok(ArrayToArrayDecodePlan::Subarray {
+                encoded_indexer: PlanIndexer::Subset(transposed_subset),
+                decoded_shape,
+                target,
+            })
+        } else {
+            let transposed =
+                super::get_transposed_indexer(&self.order.0, shape, request.indexer.as_indexer())?;
+            Ok(ArrayToArrayDecodePlan::PassThrough(DecodeRequest {
+                indexer: PlanIndexer::Shared(Arc::new(transposed)),
+                target: request.target,
+            }))
+        }
+    }
+
     fn partial_decoder(
         self: Arc<Self>,
         input_handle: Arc<dyn SyncArrayPartialDecoderTraits>,

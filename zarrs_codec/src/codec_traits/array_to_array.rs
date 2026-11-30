@@ -345,6 +345,22 @@ pub trait ArrayToArrayCodecTraits: ArrayToArrayCodecGeometryTraits + core::fmt::
         None
     }
 
+    /// Map a partial decode `request` for chunks of decoded `shape` onto the encoded array.
+    ///
+    /// The default implementation returns [`crate::plan::ArrayToArrayDecodePlan::Whole`], causing the chain to
+    /// decode the whole encoded chunk before extracting the requested elements.
+    ///
+    /// # Errors
+    /// Returns a [`CodecError`] if `request` is incompatible with `shape` or mapping fails.
+    fn plan_decode_request<'a>(
+        &self,
+        shape: &[NonZeroU64],
+        request: crate::plan::DecodeRequest<'a>,
+    ) -> Result<crate::plan::ArrayToArrayDecodePlan<'a>, CodecError> {
+        let _ = shape;
+        Ok(crate::plan::ArrayToArrayDecodePlan::Whole(request))
+    }
+
     #[doc(hidden)]
     fn plans_partial_decode(&self) -> bool {
         false
