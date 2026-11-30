@@ -17,6 +17,13 @@ pub enum SourceStep {
     /// Read the outer source whole and decode it into an in-memory [`ByteSource`](crate::plan::ByteSource).
     #[default]
     Materialize,
+    /// Strip fixed `prefix` and `suffix` framing bytes without reading or validating them (e.g. checksums).
+    Strip {
+        /// Number of leading bytes to exclude.
+        prefix: u64,
+        /// Number of trailing bytes to exclude.
+        suffix: u64,
+    },
 }
 
 /// Traits for bytes to bytes codecs.

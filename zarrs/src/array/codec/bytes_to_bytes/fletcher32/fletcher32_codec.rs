@@ -101,6 +101,17 @@ impl BytesToBytesCodecTraits for Fletcher32Codec {
         self as Arc<dyn BytesToBytesCodecTraits>
     }
 
+    fn source_step(&self) -> zarrs_codec::SourceStep {
+        zarrs_codec::SourceStep::Strip {
+            prefix: 0,
+            suffix: CHECKSUM_SIZE as u64,
+        }
+    }
+
+    fn plans_partial_decode(&self) -> bool {
+        true
+    }
+
     fn recommended_concurrency(
         &self,
         _decoded_representation: &BytesRepresentation,

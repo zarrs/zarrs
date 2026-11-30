@@ -523,23 +523,23 @@ impl CodecChainBound {
     /// codec that requires materializing or decoding the full input.
     fn fold_b2b_source<'a>(
         &self,
-        source: ByteSource<'a>,
+        mut source: ByteSource<'a>,
         inner_shape: &[NonZeroU64],
     ) -> Result<FoldedB2B<'a>, CodecError> {
         if self.bytes_to_bytes.is_empty() {
             return Ok(FoldedB2B::Direct(source));
         }
         let bytes_representations = self.get_bytes_representations(inner_shape)?;
-        if let Some(idx) = self.bytes_to_bytes.len().checked_sub(1) {
-            let _ = matches!(
-                self.bytes_to_bytes[idx].source_step(),
-                SourceStep::Materialize
-            );
-            return Ok(FoldedB2B::ReadAndFold {
-                source,
-                bytes_representations,
-                from_idx: idx,
-            });
+        for idx in (0..self.bytes_to_bytes.len()).rev() {
+            if let SourceStep::Strip { prefix, suffix } = self.bytes_to_bytes[idx].source_step() {
+                source = source.strip(prefix, suffix)?;
+            } else {
+                return Ok(FoldedB2B::ReadAndFold {
+                    source,
+                    bytes_representations,
+                    from_idx: idx,
+                });
+            }
         }
         Ok(FoldedB2B::Direct(source))
     }
@@ -548,20 +548,44 @@ impl CodecChainBound {
     /// in-memory [`ByteSource`].
     fn finish_b2b_fold<'a>(
         &self,
-        raw: CowBytes<'a>,
+        mut bytes: CowBytes<'a>,
         bytes_representations: &[BytesRepresentation],
         from_idx: usize,
         options: &CodecOptions,
         resources: &ComputeResources,
     ) -> Result<ByteSource<'a>, CodecError> {
-        let decoded = self.decode_bytes_to_bytes(
-            raw,
-            bytes_representations,
-            0..from_idx + 1,
-            options,
-            resources,
-        )?;
-        Ok(ByteSource::memory(decoded))
+        let mut idx = from_idx;
+        loop {
+            if let SourceStep::Strip { prefix, suffix } = self.bytes_to_bytes[idx].source_step() {
+                let len = bytes.len() as u64;
+                let stripped_len = prefix
+                    .checked_add(suffix)
+                    .and_then(|strip| len.checked_sub(strip))
+                    .ok_or_else(|| {
+                        CodecError::InvalidByteRangeError(
+                            zarrs_storage::byte_range::InvalidByteRangeError::new(
+                                ByteRange::FromStart(prefix, None),
+                                len,
+                            ),
+                        )
+                    })?;
+                let start = usize::try_from(prefix).unwrap();
+                let end = usize::try_from(prefix + stripped_len).unwrap();
+                bytes = bytes.slice(start..end);
+            } else {
+                bytes = self.bytes_to_bytes[idx].decode(
+                    bytes,
+                    &bytes_representations[idx],
+                    options,
+                    resources,
+                )?;
+            }
+            if idx == 0 {
+                break;
+            }
+            idx -= 1;
+        }
+        Ok(ByteSource::memory(bytes))
     }
 
     #[cfg(test)]

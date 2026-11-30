@@ -151,7 +151,6 @@ mod tests {
             let codec =
                 Arc::new(Adler32Codec::new_with_configuration(&codec_configuration).unwrap());
 
-            let decoded_len = bytes.len();
             let encoded = codec
                 .encode(
                     CowBytes::from(bytes.clone()),
@@ -161,8 +160,9 @@ mod tests {
                 .unwrap();
             let decoded_region = crate::array::ArraySubset::new_with_ranges(&[3..5]);
             let input_handle = Arc::new(encoded);
+            let expected_size_held = input_handle.len();
             let partial_decoder = crate::array::codec::test_helpers::b2b_partial_decoder(
-                codec,
+                codec.clone(),
                 crate::array::data_type::uint8(),
                 Some(crate::array::FillValue::from(0u8)),
                 input_handle,
@@ -171,7 +171,7 @@ mod tests {
                 &Resources::default(),
             )
             .unwrap();
-            assert_eq!(partial_decoder.size_held(), decoded_len);
+            assert_eq!(partial_decoder.size_held(), expected_size_held);
             let decoded_partial_chunk = partial_decoder
                 .partial_decode(
                     &decoded_region,
@@ -182,6 +182,30 @@ mod tests {
                 .into_fixed()
                 .unwrap();
             assert_eq!(decoded_partial_chunk.as_ref(), &[3, 4]);
+
+            // Corrupt chunk shorter than checksum size fails cleanly without underflow.
+            for short_len in 0..4usize {
+                let short_handle = Arc::new(CowBytes::from(vec![0u8; short_len]));
+                let short_decoder = crate::array::codec::test_helpers::b2b_partial_decoder(
+                    codec.clone(),
+                    crate::array::data_type::uint8(),
+                    Some(crate::array::FillValue::from(0u8)),
+                    short_handle,
+                    &shape,
+                    &CodecOptions::default(),
+                    &Resources::default(),
+                )
+                .unwrap();
+                assert!(
+                    short_decoder
+                        .partial_decode(
+                            &decoded_region,
+                            &CodecOptions::default(),
+                            &Resources::default(),
+                        )
+                        .is_err()
+                );
+            }
         }
     }
 

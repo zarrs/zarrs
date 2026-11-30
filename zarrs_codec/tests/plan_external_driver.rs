@@ -4,9 +4,9 @@
 //! touching any storage trait or async runtime.
 
 use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
 use std::num::NonZeroU64;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use smallvec::SmallVec;
 use unsafe_cell_slice::UnsafeCellSlice;
@@ -26,16 +26,31 @@ use zarrs_data_type::{
 };
 use zarrs_storage::byte_range::{ByteRange, InvalidByteRangeError};
 
-/// Counting global allocator used to assert `TaskStep::Ready` performs zero heap allocations.
+/// Counting global allocator used to assert `TaskStep::Ready` performs zero heap allocations on the calling thread.
 struct CountingAlloc;
 
-static ALLOC_COUNT: AtomicUsize = AtomicUsize::new(0);
-static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+thread_local! {
+    static COUNTING: Cell<bool> = const { Cell::new(false) };
+    static THREAD_ALLOCS: Cell<usize> = const { Cell::new(0) };
+}
+
+fn count_allocs<R>(f: impl FnOnce() -> R) -> (R, usize) {
+    THREAD_ALLOCS.with(|c| c.set(0));
+    COUNTING.with(|c| c.set(true));
+    let result = f();
+    COUNTING.with(|c| c.set(false));
+    let allocs = THREAD_ALLOCS.with(Cell::get);
+    (result, allocs)
+}
 
 // SAFETY: delegates directly to the system allocator.
 unsafe impl GlobalAlloc for CountingAlloc {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        ALLOC_COUNT.fetch_add(1, Ordering::Relaxed);
+        let _ = COUNTING.try_with(|c| {
+            if c.get() {
+                let _ = THREAD_ALLOCS.try_with(|n| n.set(n.get() + 1));
+            }
+        });
         unsafe { System.alloc(layout) }
     }
 
@@ -117,24 +132,23 @@ fn drive_in_memory<'a>(
 
 #[test]
 fn ready_tasks_allocate_nothing() {
-    let _guard = TEST_LOCK.lock().unwrap();
     let ctx = ComputeCtx::new(ComputeResources::default());
 
-    let before = ALLOC_COUNT.load(Ordering::Relaxed);
-    let task = Task::done();
-    let (value, reads) = drive_in_memory(task, None, &ctx).unwrap();
-    let after = ALLOC_COUNT.load(Ordering::Relaxed);
+    let ((value, reads), allocs) = count_allocs(|| {
+        let task = Task::done();
+        drive_in_memory(task, None, &ctx).unwrap()
+    });
     assert!(matches!(value, TaskValue::None));
     assert_eq!(reads, 0);
-    assert_eq!(after - before, 0, "Task::done must not heap allocate");
+    assert_eq!(allocs, 0, "Task::done must not heap allocate");
 
     let raw = [1u8, 2, 3, 4];
-    let before = ALLOC_COUNT.load(Ordering::Relaxed);
-    let task = Task::value(TaskValue::Bytes(CowBytes::Borrowed(&raw)));
-    let (value, reads) = drive_in_memory(task, None, &ctx).unwrap();
-    let after = ALLOC_COUNT.load(Ordering::Relaxed);
+    let ((value, reads), allocs) = count_allocs(|| {
+        let task = Task::value(TaskValue::Bytes(CowBytes::Borrowed(&raw)));
+        drive_in_memory(task, None, &ctx).unwrap()
+    });
     assert_eq!(reads, 0);
-    assert_eq!(after - before, 0, "Task::value must not heap allocate");
+    assert_eq!(allocs, 0, "Task::value must not heap allocate");
     let TaskValue::Bytes(bytes) = value else {
         panic!("expected Bytes");
     };
@@ -143,7 +157,6 @@ fn ready_tasks_allocate_nothing() {
 
 #[test]
 fn external_driver_steps_reads_compute_and_deep_trampoline() {
-    let _guard = TEST_LOCK.lock().unwrap();
     let ctx = ComputeCtx::new(ComputeResources::default());
     let data: Vec<u8> = (0u8..32).collect();
 
@@ -336,7 +349,6 @@ impl FixedDataTypeTraits for FixedTestDataType {
 
 #[test]
 fn default_plan_decode_whole_works_through_external_driver() {
-    let _guard = TEST_LOCK.lock().unwrap();
     let codec = Arc::new(RawU16Codec {
         data_type: DataType::Fixed(Arc::new(FixedTestDataType(2))),
         fill_value: FillValue::from(99u16),
@@ -432,7 +444,6 @@ fn default_plan_decode_whole_works_through_external_driver() {
 fn default_prepare_decode_reuses_decoded_chunk_through_external_driver() {
     use zarrs_codec::plan::PrepareDecode;
 
-    let _guard = TEST_LOCK.lock().unwrap();
     let codec = Arc::new(RawU16Codec {
         data_type: DataType::Fixed(Arc::new(FixedTestDataType(2))),
         fill_value: FillValue::from(77u16),

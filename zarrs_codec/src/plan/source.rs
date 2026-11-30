@@ -160,6 +160,63 @@ impl<'a> ByteSource<'a> {
         }
     }
 
+    /// Return a view of this source excluding its first `prefix` and last `suffix` bytes.
+    ///
+    /// For external sources of unknown length, reads through the stripped source still fetch and
+    /// drop the excluded framing bytes so truncated objects return an error instead of silently
+    /// exposing stripped bytes.
+    ///
+    /// # Errors
+    /// Returns [`CodecError::InvalidByteRangeError`] if a known source length is smaller than
+    /// `prefix + suffix` or if the stripped bounds overflow `u64`.
+    pub fn strip(&self, prefix: u64, suffix: u64) -> Result<Self, CodecError> {
+        let invalid = |size| {
+            CodecError::InvalidByteRangeError(InvalidByteRangeError::new(
+                ByteRange::FromStart(prefix, None),
+                size,
+            ))
+        };
+        match &self.0 {
+            SourceInner::ExternalOpen {
+                prefix: wp,
+                suffix: ws,
+            } => {
+                let new_prefix = wp.checked_add(prefix).ok_or_else(|| invalid(u64::MAX))?;
+                let new_suffix = ws.checked_add(suffix).ok_or_else(|| invalid(u64::MAX))?;
+                Ok(Self(SourceInner::ExternalOpen {
+                    prefix: new_prefix,
+                    suffix: new_suffix,
+                }))
+            }
+            SourceInner::ExternalKnown { offset, len, tail } => {
+                let stripped_len = prefix
+                    .checked_add(suffix)
+                    .and_then(|strip| len.checked_sub(strip))
+                    .ok_or_else(|| invalid(*len))?;
+                Ok(Self(SourceInner::ExternalKnown {
+                    // Cannot overflow: `prefix <= len` and `offset + len + tail <= u64::MAX`.
+                    offset: offset + prefix,
+                    len: stripped_len,
+                    tail: *tail,
+                }))
+            }
+            SourceInner::Memory(bytes) => {
+                let len = bytes.len() as u64;
+                let stripped_len = prefix
+                    .checked_add(suffix)
+                    .and_then(|strip| len.checked_sub(strip))
+                    .ok_or_else(|| invalid(len))?;
+                let start = usize::try_from(prefix).unwrap();
+                let end = usize::try_from(prefix + stripped_len).unwrap();
+                let sliced = match bytes {
+                    CowBytes::Borrowed(b) => CowBytes::Borrowed(&b[start..end]),
+                    CowBytes::Shared(b) => CowBytes::Shared(b.slice(start..end)),
+                };
+                Ok(Self(SourceInner::Memory(sliced)))
+            }
+        }
+    }
+
     /// Resolve a logical [`ByteRange`] in this window into a root [`ResolvedRange`].
     ///
     /// # Errors
@@ -383,5 +440,78 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn strip_external_and_memory_validates_bounds_and_overflow() {
+        // Memory strip slices zero-copy and rejects lengths < prefix + suffix.
+        let raw: Vec<u8> = (0u8..10).collect();
+        let mem = ByteSource::memory(CowBytes::Borrowed(&raw));
+        let stripped = mem.strip(2, 3).unwrap();
+        assert_eq!(stripped.known_len(), Some(5));
+        assert_eq!(stripped.size_held(), 5);
+        let Reads::Present { slices } = stripped
+            .read_inline(&[ByteRange::FromStart(0, None), ByteRange::Suffix(2)])
+            .unwrap()
+        else {
+            panic!("expected Present");
+        };
+        assert_eq!(slices[0].as_ref(), &[2, 3, 4, 5, 6]);
+        assert_eq!(slices[0].as_ptr(), raw[2..].as_ptr());
+        assert_eq!(slices[1].as_ref(), &[5, 6]);
+        // Exact full strip -> empty slice is valid; 1 byte more fails without underflow.
+        assert_eq!(mem.strip(4, 6).unwrap().known_len(), Some(0));
+        assert!(mem.strip(4, 7).is_err());
+        assert!(mem.strip(u64::MAX, 1).is_err());
+
+        // External strip resolves ranges so truncated objects fail in finish.
+        let ext = ByteSource::external().strip(2, 4).unwrap();
+        let r_all = ext.resolve_range(ByteRange::FromStart(0, None)).unwrap();
+        assert_eq!(r_all.external_range(), ByteRange::FromStart(2, None));
+        assert!(r_all.finish(CowBytes::from(vec![0u8; 3])).is_err());
+        assert!(
+            r_all
+                .finish(CowBytes::from(vec![0u8; 4]))
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            r_all
+                .finish(CowBytes::from(vec![10, 11, 12, 13, 14, 15]))
+                .unwrap()
+                .as_ref(),
+            &[10, 11]
+        );
+
+        let r_mid = ext.resolve_range(ByteRange::FromStart(1, Some(3))).unwrap();
+        assert_eq!(r_mid.external_range(), ByteRange::FromStart(3, Some(7)));
+        assert!(r_mid.finish(CowBytes::from(vec![0u8; 6])).is_err());
+        assert_eq!(
+            r_mid
+                .finish(CowBytes::from(vec![3, 4, 5, 6, 7, 8, 9]))
+                .unwrap()
+                .as_ref(),
+            &[3, 4, 5]
+        );
+
+        let r_suf = ext.resolve_range(ByteRange::Suffix(2)).unwrap();
+        assert_eq!(r_suf.external_range(), ByteRange::Suffix(8));
+        assert!(r_suf.finish(CowBytes::from(vec![0u8; 7])).is_err());
+        assert_eq!(
+            r_suf
+                .finish(CowBytes::from(vec![0, 1, 2, 3, 4, 5, 6, 7]))
+                .unwrap()
+                .as_ref(),
+            &[2, 3]
+        );
+
+        // Overflow rejection on external strip and resolve.
+        assert!(ext.strip(u64::MAX, 0).is_err());
+        assert!(ext.strip(0, u64::MAX).is_err());
+        assert!(
+            ext.resolve_range(ByteRange::FromStart(u64::MAX, None))
+                .is_err()
+        );
+        assert!(ext.resolve_range(ByteRange::Suffix(u64::MAX)).is_err());
     }
 }

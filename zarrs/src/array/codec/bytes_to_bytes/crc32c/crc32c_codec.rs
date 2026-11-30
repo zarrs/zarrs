@@ -70,6 +70,23 @@ impl BytesToBytesCodecTraits for Crc32cCodec {
         self as Arc<dyn BytesToBytesCodecTraits>
     }
 
+    fn source_step(&self) -> zarrs_codec::SourceStep {
+        match self.0 {
+            Crc32cCodecConfigurationLocation::Start => zarrs_codec::SourceStep::Strip {
+                prefix: CHECKSUM_SIZE as u64,
+                suffix: 0,
+            },
+            Crc32cCodecConfigurationLocation::End => zarrs_codec::SourceStep::Strip {
+                prefix: 0,
+                suffix: CHECKSUM_SIZE as u64,
+            },
+        }
+    }
+
+    fn plans_partial_decode(&self) -> bool {
+        true
+    }
+
     fn recommended_concurrency(
         &self,
         _decoded_representation: &BytesRepresentation,
