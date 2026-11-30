@@ -1307,15 +1307,14 @@ mod tests {
     fn codec_sharding_partial_decode_nondivisible() {
         let options = CodecOptions::default();
         for case in nondivisible_partial_decode_cases() {
-            let partial_decoder = case
-                .codec
-                .partial_decoder(
-                    Arc::new(case.encoded),
-                    &case.shard_shape,
-                    &options,
-                    &Resources::default(),
-                )
-                .unwrap();
+            let partial_decoder = crate::array::codec::test_helpers::bound_a2b_partial_decoder(
+                case.codec,
+                Arc::new(case.encoded),
+                &case.shard_shape,
+                &options,
+                &Resources::default(),
+            )
+            .unwrap();
             for (indexer, expected) in case.expected {
                 assert_eq!(
                     partial_decoder
@@ -1332,9 +1331,9 @@ mod tests {
     async fn codec_sharding_async_partial_decode_nondivisible() {
         let options = CodecOptions::default();
         for case in nondivisible_partial_decode_cases() {
-            let partial_decoder = case
-                .codec
-                .async_partial_decoder(
+            let partial_decoder =
+                crate::array::codec::test_helpers::bound_a2b_async_partial_decoder(
+                    case.codec,
                     Arc::new(case.encoded),
                     &case.shard_shape,
                     &options,
@@ -1444,10 +1443,15 @@ mod tests {
         let encoded = codec
             .encode(bytes.clone(), &shape, options, resources.compute())
             .unwrap();
-        let partial_decoder = codec
-            .async_partial_decoder(Arc::new(encoded.clone()), &shape, options, resources)
-            .await
-            .unwrap();
+        let partial_decoder = crate::array::codec::test_helpers::bound_a2b_async_partial_decoder(
+            codec,
+            Arc::new(encoded.clone()),
+            &shape,
+            options,
+            resources,
+        )
+        .await
+        .unwrap();
         let decoded = partial_decoder
             .partial_decode(
                 &ArraySubset::new_with_shape(shape.to_array_shape()),
@@ -1535,9 +1539,14 @@ mod tests {
             .unwrap();
         let decoded_region = ArraySubset::new_with_ranges(&[1..3, 0..1]);
         let input_handle = Arc::new(encoded);
-        let partial_decoder = codec
-            .partial_decoder(input_handle, &chunk_shape, options, resources)
-            .unwrap();
+        let partial_decoder = crate::array::codec::test_helpers::bound_a2b_partial_decoder(
+            codec,
+            input_handle,
+            &chunk_shape,
+            options,
+            resources,
+        )
+        .unwrap();
         let decoded_partial_chunk = partial_decoder
             .partial_decode(&decoded_region, options, resources)
             .unwrap();
@@ -1625,10 +1634,15 @@ mod tests {
             .unwrap();
         let decoded_region = ArraySubset::new_with_ranges(&[1..3, 0..1]);
         let input_handle = Arc::new(encoded);
-        let partial_decoder = codec
-            .async_partial_decoder(input_handle, &chunk_shape, options, resources)
-            .await
-            .unwrap();
+        let partial_decoder = crate::array::codec::test_helpers::bound_a2b_async_partial_decoder(
+            codec,
+            input_handle,
+            &chunk_shape,
+            options,
+            resources,
+        )
+        .await
+        .unwrap();
         let decoded_partial_chunk = partial_decoder
             .partial_decode(&decoded_region, options, resources)
             .await
@@ -1704,14 +1718,14 @@ mod tests {
             .unwrap();
         let decoded_region = ArraySubset::new_with_ranges(&[1..2, 0..2, 0..3]);
         let input_handle = Arc::new(encoded);
-        let partial_decoder = codec
-            .partial_decoder(
-                input_handle.clone(),
-                &chunk_shape,
-                &CodecOptions::default(),
-                &Resources::default(),
-            )
-            .unwrap();
+        let partial_decoder = crate::array::codec::test_helpers::bound_a2b_partial_decoder(
+            codec,
+            input_handle.clone(),
+            &chunk_shape,
+            &CodecOptions::default(),
+            &Resources::default(),
+        )
+        .unwrap();
         assert_eq!(
             partial_decoder.size_held(),
             input_handle.size_held() + size_of::<u64>() * 2 * 2 * 2 * 2
@@ -1765,14 +1779,14 @@ mod tests {
             .unwrap();
         let decoded_region = ArraySubset::new_with_ranges(&[1..3, 0..1]);
         let input_handle = Arc::new(encoded);
-        let partial_decoder = codec
-            .partial_decoder(
-                input_handle.clone(),
-                &chunk_shape,
-                &CodecOptions::default(),
-                &Resources::default(),
-            )
-            .unwrap();
+        let partial_decoder = crate::array::codec::test_helpers::bound_a2b_partial_decoder(
+            codec,
+            input_handle.clone(),
+            &chunk_shape,
+            &CodecOptions::default(),
+            &Resources::default(),
+        )
+        .unwrap();
         assert_eq!(
             partial_decoder.size_held(),
             input_handle.size_held() + size_of::<u64>() * 2 * 2 * 2

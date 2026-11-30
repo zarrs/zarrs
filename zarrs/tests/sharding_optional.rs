@@ -13,8 +13,8 @@ use zarrs::array::{
 };
 use zarrs::storage::store::MemoryStore;
 use zarrs_codec::{
-    ArrayBytes, ArrayBytesFixedDisjointView, ArrayBytesMask, ArrayBytesTarget, CodecOptions,
-    CodecSpecificOptions, Resources, UnboundArrayToBytesCodecTraits,
+    ArrayBytes, ArrayBytesFixedDisjointView, ArrayBytesMask, ArrayBytesTarget,
+    ArrayToBytesCodecTraits, CodecOptions, CodecSpecificOptions, Resources,
 };
 
 const SHAPE: [u64; 2] = [8, 6];
@@ -128,13 +128,17 @@ async fn sharding_optional_codec<T: ElementOwned + Clone + PartialEq + Debug>(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let shard_shape = SHARD_SHAPE.map(|size| NonZeroU64::new(size).unwrap());
     let shard_elements = &elements[..usize::try_from(SHARD_SHAPE.iter().product::<u64>())?];
-    let codec = ShardingCodecBuilder::new(
-        SUBCHUNK_SHAPE
-            .map(|size| NonZeroU64::new(size).unwrap())
-            .to_vec(),
-        &data_type,
+    let codec = zarrs::array::codec::CodecChain::new(
+        vec![],
+        ShardingCodecBuilder::new(
+            SUBCHUNK_SHAPE
+                .map(|size| NonZeroU64::new(size).unwrap())
+                .to_vec(),
+            &data_type,
+        )
+        .build_arc(),
+        vec![],
     )
-    .build_arc()
     .with_context(
         data_type.clone(),
         Some(FillValue::new_optional_null()),

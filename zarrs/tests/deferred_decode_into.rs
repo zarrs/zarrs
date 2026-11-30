@@ -1086,19 +1086,22 @@ fn sharded_reshaped_targets_forward_deferred_placement() {
 #[test]
 fn sharded_partial_decoder_reshaped_target_matches_subset_and_fallback() {
     use zarrs::array::codec::ShardingCodecBuilder;
-    use zarrs_codec::UnboundArrayToBytesCodecTraits;
+    use zarrs_codec::ArrayToBytesCodecTraits;
 
     let shard_shape = [NonZeroU64::new(4).unwrap(), NonZeroU64::new(2).unwrap()];
-    let sharding =
+    let sharding = zarrs::array::codec::CodecChain::new(
+        vec![],
         ShardingCodecBuilder::new(vec![NonZeroU64::new(2).unwrap(); 2], &data_type::uint16())
             .array_to_bytes_codec(Arc::new(BytesCodec::new(Some(endian(false)))))
-            .build_arc()
-            .with_context(
-                data_type::uint16(),
-                Some(FillValue::from(0u16)),
-                &CodecSpecificOptions::default(),
-            )
-            .unwrap();
+            .build_arc(),
+        vec![],
+    )
+    .with_context(
+        data_type::uint16(),
+        Some(FillValue::from(0u16)),
+        &CodecSpecificOptions::default(),
+    )
+    .unwrap();
 
     let expected: Vec<u8> = (0u16..8).flat_map(u16::to_ne_bytes).collect();
     let encoded = sharding
@@ -1189,19 +1192,22 @@ fn sharded_partial_decoder_reshaped_target_matches_subset_and_fallback() {
 #[tokio::test]
 async fn async_sharded_partial_decoder_reshaped_target_matches_subset() {
     use zarrs::array::codec::ShardingCodecBuilder;
-    use zarrs_codec::UnboundArrayToBytesCodecTraits;
+    use zarrs_codec::ArrayToBytesCodecTraits;
 
     let shard_shape = [NonZeroU64::new(4).unwrap(), NonZeroU64::new(2).unwrap()];
-    let sharding =
+    let sharding = zarrs::array::codec::CodecChain::new(
+        vec![],
         ShardingCodecBuilder::new(vec![NonZeroU64::new(2).unwrap(); 2], &data_type::uint16())
             .array_to_bytes_codec(Arc::new(BytesCodec::new(Some(endian(false)))))
-            .build_arc()
-            .with_context(
-                data_type::uint16(),
-                Some(FillValue::from(0u16)),
-                &CodecSpecificOptions::default(),
-            )
-            .unwrap();
+            .build_arc(),
+        vec![],
+    )
+    .with_context(
+        data_type::uint16(),
+        Some(FillValue::from(0u16)),
+        &CodecSpecificOptions::default(),
+    )
+    .unwrap();
 
     let expected: Vec<u8> = (0u16..8).flat_map(u16::to_ne_bytes).collect();
     let encoded = sharding

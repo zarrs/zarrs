@@ -425,10 +425,14 @@ fn sharding_indexer_batches() {
                     .into_vec(),
             )
         };
-        let decoder = codec
-            .clone()
-            .partial_decoder(input, &shape, &options, &resources)
-            .unwrap();
+        let decoder = crate::array::codec::test_helpers::bound_a2b_partial_decoder(
+            codec.clone(),
+            input,
+            &shape,
+            &options,
+            &resources,
+        )
+        .unwrap();
         for (indices, sizes) in selections(nested) {
             counts.reset();
             let sizes = if absent { vec![] } else { sizes };
@@ -497,11 +501,15 @@ async fn async_sharding_indexer_batches() {
                     .into_vec(),
             )
         };
-        let decoder = codec
-            .clone()
-            .async_partial_decoder(input, &shape, &options, &resources)
-            .await
-            .unwrap();
+        let decoder = crate::array::codec::test_helpers::bound_a2b_async_partial_decoder(
+            codec.clone(),
+            input,
+            &shape,
+            &options,
+            &resources,
+        )
+        .await
+        .unwrap();
         for (indices, sizes) in selections(nested) {
             counts.reset();
             let sizes = if absent { vec![] } else { sizes };

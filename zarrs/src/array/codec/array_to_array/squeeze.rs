@@ -127,12 +127,11 @@ mod tests {
 
     use super::*;
     use crate::array::chunk_grid::RegularChunkGrid;
-    use crate::array::codec::BytesCodec;
     use crate::array::{ArrayBytes, ArraySubset, ChunkShapeTraits, DataType, FillValue, data_type};
     use zarrs_chunk_grid::ChunkGrid;
     use zarrs_codec::{
         ChunkGridDecoded, CodecOptions, CodecSpecificOptions, ComputeResources,
-        UnboundArrayToArrayCodecTraits, UnboundArrayToBytesCodecTraits,
+        UnboundArrayToArrayCodecTraits,
     };
 
     const fn nz(value: u64) -> NonZeroU64 {
@@ -294,7 +293,7 @@ mod tests {
 
     #[test]
     fn codec_squeeze_partial_decode() {
-        let codec = Arc::new(SqueezeCodec::new());
+        let unbound_codec = Arc::new(SqueezeCodec::new());
 
         let elements: Vec<f32> = (0..16).map(|i| i as f32).collect();
         let shape = vec![
@@ -309,10 +308,10 @@ mod tests {
         let bytes = crate::array::transmute_to_bytes_vec(elements);
         let bytes: ArrayBytes = bytes.into();
 
-        let codec = codec
+        let codec = unbound_codec
             .with_context(
-                data_type,
-                Some(fill_value),
+                data_type.clone(),
+                Some(fill_value.clone()),
                 &CodecSpecificOptions::default(),
             )
             .unwrap();
@@ -325,34 +324,17 @@ mod tests {
             )
             .unwrap();
         let input_handle = Arc::new(encoded.into_fixed().unwrap());
-        let bytes_codec = Arc::new(BytesCodec::default());
-        let encoded_shape = codec.encoded_shape(&shape).unwrap();
-        let encoded_data_type = codec.encoded_data_type().clone();
-        let encoded_fill_value = codec.encoded_fill_value().cloned();
-        let bytes_codec = bytes_codec
-            .with_context(
-                encoded_data_type,
-                encoded_fill_value,
-                &CodecSpecificOptions::default(),
-            )
-            .unwrap();
-        let input_handle = bytes_codec
-            .partial_decoder(
-                input_handle,
-                &encoded_shape,
-                &CodecOptions::default(),
-                &Resources::default(),
-            )
-            .unwrap();
-        let partial_decoder = codec
-            .partial_decoder(
-                input_handle.clone(),
-                &shape,
-                &CodecOptions::default(),
-                &Resources::default(),
-            )
-            .unwrap();
-        assert_eq!(partial_decoder.size_held(), input_handle.size_held()); // squeeze partial decoder does not hold bytes
+        let partial_decoder = crate::array::codec::test_helpers::a2a_partial_decoder(
+            unbound_codec,
+            data_type,
+            Some(fill_value),
+            input_handle.clone(),
+            &shape,
+            &CodecOptions::default(),
+            &Resources::default(),
+        )
+        .unwrap();
+        assert_eq!(partial_decoder.size_held(), input_handle.len()); // squeeze partial decoder does not hold bytes
 
         let decoded_regions = [
             ArraySubset::new_with_ranges(&[0..1, 0..4, 0..1, 0..4, 0..1]),

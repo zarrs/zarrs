@@ -15,7 +15,7 @@ use zarrs::array::{
     IndexerError, data_type,
 };
 use zarrs_codec::{
-    CodecOptions, CodecSpecificOptions, SyncBytesPartialDecoderTraits,
+    ArrayToBytesCodecTraits, CodecOptions, CodecSpecificOptions, SyncBytesPartialDecoderTraits,
     SyncBytesPartialEncoderTraits, UnboundArrayToBytesCodecTraits,
 };
 use zarrs_data_type::FillValue;
@@ -253,7 +253,7 @@ fn indexer_partial_decode_impl<T: ElementOwned>(
     bytes: &[T],
 ) -> Vec<T> {
     let fill_value = FillValue::from(0u32);
-    let bound_codec = codec
+    let bound_codec = zarrs::array::codec::CodecChain::new(vec![], codec.clone(), vec![])
         .with_context(
             data_type.clone(),
             Some(fill_value),
@@ -319,7 +319,7 @@ fn indexer_partial_encode_impl<T: ElementOwned>(
     bytes: &[T],
 ) -> Vec<T> {
     let fill_value = FillValue::from(0u32);
-    let bound_codec = codec
+    let bound_codec = zarrs::array::codec::CodecChain::new(vec![], codec.clone(), vec![])
         .with_context(
             data_type.clone(),
             Some(fill_value),

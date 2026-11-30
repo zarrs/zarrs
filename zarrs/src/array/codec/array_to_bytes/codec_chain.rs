@@ -501,6 +501,21 @@ impl CodecChainBound {
     pub fn bytes_to_bytes_codecs(&self) -> &[Arc<dyn BytesToBytesCodecTraits>] {
         &self.bytes_to_bytes
     }
+
+    #[cfg(test)]
+    pub(crate) fn from_bound_for_test(
+        array_to_array: Vec<Arc<dyn ArrayToArrayCodecTraits>>,
+        array_to_bytes: Arc<dyn ArrayToBytesCodecTraits>,
+        bytes_to_bytes: Vec<Arc<dyn BytesToBytesCodecTraits>>,
+        cache_index: Option<usize>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            array_to_array,
+            array_to_bytes,
+            bytes_to_bytes,
+            cache_index,
+        })
+    }
 }
 
 impl zarrs_plugin::ExtensionName for CodecChain {

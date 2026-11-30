@@ -258,7 +258,7 @@ mod tests {
     };
     use zarrs_codec::{
         ArrayToBytesCodecTraits, CodecOptions, CodecSpecificOptions, ComputeResources,
-        SyncBytesPartialDecoderTraits, UnboundArrayToBytesCodecTraits,
+        UnboundArrayToBytesCodecTraits,
     };
 
     const JSON_REVERSIBLE: &str = r#"{
@@ -532,10 +532,11 @@ mod tests {
         let bytes: ArrayBytes = bytes.into();
 
         let configuration: ZfpCodecConfiguration = serde_json::from_str(JSON_REVERSIBLE).unwrap();
-        let codec = Arc::new(ZfpCodec::new_with_configuration(&configuration).unwrap())
+        let unbound_codec = Arc::new(ZfpCodec::new_with_configuration(&configuration).unwrap());
+        let codec = unbound_codec
             .with_context(
-                data_type,
-                Some(fill_value),
+                data_type.clone(),
+                Some(fill_value.clone()),
                 &CodecSpecificOptions::default(),
             )
             .unwrap();
@@ -554,15 +555,17 @@ mod tests {
         ];
 
         let input_handle = Arc::new(encoded);
-        let partial_decoder = codec
-            .partial_decoder(
-                input_handle.clone(),
-                &chunk_shape,
-                &CodecOptions::default(),
-                &Resources::default(),
-            )
-            .unwrap();
-        assert_eq!(partial_decoder.size_held(), input_handle.size_held()); // zfp partial decoder does not hold bytes
+        let partial_decoder = crate::array::codec::test_helpers::unbound_a2b_partial_decoder(
+            unbound_codec,
+            data_type,
+            Some(fill_value),
+            input_handle,
+            &chunk_shape,
+            &CodecOptions::default(),
+            &Resources::default(),
+        )
+        .unwrap();
+        assert_eq!(partial_decoder.size_held(), bytes.size()); // codec chain caches decoded zfp bytes
 
         for (decoded_region, expected) in decoded_regions.into_iter().zip([
             vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0],
@@ -604,7 +607,8 @@ mod tests {
         let bytes: ArrayBytes = bytes.into();
 
         let configuration: ZfpCodecConfiguration = serde_json::from_str(JSON_REVERSIBLE).unwrap();
-        let codec = Arc::new(ZfpCodec::new_with_configuration(&configuration).unwrap())
+        let unbound_codec = Arc::new(ZfpCodec::new_with_configuration(&configuration).unwrap());
+        let codec = unbound_codec
             .with_context(
                 data_type.clone(),
                 Some(fill_value.clone()),
@@ -624,15 +628,17 @@ mod tests {
         assert!((encoded.len() as u64) <= max_encoded_size.size().unwrap());
 
         let input_handle = Arc::new(encoded);
-        let partial_decoder = codec
-            .async_partial_decoder(
-                input_handle,
-                &chunk_shape,
-                &CodecOptions::default(),
-                &Resources::default(),
-            )
-            .await
-            .unwrap();
+        let partial_decoder = crate::array::codec::test_helpers::unbound_a2b_async_partial_decoder(
+            unbound_codec,
+            data_type,
+            Some(fill_value),
+            input_handle,
+            &chunk_shape,
+            &CodecOptions::default(),
+            &Resources::default(),
+        )
+        .await
+        .unwrap();
 
         let decoded_regions = [
             ArraySubset::new_with_shape(vec![1, 2, 3]),

@@ -80,11 +80,9 @@ mod tests {
     use zarrs_data_type::FillValue;
 
     use super::*;
-    use crate::array::codec::BytesCodec;
     use crate::array::{ArrayBytes, ArraySubset, data_type};
     use zarrs_codec::{
         CodecOptions, CodecSpecificOptions, ComputeResources, UnboundArrayToArrayCodecTraits,
-        UnboundArrayToBytesCodecTraits,
     };
 
     #[test]
@@ -258,10 +256,12 @@ mod tests {
         let data_type = data_type::float32();
         let fill_value = FillValue::from(0.0f32);
         let bytes: ArrayBytes = crate::array::transmute_to_bytes_vec(elements).into();
-        let codec = Arc::new(BitroundCodec::new_with_configuration(&codec_configuration).unwrap())
+        let unbound_codec =
+            Arc::new(BitroundCodec::new_with_configuration(&codec_configuration).unwrap());
+        let codec = unbound_codec
             .with_context(
-                data_type,
-                Some(fill_value),
+                data_type.clone(),
+                Some(fill_value.clone()),
                 &CodecSpecificOptions::default(),
             )
             .unwrap();
@@ -276,31 +276,17 @@ mod tests {
             .unwrap()
             .into_owned();
         let input_handle = Arc::new(encoded.into_fixed().unwrap());
-        let bytes_codec = Arc::new(BytesCodec::default());
-        let bytes_codec = bytes_codec
-            .with_context(
-                codec.encoded_data_type().clone(),
-                codec.encoded_fill_value().cloned(),
-                &CodecSpecificOptions::default(),
-            )
-            .unwrap();
-        let input_handle = bytes_codec
-            .partial_decoder(
-                input_handle,
-                &shape,
-                &CodecOptions::default(),
-                &Resources::default(),
-            )
-            .unwrap();
-        let partial_decoder = codec
-            .partial_decoder(
-                input_handle.clone(),
-                &shape,
-                &CodecOptions::default(),
-                &Resources::default(),
-            )
-            .unwrap();
-        assert_eq!(partial_decoder.size_held(), input_handle.size_held()); // bitround partial decoder does not hold bytes
+        let partial_decoder = crate::array::codec::test_helpers::a2a_partial_decoder(
+            unbound_codec,
+            data_type,
+            Some(fill_value),
+            input_handle.clone(),
+            &shape,
+            &CodecOptions::default(),
+            &Resources::default(),
+        )
+        .unwrap();
+        assert_eq!(partial_decoder.size_held(), input_handle.len()); // bitround partial decoder does not hold bytes
         let decoded_regions = [
             ArraySubset::new_with_ranges(&[3..5]),
             ArraySubset::new_with_ranges(&[17..21]),
@@ -335,7 +321,9 @@ mod tests {
         let fill_value = FillValue::from(0.0f32);
         let bytes = crate::array::transmute_to_bytes_vec(elements);
         let bytes = ArrayBytes::from(bytes);
-        let codec = Arc::new(BitroundCodec::new_with_configuration(&codec_configuration).unwrap())
+        let unbound_codec =
+            Arc::new(BitroundCodec::new_with_configuration(&codec_configuration).unwrap());
+        let codec = unbound_codec
             .with_context(
                 data_type.clone(),
                 Some(fill_value.clone()),
@@ -352,32 +340,17 @@ mod tests {
             )
             .unwrap();
         let input_handle = Arc::new(encoded.into_fixed().unwrap());
-        let bytes_codec = Arc::new(BytesCodec::default());
-        let bytes_codec = bytes_codec
-            .with_context(
-                codec.encoded_data_type().clone(),
-                codec.encoded_fill_value().cloned(),
-                &CodecSpecificOptions::default(),
-            )
-            .unwrap();
-        let input_handle = bytes_codec
-            .async_partial_decoder(
-                input_handle,
-                &shape,
-                &CodecOptions::default(),
-                &Resources::default(),
-            )
-            .await
-            .unwrap();
-        let partial_decoder = codec
-            .async_partial_decoder(
-                input_handle,
-                &shape,
-                &CodecOptions::default(),
-                &Resources::default(),
-            )
-            .await
-            .unwrap();
+        let partial_decoder = crate::array::codec::test_helpers::a2a_async_partial_decoder(
+            unbound_codec,
+            data_type,
+            Some(fill_value),
+            input_handle,
+            &shape,
+            &CodecOptions::default(),
+            &Resources::default(),
+        )
+        .await
+        .unwrap();
         let decoded_regions = [
             ArraySubset::new_with_ranges(&[3..5]),
             ArraySubset::new_with_ranges(&[17..21]),

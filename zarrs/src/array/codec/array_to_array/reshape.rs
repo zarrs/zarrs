@@ -983,14 +983,14 @@ mod tests {
         let fill_value = FillValue::from(0u16);
         let bytes = crate::array::transmute_to_bytes_vec(elements);
         let bytes: ArrayBytes = bytes.into();
-        let codec = codec
+        let bound = codec
             .with_context(
-                data_type,
-                Some(fill_value),
+                data_type.clone(),
+                Some(fill_value.clone()),
                 &CodecSpecificOptions::default(),
             )
             .unwrap();
-        let encoded = codec
+        let encoded = bound
             .encode(
                 bytes,
                 shape,
@@ -999,33 +999,16 @@ mod tests {
             )
             .unwrap();
         let input_handle = Arc::new(encoded.into_fixed().unwrap());
-        let bytes_codec = Arc::new(BytesCodec::default());
-        let encoded_shape = codec.encoded_shape(shape).unwrap();
-        let encoded_data_type = codec.encoded_data_type().clone();
-        let encoded_fill_value = codec.encoded_fill_value().cloned();
-        let bytes_codec = bytes_codec
-            .with_context(
-                encoded_data_type,
-                encoded_fill_value,
-                &CodecSpecificOptions::default(),
-            )
-            .unwrap();
-        let input_handle = bytes_codec
-            .partial_decoder(
-                input_handle,
-                &encoded_shape,
-                &CodecOptions::default(),
-                &Resources::default(),
-            )
-            .unwrap();
-        codec
-            .partial_decoder(
-                input_handle,
-                shape,
-                &CodecOptions::default(),
-                &Resources::default(),
-            )
-            .unwrap()
+        crate::array::codec::test_helpers::a2a_partial_decoder(
+            codec.clone(),
+            data_type,
+            Some(fill_value),
+            input_handle,
+            shape,
+            &CodecOptions::default(),
+            &Resources::default(),
+        )
+        .unwrap()
     }
 
     fn partial_decode_u16(

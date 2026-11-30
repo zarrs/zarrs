@@ -402,14 +402,13 @@ mod tests {
     use zarrs_codec::{
         Codec, CodecCreateError, CodecMetadataOptions, CodecOptions, CodecSpecificOptions,
         ComputeResources, CowBytes, Resources, SyncBytesPartialDecoderTraits,
-        UnboundArrayToArrayCodecTraits, UnboundArrayToBytesCodecTraits,
+        UnboundArrayToArrayCodecTraits,
     };
     use zarrs_metadata::v2::MetadataV2;
     use zarrs_metadata::v3::MetadataV3;
     use zarrs_plugin::ExtensionName;
 
     use super::NumcodecsPackBitsCodec;
-    use crate::array::codec::BytesCodec;
     use crate::array::element::{Element, ElementOwned};
     use crate::array::{ArraySubset, FillValue, data_type};
 
@@ -638,12 +637,12 @@ mod tests {
     fn codec_numcodecs_packbits_partial_decode_batched() -> Result<(), Box<dyn std::error::Error>> {
         let options = CodecOptions::default();
         let shape = [NonZeroU64::new(8).unwrap(), NonZeroU64::new(9).unwrap()];
-        let Codec::ArrayToArray(codec) =
+        let Codec::ArrayToArray(unbound_codec) =
             Codec::from_metadata(&MetadataV3::new("numcodecs.packbits"))?
         else {
             panic!("expected an array to array codec");
         };
-        let codec = codec.with_context(
+        let codec = unbound_codec.with_context(
             data_type::bool(),
             Some(FillValue::from(false)),
             &CodecSpecificOptions::default(),
@@ -658,22 +657,16 @@ mod tests {
             )?
             .into_fixed()?
             .into_static();
-        let encoded_shape = codec.encoded_shape(&shape)?;
         let input = Arc::new(CountingPartialDecoder(encoded, 0.into(), 0.into()));
-        let input_handle = Arc::new(BytesCodec::default())
-            .with_context(
-                data_type::uint8(),
-                Some(FillValue::from(0u8)),
-                &CodecSpecificOptions::default(),
-            )?
-            .partial_decoder(
-                input.clone(),
-                &encoded_shape,
-                &options,
-                &Resources::default(),
-            )?;
-        let partial_decoder =
-            codec.partial_decoder(input_handle, &shape, &options, &Resources::default())?;
+        let partial_decoder = crate::array::codec::test_helpers::a2a_partial_decoder(
+            unbound_codec,
+            data_type::bool(),
+            Some(FillValue::from(false)),
+            input.clone(),
+            &shape,
+            &options,
+            &Resources::default(),
+        )?;
         let decoded = partial_decoder.partial_decode(
             &ArraySubset::new_with_ranges(&[2..6, 1..5]),
             &options,

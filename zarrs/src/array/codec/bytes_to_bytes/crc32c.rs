@@ -80,11 +80,7 @@ mod tests {
 
     use super::*;
     use crate::array::BytesRepresentation;
-    use zarrs_codec::{
-        BytesToBytesCodecTraits, CodecMetadataOptions, CodecOptions, CodecTraits,
-        SyncBytesPartialDecoderTraits,
-    };
-    use zarrs_storage::byte_range::ByteRange;
+    use zarrs_codec::{BytesToBytesCodecTraits, CodecMetadataOptions, CodecOptions, CodecTraits};
 
     const JSON1: &str = r"{}";
     const JSON2: &str = r#"{"location":"start"}"#;
@@ -144,11 +140,12 @@ mod tests {
     fn codec_crc32c_partial_decode() {
         let elements: Vec<u8> = (0..32).collect();
         let bytes = elements;
-        let bytes_representation = BytesRepresentation::FixedSize(bytes.len() as u64);
+        let shape = [std::num::NonZeroU64::new(bytes.len() as u64).unwrap()];
 
         let codec_configuration: Crc32cCodecConfiguration = serde_json::from_str(JSON1).unwrap();
         let codec = Arc::new(Crc32cCodec::new_with_configuration(&codec_configuration));
 
+        let decoded_len = bytes.len();
         let encoded = codec
             .encode(
                 CowBytes::from(bytes),
@@ -156,33 +153,29 @@ mod tests {
                 &ComputeResources::default(),
             )
             .unwrap();
-        let decoded_regions = [ByteRange::FromStart(3, Some(2))];
+        let decoded_region = crate::array::ArraySubset::new_with_ranges(&[3..5]);
         let input_handle = Arc::new(encoded);
-        let partial_decoder = codec
-            .partial_decoder(
-                input_handle.clone(),
-                &bytes_representation,
-                &CodecOptions::default(),
-                &Resources::default(),
-            )
-            .unwrap();
-        assert_eq!(partial_decoder.size_held(), input_handle.size_held()); // crc32c partial decoder does not hold bytes
+        let partial_decoder = crate::array::codec::test_helpers::b2b_partial_decoder(
+            codec,
+            crate::array::data_type::uint8(),
+            Some(crate::array::FillValue::from(0u8)),
+            input_handle,
+            &shape,
+            &CodecOptions::default(),
+            &Resources::default(),
+        )
+        .unwrap();
+        assert_eq!(partial_decoder.size_held(), decoded_len);
         let decoded_partial_chunk = partial_decoder
-            .partial_decode_many(
-                Box::new(decoded_regions.into_iter()),
+            .partial_decode(
+                &decoded_region,
                 &CodecOptions::default(),
                 &Resources::default(),
             )
             .unwrap()
+            .into_fixed()
             .unwrap();
-        let answer: &[Vec<u8>] = &[vec![3, 4]];
-        assert_eq!(
-            answer,
-            decoded_partial_chunk
-                .into_iter()
-                .map(|v| v.to_vec())
-                .collect::<Vec<_>>()
-        );
+        assert_eq!(decoded_partial_chunk.as_ref(), &[3, 4]);
     }
 
     #[cfg(feature = "async")]
@@ -190,7 +183,7 @@ mod tests {
     async fn codec_crc32c_async_partial_decode() {
         let elements: Vec<u8> = (0..32).collect();
         let bytes = elements;
-        let bytes_representation = BytesRepresentation::FixedSize(bytes.len() as u64);
+        let shape = [std::num::NonZeroU64::new(bytes.len() as u64).unwrap()];
 
         let codec_configuration: Crc32cCodecConfiguration = serde_json::from_str(JSON1).unwrap();
         let codec = Arc::new(Crc32cCodec::new_with_configuration(&codec_configuration));
@@ -202,33 +195,29 @@ mod tests {
                 &ComputeResources::default(),
             )
             .unwrap();
-        let decoded_regions = [ByteRange::FromStart(3, Some(2))];
+        let decoded_region = crate::array::ArraySubset::new_with_ranges(&[3..5]);
         let input_handle = Arc::new(encoded);
-        let partial_decoder = codec
-            .async_partial_decoder(
-                input_handle,
-                &bytes_representation,
-                &CodecOptions::default(),
-                &Resources::default(),
-            )
-            .await
-            .unwrap();
+        let partial_decoder = crate::array::codec::test_helpers::b2b_async_partial_decoder(
+            codec,
+            crate::array::data_type::uint8(),
+            Some(crate::array::FillValue::from(0u8)),
+            input_handle,
+            &shape,
+            &CodecOptions::default(),
+            &Resources::default(),
+        )
+        .await
+        .unwrap();
         let decoded_partial_chunk = partial_decoder
-            .partial_decode_many(
-                Box::new(decoded_regions.into_iter()),
+            .partial_decode(
+                &decoded_region,
                 &CodecOptions::default(),
                 &Resources::default(),
             )
             .await
             .unwrap()
+            .into_fixed()
             .unwrap();
-        let answer: &[Vec<u8>] = &[vec![3, 4]];
-        assert_eq!(
-            answer,
-            decoded_partial_chunk
-                .into_iter()
-                .map(|v| v.to_vec())
-                .collect::<Vec<_>>()
-        );
+        assert_eq!(decoded_partial_chunk.as_ref(), &[3, 4]);
     }
 }

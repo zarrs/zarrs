@@ -15,8 +15,7 @@ mod tests {
 
     use super::*;
     use crate::array::BytesRepresentation;
-    use zarrs_codec::{BytesToBytesCodecTraits, CodecOptions, SyncBytesPartialDecoderTraits};
-    use zarrs_storage::byte_range::ByteRange;
+    use zarrs_codec::{BytesToBytesCodecTraits, CodecOptions};
 
     #[test]
     fn codec_test_unbounded_round_trip1() {
@@ -48,7 +47,8 @@ mod tests {
     fn codec_test_unbounded_partial_decode() {
         let elements: Vec<u16> = (0..8).collect();
         let bytes = crate::array::transmute_to_bytes_vec(elements);
-        let bytes_representation = BytesRepresentation::FixedSize(bytes.len() as u64);
+        let decoded_len = bytes.len();
+        let shape = [std::num::NonZeroU64::new(8).unwrap()];
 
         let codec = Arc::new(TestUnboundedCodec::new());
 
@@ -59,30 +59,29 @@ mod tests {
                 &ComputeResources::default(),
             )
             .unwrap();
-        let decoded_regions = [
-            ByteRange::FromStart(4, Some(4)),
-            ByteRange::FromStart(10, Some(2)),
-        ];
+        let decoded_indices: Vec<Vec<u64>> = vec![vec![2], vec![3], vec![5]];
 
         let input_handle = Arc::new(encoded);
-        let partial_decoder = codec
-            .partial_decoder(
-                input_handle.clone(),
-                &bytes_representation,
-                &CodecOptions::default(),
-                &Resources::default(),
-            )
-            .unwrap();
-        assert_eq!(partial_decoder.size_held(), input_handle.size_held()); // test unbounded partial decoder does not hold bytes
+        let partial_decoder = crate::array::codec::test_helpers::b2b_partial_decoder(
+            codec,
+            crate::array::data_type::uint16(),
+            Some(crate::array::FillValue::from(0u16)),
+            input_handle,
+            &shape,
+            &CodecOptions::default(),
+            &Resources::default(),
+        )
+        .unwrap();
+        assert_eq!(partial_decoder.size_held(), decoded_len); // codec chain caches decoded test_unbounded bytes
         let decoded_partial_chunk = partial_decoder
-            .partial_decode_many(
-                Box::new(decoded_regions.into_iter()),
+            .partial_decode(
+                &decoded_indices,
                 &CodecOptions::default(),
                 &Resources::default(),
             )
             .unwrap()
-            .unwrap()
-            .concat();
+            .into_fixed()
+            .unwrap();
 
         let decoded_partial_chunk: Vec<u16> = decoded_partial_chunk
             .as_chunks::<2>()
@@ -101,7 +100,7 @@ mod tests {
 
         let elements: Vec<u16> = (0..8).collect();
         let bytes = crate::array::transmute_to_bytes_vec(elements);
-        let bytes_representation = BytesRepresentation::FixedSize(bytes.len() as u64);
+        let shape = [std::num::NonZeroU64::new(8).unwrap()];
 
         let codec = Arc::new(TestUnboundedCodec::new());
 
@@ -112,31 +111,30 @@ mod tests {
                 &ComputeResources::default(),
             )
             .unwrap();
-        let decoded_regions = [
-            ByteRange::FromStart(4, Some(4)),
-            ByteRange::FromStart(10, Some(2)),
-        ];
+        let decoded_indices: Vec<Vec<u64>> = vec![vec![2], vec![3], vec![5]];
 
         let input_handle = Arc::new(encoded);
-        let partial_decoder = codec
-            .async_partial_decoder(
-                input_handle,
-                &bytes_representation,
-                &CodecOptions::default(),
-                &Resources::default(),
-            )
-            .await
-            .unwrap();
+        let partial_decoder = crate::array::codec::test_helpers::b2b_async_partial_decoder(
+            codec,
+            crate::array::data_type::uint16(),
+            Some(crate::array::FillValue::from(0u16)),
+            input_handle,
+            &shape,
+            &CodecOptions::default(),
+            &Resources::default(),
+        )
+        .await
+        .unwrap();
         let decoded_partial_chunk = partial_decoder
-            .partial_decode_many(
-                Box::new(decoded_regions.into_iter()),
+            .partial_decode(
+                &decoded_indices,
                 &CodecOptions::default(),
                 &Resources::default(),
             )
             .await
             .unwrap()
-            .unwrap()
-            .concat();
+            .into_fixed()
+            .unwrap();
 
         let decoded_partial_chunk: Vec<u16> = decoded_partial_chunk
             .as_chunks::<2>()

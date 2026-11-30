@@ -13,8 +13,8 @@ use zarrs::array::{
 };
 use zarrs::storage::store::MemoryStore;
 use zarrs_codec::{
-    ArrayBytes, ArrayBytesFixedDisjointView, ArrayBytesMask, ArrayBytesTarget, CodecOptions,
-    CodecSpecificOptions, Resources, UnboundArrayToBytesCodecTraits,
+    ArrayBytes, ArrayBytesFixedDisjointView, ArrayBytesMask, ArrayBytesTarget,
+    ArrayToBytesCodecTraits, CodecOptions, CodecSpecificOptions, Resources,
 };
 
 const ARRAY_SHAPE: [u64; 2] = [8, 8];
@@ -150,13 +150,17 @@ async fn sharding_decode_into_target_shape() -> Result<(), Box<dyn std::error::E
     let options = CodecOptions::default();
     let subset = ArraySubset::new_with_ranges(&[1..3, 0..8]);
     for data_type in data_types() {
-        let codec = ShardingCodecBuilder::new(
-            SUBCHUNK_SHAPE
-                .map(|size| NonZeroU64::new(size).unwrap())
-                .to_vec(),
-            &data_type,
+        let codec = zarrs::array::codec::CodecChain::new(
+            vec![],
+            ShardingCodecBuilder::new(
+                SUBCHUNK_SHAPE
+                    .map(|size| NonZeroU64::new(size).unwrap())
+                    .to_vec(),
+                &data_type,
+            )
+            .build_arc(),
+            vec![],
         )
-        .build_arc()
         .with_context(
             data_type.clone(),
             Some(fill_value(&data_type)),
