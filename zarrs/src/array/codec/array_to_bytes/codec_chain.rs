@@ -830,6 +830,15 @@ impl ArrayToBytesCodecTraits for CodecChainBound {
         options: &CodecOptions,
         resources: &Resources,
     ) -> Result<Arc<dyn SyncArrayPartialDecoderTraits>, CodecError> {
+        if self.plans_partial_decode() {
+            return Ok(Arc::new(
+                crate::array::codec::planned_partial_decoder::PlannedArrayPartialDecoder::new(
+                    self,
+                    input_handle,
+                    shape,
+                ),
+            ));
+        }
         let (array_representations, bytes_representations) = self.get_representations(shape)?;
         let mut codec_index = 0;
         for (codec, bytes_representation) in std::iter::zip(
@@ -955,6 +964,15 @@ impl ArrayToBytesCodecTraits for CodecChainBound {
         options: &CodecOptions,
         resources: &Resources,
     ) -> Result<Arc<dyn AsyncArrayPartialDecoderTraits>, CodecError> {
+        if self.plans_partial_decode() {
+            return Ok(Arc::new(
+                crate::array::codec::planned_partial_decoder::PlannedArrayPartialDecoder::new(
+                    self,
+                    input_handle,
+                    shape,
+                ),
+            ));
+        }
         let (array_representations, bytes_representations) = self.get_representations(shape)?;
         let mut codec_index = 0;
         for (codec, bytes_representation) in std::iter::zip(
@@ -1109,6 +1127,33 @@ impl ArrayToBytesCodecTraits for CodecChainBound {
         self.array_to_bytes
             .clone()
             .create_incremental_encoder(shape, capabilities, options)
+    }
+
+    fn plans_partial_decode(&self) -> bool {
+        self.array_to_array
+            .iter()
+            .all(|codec| codec.plans_partial_decode())
+            && self.array_to_bytes.plans_partial_decode()
+            && self
+                .bytes_to_bytes
+                .iter()
+                .all(|codec| codec.plans_partial_decode())
+    }
+
+    fn plan_decode<'a>(
+        self: Arc<Self>,
+        source: zarrs_codec::plan::ByteSource<'a>,
+        shape: &[NonZeroU64],
+        request: zarrs_codec::plan::DecodeRequest<'a>,
+        options: &CodecOptions,
+    ) -> Result<zarrs_codec::plan::Task<'a>, CodecError> {
+        if self.array_to_array.is_empty() && self.bytes_to_bytes.is_empty() {
+            return self
+                .array_to_bytes
+                .clone()
+                .plan_decode(source, shape, request, options);
+        }
+        zarrs_codec::plan::plan_decode_whole(self, source, shape, request, options)
     }
 }
 

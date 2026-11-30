@@ -96,10 +96,9 @@ fn finish_many<'a>(
     ),
     async(feature = "async")
 )]
-#[allow(dead_code)] // Consumed by planned partial decoders in subsequent commits.
-pub(crate) async fn async_drive<'a>(
+pub(crate) async fn async_drive<'a, H: AsyncBytesPartialDecoderTraits + ?Sized>(
     mut task: Task<'a>,
-    input: &dyn AsyncBytesPartialDecoderTraits,
+    input: &H,
     options: &CodecOptions,
     resources: &Resources,
 ) -> Result<TaskValue<'a>, CodecError> {

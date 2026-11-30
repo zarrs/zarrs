@@ -2,15 +2,22 @@
 
 use std::sync::Arc;
 
+use smallvec::SmallVec;
+use zarrs_codec::plan::{
+    ByteSource, DecodeRequest, Outcome, Reads, StepHint, Task, TaskTarget, TaskValue,
+    place_fill_value, plan_decode_whole,
+};
 use zarrs_codec::{
-    ArrayBytesTarget, ArrayCodecTraits, ArrayToBytesCodecTraits, BytesDecodeInput,
-    CodecCreateError, CodecError, CodecMetadataOptions, CodecOptions, CodecSpecificOptions,
-    CodecTraits, ComputeResources, InvalidBytesLengthError, PartialDecoderCapability,
+    ArrayBytesFixedDisjointView, ArrayBytesTarget, ArrayCodecTraits, ArrayToBytesCodecTraits,
+    BytesDecodeInput, CodecCreateError, CodecError, CodecMetadataOptions, CodecOptions,
+    CodecSpecificOptions, CodecTraits, ComputeResources, ExpectedFixedLengthBytesError,
+    InvalidBytesLengthError, InvalidNumberOfElementsError, PartialDecoderCapability,
     PartialEncoderCapability, RecommendedConcurrency, Resources, SyncArrayPartialDecoderTraits,
     SyncArrayPartialEncoderTraits, SyncBytesPartialDecoderTraits, SyncBytesPartialEncoderTraits,
     UnboundArrayToBytesCodecTraits, decode_into_array_bytes_target,
 };
 use zarrs_plugin::{ExtensionAliasesV3, ZarrVersion};
+use zarrs_storage::byte_range::ByteRange;
 
 use super::{
     BytesCodecConfiguration, BytesCodecConfigurationV1, BytesDataTypeExt, BytesDataTypeTraitsArc,
@@ -201,6 +208,53 @@ impl BytesCodecBound {
             .bytes
             .decode_in_place(bytes, self.endian)
             .ok_or("the data type does not support decoding in place")??)
+    }
+
+    /// Copy `slices` directly into `view` region-by-region, decoding each region in place when needed.
+    fn decode_slices_into_view(
+        &self,
+        slices: &[CowBytes<'_>],
+        expected_len: usize,
+        view: &mut ArrayBytesFixedDisjointView<'_>,
+    ) -> Result<(), CodecError> {
+        let total_len: usize = slices.iter().map(|s| s.len()).sum();
+        if total_len != expected_len {
+            return Err(InvalidBytesLengthError::new(total_len, expected_len).into());
+        }
+        if view.data_type_size() != self.data_type_size {
+            return Err(
+                InvalidBytesLengthError::new(self.data_type_size, view.data_type_size()).into(),
+            );
+        }
+        let mut slice_idx = 0usize;
+        let mut slice_offset = 0usize;
+        // SAFETY: `total_len == expected_len == view.num_elements() * data_type_size`, so every
+        // byte of every region is initialized from `slices` before reading or returning `Ok`.
+        unsafe {
+            view.for_each_region_mut(|dst| -> Result<(), CodecError> {
+                let mut written = 0usize;
+                while written < dst.len() {
+                    while slice_offset == slices[slice_idx].len() {
+                        slice_idx += 1;
+                        slice_offset = 0;
+                    }
+                    let src = slices[slice_idx].as_ref();
+                    let take = (src.len() - slice_offset).min(dst.len() - written);
+                    crate::write_copy_of_slice(
+                        &mut dst[written..written + take],
+                        &src[slice_offset..slice_offset + take],
+                    );
+                    written += take;
+                    slice_offset += take;
+                }
+                if self.mode == DecodeMode::InPlace {
+                    // SAFETY: every byte in `dst` was just initialized above.
+                    let init = crate::slice_assume_init_mut(dst);
+                    self.decode_in_place(init)?;
+                }
+                Ok(())
+            })
+        }
     }
 }
 
@@ -449,6 +503,119 @@ impl ArrayToBytesCodecTraits for BytesCodecBound {
     ) -> Result<BytesRepresentation, CodecError> {
         let (_, size) = decoded_size(self.data_type_size, shape)?;
         Ok(BytesRepresentation::FixedSize(size))
+    }
+
+    fn plans_partial_decode(&self) -> bool {
+        true
+    }
+
+    fn plan_decode<'a>(
+        self: Arc<Self>,
+        source: ByteSource<'a>,
+        shape: &[NonZeroU64],
+        request: DecodeRequest<'a>,
+        options: &CodecOptions,
+    ) -> Result<Task<'a>, CodecError> {
+        if request.indexer.is_whole(shape) {
+            return plan_decode_whole(self, source, shape, request, options);
+        }
+        request.indexer.validate(shape)?;
+        let indexer = request.indexer.as_indexer();
+        let num_elements = indexer.len();
+        if let TaskTarget::Into(ref target) = request.target
+            && target.num_elements() != num_elements
+        {
+            return Err(
+                InvalidNumberOfElementsError::new(target.num_elements(), num_elements).into(),
+            );
+        }
+
+        let Some(num_elements_nz) = NonZeroU64::new(num_elements) else {
+            if let Some(fill_value) = &self.fill_value {
+                return Ok(Task::ready(place_fill_value(
+                    &self.data_type,
+                    fill_value,
+                    request,
+                )?));
+            }
+            // Undefined fill value: read 0 ranges to still detect whether the chunk is missing.
+            return Ok(Task::read(source, SmallVec::new(), move |reads, _| {
+                if matches!(reads, Reads::Missing) {
+                    return Err(CodecError::UndefinedFillValue);
+                }
+                match request.target {
+                    TaskTarget::Into(mut target) => {
+                        let empty = ArrayBytes::new_flen(Vec::new());
+                        decode_into_array_bytes_target(&empty, &mut target)?;
+                        Ok(Outcome::done())
+                    }
+                    TaskTarget::Value => Ok(Outcome::Value(TaskValue::Array(
+                        ArrayBytes::new_flen(Vec::new()),
+                    ))),
+                }
+            }));
+        };
+
+        let num_bytes = num_elements
+            .checked_mul(self.data_type_size as u64)
+            .ok_or("the decoded selection size in bytes overflows u64")?;
+        let expected_len = usize::try_from(num_bytes)
+            .map_err(|_| CodecError::from("the decoded selection size in bytes overflows usize"))?;
+        let ranges: SmallVec<[ByteRange; 1]> = indexer
+            .iter_contiguous_byte_ranges(bytemuck::must_cast_slice(shape), self.data_type_size)?
+            .map(ByteRange::new)
+            .collect();
+        let options = *options;
+        Ok(Task::read(source, ranges, move |reads, ctx| {
+            let Reads::Present { mut slices } = reads else {
+                let fill_value = self
+                    .fill_value
+                    .as_ref()
+                    .ok_or(CodecError::UndefinedFillValue)?;
+                return place_fill_value(&self.data_type, fill_value, request);
+            };
+            // Multi-range decode directly into a fixed target view avoids an intermediate concatenation buffer.
+            if slices.len() > 1
+                && self.mode != DecodeMode::Decode
+                && let TaskTarget::Into(target) = request.target
+            {
+                let ArrayBytesTarget::Fixed(mut view) = target else {
+                    return Err(ExpectedFixedLengthBytesError.into());
+                };
+                self.decode_slices_into_view(&slices, expected_len, &mut view)?;
+                return Ok(Outcome::done());
+            }
+            let bytes = if slices.len() == 1 {
+                slices.pop().expect("checked single slice")
+            } else {
+                let mut buf = Vec::with_capacity(expected_len);
+                for slice in &slices {
+                    buf.extend_from_slice(slice);
+                }
+                CowBytes::from(buf)
+            };
+            match request.target {
+                TaskTarget::Into(mut target) => {
+                    self.decode_into(
+                        BytesDecodeInput::Bytes(bytes),
+                        &[num_elements_nz],
+                        &mut target,
+                        &options,
+                        ctx.resources(),
+                    )?;
+                    Ok(Outcome::done())
+                }
+                TaskTarget::Value => Ok(Outcome::Value(TaskValue::Array(self.decode(
+                    bytes,
+                    &[num_elements_nz],
+                    &options,
+                    ctx.resources(),
+                )?))),
+            }
+        })
+        .with_hint(StepHint {
+            compute_bytes: num_bytes,
+        }))
     }
 }
 
