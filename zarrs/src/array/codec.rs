@@ -67,6 +67,8 @@ pub use bytes_to_bytes::zlib::*;
 #[cfg(feature = "zstd")]
 pub use bytes_to_bytes::zstd::*;
 
+pub(crate) mod driver;
+
 /// Re-export the `zarrs_codec` API.
 ///
 /// The API is mostly useful to implementors of custom codecs.
