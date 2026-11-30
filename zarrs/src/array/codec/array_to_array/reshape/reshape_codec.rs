@@ -268,6 +268,58 @@ impl ArrayToArrayCodecTraits for ReshapeCodecBound {
         target.reshaped(bytemuck::must_cast_slice(&encoded_shape))
     }
 
+    fn plans_partial_decode(&self) -> bool {
+        true
+    }
+
+    fn plan_decode_request<'a>(
+        &self,
+        shape: &[NonZeroU64],
+        mut request: zarrs_codec::plan::DecodeRequest<'a>,
+    ) -> Result<zarrs_codec::plan::ArrayToArrayDecodePlan<'a>, CodecError> {
+        use zarrs_codec::ArrayToArrayCodecGeometryTraits;
+        use zarrs_codec::plan::{ArrayToArrayDecodePlan, DecodeRequest, PlanIndexer, TaskTarget};
+
+        let encoded_shape = self.encoded_shape(shape)?;
+        request.indexer.validate(shape)?;
+        let subset_owned;
+        let subset_ref = match &request.indexer {
+            PlanIndexer::Subset(subset) => Some(subset),
+            PlanIndexer::Borrowed(_) | PlanIndexer::Shared(_) => {
+                if let Some(subset) = request.indexer.as_indexer().as_array_subset() {
+                    subset_owned =
+                        ArraySubset::new_with_start_shape(subset.start(), subset.shape())
+                            .map_err(|err| CodecError::Other(err.to_string()))?;
+                    Some(&subset_owned)
+                } else {
+                    None
+                }
+            }
+        };
+        if let Some(subset) = subset_ref
+            && !subset.is_empty()
+            && let Some(encoded_subset) = self.encoded_subset(shape, subset)?
+        {
+            if let TaskTarget::Into(ref mut target) = request.target {
+                let _ = target.reshape_in_place(encoded_subset.shape());
+            }
+            return Ok(ArrayToArrayDecodePlan::PassThrough(DecodeRequest {
+                indexer: PlanIndexer::Subset(encoded_subset),
+                target: request.target,
+            }));
+        }
+        let encoded_indexer =
+            match super::get_reshaped_indexer(request.indexer.as_indexer(), shape, &encoded_shape)?
+            {
+                super::ReshapedIndexer::Empty(subset) => PlanIndexer::Subset(subset),
+                super::ReshapedIndexer::Indices(indices) => PlanIndexer::Shared(Arc::new(indices)),
+            };
+        Ok(ArrayToArrayDecodePlan::PassThrough(DecodeRequest {
+            indexer: encoded_indexer,
+            target: request.target,
+        }))
+    }
+
     fn partial_decoder(
         self: Arc<Self>,
         input_handle: Arc<dyn SyncArrayPartialDecoderTraits>,
