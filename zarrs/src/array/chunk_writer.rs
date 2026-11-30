@@ -12,6 +12,10 @@ use zarrs_codec::{
     RecommendedConcurrency, Resources,
 };
 use zarrs_metadata::ChunkShape;
+#[cfg(feature = "async")]
+use zarrs_storage::{
+    AsyncMultipartWriter, AsyncWritableStorage, AsyncWritableStorageTraits, MaybeSend,
+};
 use zarrs_storage::{
     MultipartPatch, StorageError, StoreKey, SyncMultipartWriter, SyncWritableStorage,
     SyncWritableStorageTraits, WriteHints, WritePayload,
@@ -695,6 +699,343 @@ fn validate_chunk_indices<TStorage: ?Sized>(
         ));
     }
     Ok(())
+}
+
+#[cfg(feature = "async")]
+enum AsyncChunkWriterSink {
+    Unopened { use_multipart: bool },
+    Buffered(Vec<CowBytes<'static>>),
+    Multipart(Box<dyn AsyncMultipartWriter>),
+    Failed,
+}
+
+#[cfg(feature = "async")]
+impl AsyncChunkWriterSink {
+    const fn state_name(&self) -> &'static str {
+        match self {
+            Self::Unopened {
+                use_multipart: true,
+            } => "Unopened(multipart)",
+            Self::Unopened {
+                use_multipart: false,
+            } => "Unopened(buffered)",
+            Self::Buffered(_) => "Buffered",
+            Self::Multipart(_) => "Multipart",
+            Self::Failed => "Failed",
+        }
+    }
+}
+
+/// A `'static` asynchronous incremental chunk writer.
+///
+/// Writes level-0 subchunks of a single chunk incrementally without read-modify-write, streaming
+/// encoded subchunks directly into a multipart upload when supported by the store and codec, or
+/// falling back transparently to in-memory buffering committed with
+/// [`AsyncWritableStorageTraits::set_payload`] otherwise.
+///
+/// Created via [`Array::async_chunk_writer`].
+///
+/// # Exclusive Access
+/// The caller must ensure exclusive access to the target chunk while the writer is open.
+/// Concurrent writes to the same chunk key can corrupt or overwrite each other's output.
+///
+/// # Atomicity and Cleanup
+/// Written subchunks remain invisible to readers until [`finish`](Self::finish) succeeds.
+/// Calling [`abort`](Self::abort) or dropping the writer before [`finish`](Self::finish) leaves
+/// any previously stored chunk intact and cleans up staged multipart state on a best-effort basis.
+#[cfg(feature = "async")]
+pub struct AsyncChunkWriter {
+    core: ChunkWriterCore,
+    storage: AsyncWritableStorage,
+    key: StoreKey,
+    sink: AsyncChunkWriterSink,
+}
+
+#[cfg(feature = "async")]
+impl fmt::Debug for AsyncChunkWriter {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AsyncChunkWriter")
+            .field("key", &self.key)
+            .field("data_type", &self.core.data_type)
+            .field("element_order", &self.core.element_order)
+            .field("offset", &self.core.offset)
+            .field("sink", &self.sink.state_name())
+            .finish_non_exhaustive()
+    }
+}
+
+#[cfg(feature = "async")]
+impl AsyncChunkWriter {
+    async fn write_planned_to_multipart(
+        writer: &mut Box<dyn AsyncMultipartWriter>,
+        plan: PlannedWrite,
+    ) -> Result<(), zarrs_storage::StorageError> {
+        if let Some(prefix) = plan.prefix {
+            writer
+                .write_payload(byte_payload_to_write_payload(prefix))
+                .await?;
+        }
+        if plan.pad_len > 0 {
+            writer.write(zero_padding(plan.pad_len)).await?;
+        }
+        writer
+            .write_payload(byte_payload_to_write_payload(plan.payload))
+            .await
+    }
+
+    async fn append_encoded(
+        &mut self,
+        subchunk_indices: &[u64],
+        payload: Option<BytePayload<'static>>,
+    ) -> Result<(), ArrayError> {
+        if matches!(self.sink, AsyncChunkWriterSink::Failed) {
+            return Err(ArrayError::Other(
+                "chunk writer failed after a previous I/O error".to_string(),
+            ));
+        }
+        let unopened = matches!(self.sink, AsyncChunkWriterSink::Unopened { .. });
+        let Some(plan) = self
+            .core
+            .record_and_plan_write(subchunk_indices, payload, unopened)?
+        else {
+            return Ok(());
+        };
+
+        let new_offset = plan.new_offset;
+        match std::mem::replace(&mut self.sink, AsyncChunkWriterSink::Failed) {
+            AsyncChunkWriterSink::Unopened {
+                use_multipart: true,
+            } => match self.storage.set_multipart(&self.key).await {
+                Ok(mut writer) => {
+                    if let Err(err) = Self::write_planned_to_multipart(&mut writer, plan).await {
+                        let _ = writer.abort().await;
+                        return Err(err.into());
+                    }
+                    self.sink = AsyncChunkWriterSink::Multipart(writer);
+                }
+                // See `SyncChunkWriter::append_encoded`.
+                Err(StorageError::Unsupported(_)) => {
+                    let mut parts = Vec::new();
+                    SyncChunkWriter::write_planned_to_buffer(&mut parts, plan);
+                    self.sink = AsyncChunkWriterSink::Buffered(parts);
+                }
+                Err(err) => return Err(err.into()),
+            },
+            AsyncChunkWriterSink::Unopened {
+                use_multipart: false,
+            } => {
+                let mut parts = Vec::new();
+                SyncChunkWriter::write_planned_to_buffer(&mut parts, plan);
+                self.sink = AsyncChunkWriterSink::Buffered(parts);
+            }
+            AsyncChunkWriterSink::Buffered(mut parts) => {
+                SyncChunkWriter::write_planned_to_buffer(&mut parts, plan);
+                self.sink = AsyncChunkWriterSink::Buffered(parts);
+            }
+            AsyncChunkWriterSink::Multipart(mut writer) => {
+                if let Err(err) = Self::write_planned_to_multipart(&mut writer, plan).await {
+                    let _ = writer.abort().await;
+                    return Err(err.into());
+                }
+                self.sink = AsyncChunkWriterSink::Multipart(writer);
+            }
+            AsyncChunkWriterSink::Failed => {
+                return Err(ArrayError::Other(
+                    "chunk writer failed after a previous I/O error".to_string(),
+                ));
+            }
+        }
+        self.core.offset = new_offset;
+        Ok(())
+    }
+
+    /// Encode and append one level-0 subchunk at `subchunk_indices`.
+    ///
+    /// Subchunks composed entirely of the fill value are omitted without opening a multipart
+    /// upload.
+    ///
+    /// # Errors
+    /// Returns an [`ArrayError`] if `subchunk_indices` is invalid or already written,
+    /// `subchunk_data` has an incompatible shape or length, encoding fails, or storage I/O fails.
+    pub async fn write_subchunk<'a, T: IntoArrayBytes<'a> + MaybeSend>(
+        &mut self,
+        subchunk_indices: &[u64],
+        subchunk_data: T,
+        resources: &Resources,
+    ) -> Result<(), ArrayError> {
+        if matches!(self.sink, AsyncChunkWriterSink::Failed) {
+            return Err(ArrayError::Other(
+                "chunk writer failed after a previous I/O error".to_string(),
+            ));
+        }
+        let encoded = self
+            .core
+            .encode_subchunk(subchunk_indices, subchunk_data, resources)?;
+        self.append_encoded(subchunk_indices, encoded).await
+    }
+
+    /// Encode a batch of level-0 subchunks in parallel and append them in input order.
+    ///
+    /// Compute concurrency is split between subchunks in the batch and the inner codec according
+    /// to `resources`.
+    ///
+    /// # Errors
+    /// Returns an [`ArrayError`] if any subchunk index is invalid or duplicated, any subchunk data
+    /// has an incompatible shape or length, encoding fails, or storage I/O fails.
+    pub async fn write_subchunks<'a, I, T>(
+        &mut self,
+        subchunks: impl IntoIterator<Item = (I, T)> + MaybeSend,
+        resources: &Resources,
+    ) -> Result<(), ArrayError>
+    where
+        I: AsRef<[u64]> + MaybeSend,
+        T: IntoArrayBytes<'a> + MaybeSend,
+    {
+        if matches!(self.sink, AsyncChunkWriterSink::Failed) {
+            return Err(ArrayError::Other(
+                "chunk writer failed after a previous I/O error".to_string(),
+            ));
+        }
+        let encoded = {
+            let prepared = self.core.prepare_subchunks(subchunks)?;
+            self.core.encode_batch(prepared, resources)?
+        };
+        for (indices, payload) in encoded {
+            self.append_encoded(&indices, payload).await?;
+        }
+        Ok(())
+    }
+
+    /// Finalize container metadata/index and commit the chunk.
+    ///
+    /// The chunk is replaced: subchunks not written through this writer are the fill value, even
+    /// where the existing chunk held data.
+    /// If no non-empty subchunks were written and `store_empty_chunks` is `false`, any existing
+    /// chunk at the key is erased without opening a multipart upload.
+    ///
+    /// # Errors
+    /// Returns an [`ArrayError`] if finalizing metadata or committing to storage fails.
+    pub async fn finish(mut self, resources: &Resources) -> Result<(), ArrayError> {
+        if matches!(self.sink, AsyncChunkWriterSink::Failed) {
+            return Err(ArrayError::Other(
+                "chunk writer cannot finish after a previous I/O error".to_string(),
+            ));
+        }
+        let unopened_prefix = if matches!(self.sink, AsyncChunkWriterSink::Unopened { .. }) {
+            self.core.encoder.prefix()
+        } else {
+            None
+        };
+        let end = match self.core.encoder.finish(resources.compute()) {
+            Ok(end) => end,
+            Err(err) => {
+                if let AsyncChunkWriterSink::Multipart(writer) =
+                    std::mem::replace(&mut self.sink, AsyncChunkWriterSink::Failed)
+                {
+                    let _ = writer.abort().await;
+                }
+                return Err(err.into());
+            }
+        };
+
+        let sink = std::mem::replace(&mut self.sink, AsyncChunkWriterSink::Failed);
+        if end.erase_instead {
+            if let AsyncChunkWriterSink::Multipart(writer) = sink {
+                writer.abort().await?;
+            }
+            self.storage.erase(&self.key).await?;
+            return Ok(());
+        }
+
+        match sink {
+            AsyncChunkWriterSink::Unopened { .. } => {
+                let payload = assemble_buffered_finish(unopened_prefix, Vec::new(), end)?;
+                self.storage.set_payload(&self.key, payload).await?;
+            }
+            AsyncChunkWriterSink::Buffered(parts) => {
+                let payload = assemble_buffered_finish(None, parts, end)?;
+                self.storage.set_payload(&self.key, payload).await?;
+            }
+            AsyncChunkWriterSink::Multipart(mut writer) => {
+                if let Some(suffix) = end.suffix
+                    && let Err(err) = writer
+                        .write_payload(byte_payload_to_write_payload(suffix))
+                        .await
+                {
+                    let _ = writer.abort().await;
+                    return Err(err.into());
+                }
+                for (offset, patch) in end.patches {
+                    if let Err(err) = writer.patch(offset, patch).await {
+                        let _ = writer.abort().await;
+                        return Err(err.into());
+                    }
+                }
+                writer.finish().await?;
+            }
+            AsyncChunkWriterSink::Failed => {
+                return Err(ArrayError::Other(
+                    "chunk writer cannot finish after a previous I/O error".to_string(),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Explicitly abort the incremental write without committing.
+    ///
+    /// Leaves any previously stored value at the chunk key intact.
+    ///
+    /// # Errors
+    /// Returns an [`ArrayError`] if aborting an open multipart upload fails.
+    pub async fn abort(mut self) -> Result<(), ArrayError> {
+        match std::mem::replace(&mut self.sink, AsyncChunkWriterSink::Failed) {
+            AsyncChunkWriterSink::Multipart(writer) => Ok(writer.abort().await?),
+            AsyncChunkWriterSink::Unopened { .. }
+            | AsyncChunkWriterSink::Buffered(_)
+            | AsyncChunkWriterSink::Failed => Ok(()),
+        }
+    }
+}
+
+#[cfg(feature = "async")]
+impl<TStorage: ?Sized + AsyncWritableStorageTraits + 'static> Array<TStorage> {
+    /// Create a `'static` asynchronous incremental writer for the chunk at `chunk_indices`.
+    ///
+    /// The returned [`AsyncChunkWriter`] accepts level-0 subchunks incrementally (e.g. for
+    /// `sharding_indexed` arrays) and streams them through the array's storage transformers using
+    /// multipart writes when supported by the store and codec, or buffers and commits with
+    /// [`AsyncWritableStorageTraits::set_payload`] otherwise.
+    ///
+    /// [`finish`](AsyncChunkWriter::finish) replaces any existing chunk: subchunks not written
+    /// are the fill value.
+    ///
+    /// Callers must ensure exclusive access to `chunk_indices` while the writer is active.
+    ///
+    /// # Errors
+    /// Returns an [`ArrayError`] if:
+    /// - `chunk_indices` is invalid or out of bounds,
+    /// - the array's codec chain does not support incremental chunk writing (for example,
+    ///   non-sharded arrays or sharded arrays with outer array-to-array or bytes-to-bytes codecs),
+    ///   or
+    /// - storage transformer initialisation fails.
+    pub async fn async_chunk_writer(
+        &self,
+        chunk_indices: &[u64],
+    ) -> Result<AsyncChunkWriter, ArrayError> {
+        validate_chunk_indices(self, chunk_indices)?;
+        let chunk_shape = self.chunk_shape(chunk_indices)?;
+        let key = self.chunk_key(chunk_indices)?;
+        let storage = self.async_writable_storage().await?;
+        let write_hints = storage.write_hints();
+        let (core, use_multipart) = ChunkWriterCore::create(self, &chunk_shape, write_hints)?;
+        Ok(AsyncChunkWriter {
+            core,
+            storage,
+            key,
+            sink: AsyncChunkWriterSink::Unopened { use_multipart },
+        })
+    }
 }
 
 #[cfg(test)]

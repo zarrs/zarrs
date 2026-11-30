@@ -108,6 +108,8 @@ pub use self::array_ops::{
 #[cfg(feature = "async")]
 pub use self::array_ops::{AsyncArrayReadOps, AsyncArrayUpdateOps, AsyncArrayWriteOps};
 use self::chunk_grid::RegularChunkGrid;
+#[cfg(feature = "async")]
+pub use self::chunk_writer::AsyncChunkWriter;
 pub use self::chunk_writer::SyncChunkWriter;
 pub use self::codec::{CodecChain, CodecChainBound};
 pub use self::element::{Element, ElementError, ElementOwned};

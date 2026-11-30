@@ -1014,6 +1014,13 @@ impl StorageTransformerTraits for MetricsStorageTransformer {
     fn into_sync(self: Arc<Self>) -> Option<Arc<dyn SyncStorageTransformerTraits>> {
         Some(self)
     }
+
+    #[cfg(feature = "async")]
+    fn into_async(
+        self: Arc<Self>,
+    ) -> Option<Arc<dyn zarrs::array::storage_transformer::AsyncStorageTransformerTraits>> {
+        Some(self)
+    }
 }
 
 impl SyncStorageTransformerTraits for MetricsStorageTransformer {
@@ -1090,4 +1097,667 @@ fn sync_chunk_writer_goes_through_storage_transformers() {
     let decoded: Vec<u16> = array.retrieve_chunk(&[0, 0], &resources).unwrap();
     assert_eq!(decoded[0], 123);
     assert_eq!(decoded[2], 7);
+}
+
+#[cfg(feature = "async")]
+mod async_tests {
+    use super::*;
+    use futures::StreamExt;
+    use zarrs::array::AsyncChunkWriter;
+    use zarrs::array::storage_transformer::AsyncStorageTransformerTraits;
+    use zarrs::storage::storage_adapter::sync_to_async::{
+        SyncToAsyncSpawnBlocking, SyncToAsyncStorageAdapter,
+    };
+    use zarrs::storage::{
+        AsyncListableStorage, AsyncMaybeBytesIterator, AsyncMultipartWriter, AsyncReadableStorage,
+        AsyncReadableStorageTraits, AsyncReadableWritableStorage, AsyncWritableStorage,
+        AsyncWritableStorageTraits,
+    };
+
+    struct TokioSpawnBlocking;
+
+    impl SyncToAsyncSpawnBlocking for TokioSpawnBlocking {
+        async fn spawn_blocking<F, R>(&self, f: F) -> R
+        where
+            F: FnOnce() -> R + Send + 'static,
+            R: Send + 'static,
+        {
+            tokio::task::spawn_blocking(f).await.unwrap()
+        }
+    }
+
+    struct MockAsyncMultipartWriter {
+        inner: MockSyncMultipartWriter,
+    }
+
+    #[maybe_send_sync::async_trait]
+    impl AsyncMultipartWriter for MockAsyncMultipartWriter {
+        async fn write(&mut self, part: CowBytes<'_>) -> Result<(), StorageError> {
+            self.inner.write(part)
+        }
+
+        async fn patch(&mut self, offset: u64, bytes: CowBytes<'_>) -> Result<(), StorageError> {
+            self.inner.patch(offset, bytes)
+        }
+
+        async fn finish(self: Box<Self>) -> Result<(), StorageError> {
+            Box::new(self.inner).finish()
+        }
+
+        async fn abort(self: Box<Self>) -> Result<(), StorageError> {
+            Box::new(self.inner).abort()
+        }
+    }
+
+    #[maybe_send_sync::async_trait]
+    impl AsyncReadableStorageTraits for MockMultipartStore {
+        async fn get_partial_many<'a>(
+            &'a self,
+            key: &StoreKey,
+            byte_ranges: ByteRangeIterator<'a>,
+        ) -> Result<AsyncMaybeBytesIterator<'a>, StorageError> {
+            let Some(value) = self.data.lock().unwrap().get(key).cloned() else {
+                return Ok(None);
+            };
+            let mut results = Vec::new();
+            for range in byte_ranges {
+                let r = range
+                    .checked_range(value.len() as u64)
+                    .ok_or_else(|| InvalidByteRangeError::new(range, value.len() as u64))?;
+                let start = usize::try_from(r.start).unwrap();
+                let end = usize::try_from(r.end).unwrap();
+                results.push(Ok(value.slice(start..end)));
+            }
+            Ok(Some(futures::stream::iter(results).boxed()))
+        }
+
+        async fn size_key(&self, key: &StoreKey) -> Result<Option<u64>, StorageError> {
+            SyncReadableStorageTraits::size_key(self, key)
+        }
+
+        fn supports_get_partial(&self) -> bool {
+            true
+        }
+    }
+
+    #[maybe_send_sync::async_trait]
+    impl AsyncWritableStorageTraits for MockMultipartStore {
+        async fn set(&self, key: &StoreKey, value: CowBytes<'_>) -> Result<(), StorageError> {
+            SyncWritableStorageTraits::set(self, key, value)
+        }
+
+        async fn set_payload(
+            &self,
+            key: &StoreKey,
+            payload: WritePayload<'_>,
+        ) -> Result<(), StorageError> {
+            SyncWritableStorageTraits::set_payload(self, key, payload)
+        }
+
+        async fn set_partial_many<'a>(
+            &'a self,
+            _key: &StoreKey,
+            _offset_values: zarrs_storage::OffsetBytesIterator<'a>,
+        ) -> Result<(), StorageError> {
+            Err(StorageError::Unsupported("set_partial_many".into()))
+        }
+
+        async fn erase(&self, key: &StoreKey) -> Result<(), StorageError> {
+            SyncWritableStorageTraits::erase(self, key)
+        }
+
+        async fn erase_prefix(&self, prefix: &StorePrefix) -> Result<(), StorageError> {
+            SyncWritableStorageTraits::erase_prefix(self, prefix)
+        }
+
+        fn supports_set_partial(&self) -> bool {
+            false
+        }
+
+        fn write_hints(&self) -> WriteHints {
+            self.hints
+        }
+
+        async fn set_multipart(
+            &self,
+            key: &StoreKey,
+        ) -> Result<Box<dyn AsyncMultipartWriter>, StorageError> {
+            if !self.hints.multipart.supported
+                || self.counters.multipart_unimplemented.load(Ordering::SeqCst)
+            {
+                return Err(StorageError::Unsupported("multipart".into()));
+            }
+            self.counters
+                .set_multipart_calls
+                .fetch_add(1, Ordering::SeqCst);
+            Ok(Box::new(MockAsyncMultipartWriter {
+                inner: MockSyncMultipartWriter {
+                    data: Arc::clone(&self.data),
+                    key: key.clone(),
+                    patch: self.hints.multipart.patch,
+                    counters: Arc::clone(&self.counters),
+                    buffer: Vec::new(),
+                    finished: false,
+                    aborted: false,
+                },
+            }))
+        }
+
+        async fn flush(&self) -> Result<(), StorageError> {
+            Ok(())
+        }
+    }
+
+    static ASYNC_TRANSFORMER_CREATED_WRITABLE: AtomicUsize = AtomicUsize::new(0);
+    static ASYNC_TRANSFORMER_LAST_METRICS: Mutex<
+        Option<Arc<PerformanceMetricsStorageAdapter<dyn AsyncWritableStorageTraits>>>,
+    > = Mutex::new(None);
+
+    #[maybe_send_sync::async_trait]
+    impl AsyncStorageTransformerTraits for MetricsStorageTransformer {
+        async fn create_async_readable_transformer(
+            self: Arc<Self>,
+            storage: AsyncReadableStorage,
+        ) -> Result<AsyncReadableStorage, StorageError> {
+            Ok(storage)
+        }
+
+        async fn create_async_writable_transformer(
+            self: Arc<Self>,
+            storage: AsyncWritableStorage,
+        ) -> Result<AsyncWritableStorage, StorageError> {
+            ASYNC_TRANSFORMER_CREATED_WRITABLE.fetch_add(1, Ordering::SeqCst);
+            let adapter = Arc::new(PerformanceMetricsStorageAdapter::new(storage));
+            *ASYNC_TRANSFORMER_LAST_METRICS.lock().unwrap() = Some(adapter.clone());
+            Ok(adapter)
+        }
+
+        async fn create_async_readable_writable_transformer(
+            self: Arc<Self>,
+            storage: AsyncReadableWritableStorage,
+        ) -> Result<AsyncReadableWritableStorage, StorageError> {
+            Ok(storage)
+        }
+
+        async fn create_async_listable_transformer(
+            self: Arc<Self>,
+            storage: AsyncListableStorage,
+        ) -> Result<AsyncListableStorage, StorageError> {
+            Ok(storage)
+        }
+    }
+
+    #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+    #[tokio::test]
+    async fn async_chunk_writer_is_send_static_and_tokio_spawnable() {
+        fn assert_send_static<T: Send + 'static>() {}
+        assert_send_static::<AsyncChunkWriter>();
+
+        let store = Arc::new(MemoryStore::new());
+        let array = build_sharded_array(
+            store,
+            vec![4, 4],
+            vec![4, 4],
+            vec![2, 2],
+            ShardingIndexLocation::Start,
+            SubchunkWriteOrder::Lexicographic,
+            false,
+        );
+        let writer = array.async_chunk_writer(&[0, 0]).await.unwrap();
+        let handle = tokio::spawn(async move {
+            let mut writer = writer;
+            let resources = Resources::default();
+            writer
+                .write_subchunk(&[0, 0], vec![42u16; 4], &resources)
+                .await
+                .unwrap();
+            writer
+                .write_subchunks([([1u64, 1], vec![99u16; 4])], &resources)
+                .await
+                .unwrap();
+            writer.finish(&resources).await.unwrap();
+        });
+        handle.await.unwrap();
+
+        let decoded: Vec<u16> = array
+            .async_retrieve_chunk(&[0, 0], &Resources::default())
+            .await
+            .unwrap();
+        assert_eq!(decoded[0], 42);
+        assert_eq!(decoded[2 * 4 + 2], 99);
+        assert_eq!(decoded[2], 7);
+    }
+
+    #[tokio::test]
+    async fn async_chunk_writer_memory_deterministic_orders_and_parallel_batch() {
+        let resources = Resources::default().with_compute_target(4);
+        let data: Vec<u16> = (0..144u16)
+            .map(|i| if i < 36 { 7 } else { i + 10 })
+            .collect();
+
+        for location in [ShardingIndexLocation::End, ShardingIndexLocation::Start] {
+            for order in [
+                SubchunkWriteOrder::Lexicographic,
+                SubchunkWriteOrder::Colexicographic,
+                SubchunkWriteOrder::Morton,
+            ] {
+                let ref_store = Arc::new(MemoryStore::new());
+                let ref_array = build_sharded_array(
+                    ref_store,
+                    vec![12, 12],
+                    vec![12, 12],
+                    vec![3, 4],
+                    location,
+                    order,
+                    true,
+                );
+                ref_array
+                    .async_store_chunk(&[0, 0], data.clone(), &resources)
+                    .await
+                    .unwrap();
+                let expected = ref_array
+                    .async_retrieve_encoded_chunk(&[0, 0])
+                    .await
+                    .unwrap()
+                    .unwrap();
+
+                let inc_store = Arc::new(MemoryStore::new());
+                let inc_array = build_sharded_array(
+                    inc_store,
+                    vec![12, 12],
+                    vec![12, 12],
+                    vec![3, 4],
+                    location,
+                    order,
+                    true,
+                );
+                let chunk_shape = inc_array.chunk_shape(&[0, 0]).unwrap();
+                let encoder = inc_array
+                    .codecs_bound()
+                    .clone()
+                    .create_incremental_encoder(
+                        &chunk_shape,
+                        zarrs::array::codec::stream::StreamCapabilities::default()
+                            .with_patch(zarrs::array::codec::stream::PatchSupport::Anywhere),
+                        inc_array.codec_options(),
+                    )
+                    .unwrap()
+                    .unwrap();
+                let plan = encoder.subchunk_plan().unwrap();
+                let full_bytes =
+                    ArrayBytes::from(zarrs::array::transmute_to_bytes_vec(data.clone()));
+                let batch: Vec<_> = plan
+                    .subchunks
+                    .iter()
+                    .map(|sub| {
+                        let sub_bytes = full_bytes
+                            .extract_array_subset(&sub.subset, &[12, 12], &data_type::uint16())
+                            .unwrap()
+                            .into_owned();
+                        (sub.indices.clone(), sub_bytes)
+                    })
+                    .collect();
+
+                let mut writer = inc_array.async_chunk_writer(&[0, 0]).await.unwrap();
+                writer.write_subchunks(batch, &resources).await.unwrap();
+                writer.finish(&resources).await.unwrap();
+
+                let actual = inc_array
+                    .async_retrieve_encoded_chunk(&[0, 0])
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(actual, expected, "location={location:?} order={order:?}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn async_chunk_writer_filesystem_multipart_atomicity_drop_and_abort() {
+        let dir = tempfile::tempdir().unwrap();
+        let sync_store = Arc::new(FilesystemStore::new(dir.path()).unwrap());
+        let store = Arc::new(SyncToAsyncStorageAdapter::new(
+            sync_store,
+            TokioSpawnBlocking,
+        ));
+        let resources = Resources::default();
+
+        for location in [ShardingIndexLocation::End, ShardingIndexLocation::Start] {
+            let array = build_sharded_array(
+                store.clone(),
+                vec![8, 8],
+                vec![8, 8],
+                vec![4, 4],
+                location,
+                SubchunkWriteOrder::Lexicographic,
+                true,
+            );
+            let initial: Vec<u16> = (0..64).map(|i| 200 + i).collect();
+            array
+                .async_store_chunk(&[0, 0], initial.clone(), &resources)
+                .await
+                .unwrap();
+
+            // Invisible before finish; dropping mid-stream cleans up `.zarrs.tmp`.
+            let mut writer = array.async_chunk_writer(&[0, 0]).await.unwrap();
+            writer
+                .write_subchunk(&[0, 0], vec![500u16; 16], &resources)
+                .await
+                .unwrap();
+            let observed: Vec<u16> = array
+                .async_retrieve_chunk(&[0, 0], &resources)
+                .await
+                .unwrap();
+            assert_eq!(observed, initial);
+
+            drop(writer);
+            assert!(
+                find_zarrs_tmp_files(dir.path()).is_empty(),
+                "leftover .zarrs.tmp after async drop"
+            );
+            let observed: Vec<u16> = array
+                .async_retrieve_chunk(&[0, 0], &resources)
+                .await
+                .unwrap();
+            assert_eq!(observed, initial);
+
+            // Explicit abort cleans up `.zarrs.tmp` and leaves existing chunk intact.
+            let mut writer = array.async_chunk_writer(&[0, 0]).await.unwrap();
+            writer
+                .write_subchunk(&[0, 1], vec![600u16; 16], &resources)
+                .await
+                .unwrap();
+            writer.abort().await.unwrap();
+            assert!(
+                find_zarrs_tmp_files(dir.path()).is_empty(),
+                "leftover .zarrs.tmp after async abort"
+            );
+            let observed: Vec<u16> = array
+                .async_retrieve_chunk(&[0, 0], &resources)
+                .await
+                .unwrap();
+            assert_eq!(observed, initial);
+
+            // Finish commits cleanly with no leftover `.zarrs.tmp`.
+            let mut writer = array.async_chunk_writer(&[0, 0]).await.unwrap();
+            writer
+                .write_subchunks(
+                    [([0u64, 0], vec![15u16; 16]), ([1, 1], vec![25u16; 16])],
+                    &resources,
+                )
+                .await
+                .unwrap();
+            writer.finish(&resources).await.unwrap();
+            assert!(find_zarrs_tmp_files(dir.path()).is_empty());
+
+            let committed: Vec<u16> = array
+                .async_retrieve_chunk(&[0, 0], &resources)
+                .await
+                .unwrap();
+            assert_eq!(committed[0], 15);
+            assert_eq!(committed[4 * 8 + 4], 25);
+            assert_eq!(committed[4], 7);
+        }
+    }
+
+    #[tokio::test]
+    async fn async_chunk_writer_falls_back_when_multipart_is_unimplemented() {
+        let resources = Resources::default();
+        for location in [ShardingIndexLocation::End, ShardingIndexLocation::Start] {
+            let hints = WriteHints::default().with_multipart(
+                MultipartCapabilities::default()
+                    .with_supported(true)
+                    .with_patch(MultipartPatch::Anywhere),
+            );
+            let store = Arc::new(MockMultipartStore::new(hints));
+            store
+                .counters()
+                .multipart_unimplemented
+                .store(true, Ordering::SeqCst);
+            let array = build_sharded_array(
+                store.clone(),
+                vec![4, 4],
+                vec![4, 4],
+                vec![2, 2],
+                location,
+                SubchunkWriteOrder::Lexicographic,
+                false,
+            );
+            let mut w = array.async_chunk_writer(&[0, 0]).await.unwrap();
+            w.write_subchunk(&[1, 1], vec![2u16; 4], &resources)
+                .await
+                .unwrap();
+            w.finish(&resources).await.unwrap();
+            assert_eq!(store.counters().set_payload_calls.load(Ordering::SeqCst), 1);
+            let decoded: Vec<u16> = array
+                .async_retrieve_chunk(&[0, 0], &resources)
+                .await
+                .unwrap();
+            assert_eq!(decoded[2 * 4 + 2], 2);
+            assert_eq!(decoded[0], 7);
+        }
+    }
+
+    #[tokio::test]
+    async fn async_chunk_writer_all_fill_and_patch_capabilities() {
+        let resources = Resources::default();
+        let index_size = if cfg!(feature = "crc32c") {
+            68u64
+        } else {
+            64u64
+        };
+
+        // All-fill chunk writes: 0 set_multipart calls and erases existing chunk.
+        let hints_anywhere = WriteHints::default().with_multipart(
+            MultipartCapabilities::default()
+                .with_supported(true)
+                .with_patch(MultipartPatch::Anywhere),
+        );
+        for location in [ShardingIndexLocation::End, ShardingIndexLocation::Start] {
+            let store = Arc::new(MockMultipartStore::new(hints_anywhere));
+            let array = build_sharded_array(
+                store.clone(),
+                vec![4, 4],
+                vec![4, 4],
+                vec![2, 2],
+                location,
+                SubchunkWriteOrder::Lexicographic,
+                false,
+            );
+            array
+                .async_store_chunk(&[0, 0], vec![99u16; 16], &resources)
+                .await
+                .unwrap();
+            let mut writer = array.async_chunk_writer(&[0, 0]).await.unwrap();
+            writer
+                .write_subchunk(&[0, 0], vec![7u16; 4], &resources)
+                .await
+                .unwrap();
+            writer.finish(&resources).await.unwrap();
+            assert_eq!(
+                store.counters().set_multipart_calls.load(Ordering::SeqCst),
+                0
+            );
+            assert_eq!(store.counters().erase_calls.load(Ordering::SeqCst), 1);
+            assert!(
+                array
+                    .async_retrieve_encoded_chunk(&[0, 0])
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+        }
+
+        // Unsupported: End streams, Start falls back to set_payload.
+        let hints_unsupported = WriteHints::default().with_multipart(
+            MultipartCapabilities::default()
+                .with_supported(true)
+                .with_patch(MultipartPatch::Unsupported),
+        );
+        let store = Arc::new(MockMultipartStore::new(hints_unsupported));
+        let start_array = build_sharded_array(
+            store.clone(),
+            vec![4, 4],
+            vec![4, 4],
+            vec![2, 2],
+            ShardingIndexLocation::Start,
+            SubchunkWriteOrder::Lexicographic,
+            false,
+        );
+        let mut w = start_array.async_chunk_writer(&[0, 0]).await.unwrap();
+        w.write_subchunk(&[0, 0], vec![8u16; 4], &resources)
+            .await
+            .unwrap();
+        w.finish(&resources).await.unwrap();
+        assert_eq!(
+            store.counters().set_multipart_calls.load(Ordering::SeqCst),
+            0
+        );
+        assert_eq!(store.counters().set_payload_calls.load(Ordering::SeqCst), 1);
+
+        // Prefix(index_size): streams with total < min_part_size and patches offset 0.
+        let hints_prefix_fits = WriteHints::default().with_multipart(
+            MultipartCapabilities::default()
+                .with_supported(true)
+                .with_patch(MultipartPatch::Prefix(index_size))
+                .with_min_part_size(5 * 1024 * 1024),
+        );
+        let store = Arc::new(MockMultipartStore::new(hints_prefix_fits));
+        let start_array = build_sharded_array(
+            store.clone(),
+            vec![4, 4],
+            vec![4, 4],
+            vec![2, 2],
+            ShardingIndexLocation::Start,
+            SubchunkWriteOrder::Lexicographic,
+            false,
+        );
+        let mut w = start_array.async_chunk_writer(&[0, 0]).await.unwrap();
+        w.write_subchunk(&[1, 0], vec![9u16; 4], &resources)
+            .await
+            .unwrap();
+        w.finish(&resources).await.unwrap();
+        assert_eq!(
+            store.counters().set_multipart_calls.load(Ordering::SeqCst),
+            1
+        );
+        assert_eq!(store.counters().patch_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(store.counters().set_payload_calls.load(Ordering::SeqCst), 0);
+        let decoded: Vec<u16> = start_array
+            .async_retrieve_chunk(&[0, 0], &resources)
+            .await
+            .unwrap();
+        assert_eq!(decoded[2 * 4], 9);
+
+        // Prefix(index_size - 1): falls back to set_payload.
+        let hints_prefix_small = WriteHints::default().with_multipart(
+            MultipartCapabilities::default()
+                .with_supported(true)
+                .with_patch(MultipartPatch::Prefix(index_size - 1)),
+        );
+        let store = Arc::new(MockMultipartStore::new(hints_prefix_small));
+        let start_array = build_sharded_array(
+            store.clone(),
+            vec![4, 4],
+            vec![4, 4],
+            vec![2, 2],
+            ShardingIndexLocation::Start,
+            SubchunkWriteOrder::Lexicographic,
+            false,
+        );
+        let mut w = start_array.async_chunk_writer(&[0, 0]).await.unwrap();
+        w.write_subchunk(&[1, 0], vec![12u16; 4], &resources)
+            .await
+            .unwrap();
+        w.finish(&resources).await.unwrap();
+        assert_eq!(
+            store.counters().set_multipart_calls.load(Ordering::SeqCst),
+            0
+        );
+        assert_eq!(store.counters().set_payload_calls.load(Ordering::SeqCst), 1);
+
+        // Anywhere: mid-stream write error aborts and poisons writer.
+        let store = Arc::new(MockMultipartStore::new(hints_anywhere));
+        let start_array = build_sharded_array(
+            store.clone(),
+            vec![4, 4],
+            vec![4, 4],
+            vec![2, 2],
+            ShardingIndexLocation::Start,
+            SubchunkWriteOrder::Lexicographic,
+            false,
+        );
+        start_array
+            .async_store_chunk(&[0, 0], vec![77u16; 16], &resources)
+            .await
+            .unwrap();
+        let mut w = start_array.async_chunk_writer(&[0, 0]).await.unwrap();
+        store
+            .counters()
+            .fail_next_multipart_write
+            .store(true, Ordering::SeqCst);
+        assert!(
+            w.write_subchunk(&[0, 0], vec![1u16; 4], &resources)
+                .await
+                .is_err()
+        );
+        assert_eq!(store.counters().abort_calls.load(Ordering::SeqCst), 1);
+        assert!(w.finish(&resources).await.is_err());
+        let preserved: Vec<u16> = start_array
+            .async_retrieve_chunk(&[0, 0], &resources)
+            .await
+            .unwrap();
+        assert_eq!(preserved, vec![77u16; 16]);
+    }
+
+    #[tokio::test]
+    async fn async_chunk_writer_goes_through_storage_transformers() {
+        let dir = tempfile::tempdir().unwrap();
+        let sync_store = Arc::new(FilesystemStore::new(dir.path()).unwrap());
+        let store = Arc::new(SyncToAsyncStorageAdapter::new(
+            sync_store,
+            TokioSpawnBlocking,
+        ));
+        let mut builder = ArrayBuilder::new(vec![4, 4], vec![4, 4], data_type::uint16(), 7u16);
+        builder
+            .array_to_bytes_codec(
+                ShardingCodecBuilder::new(
+                    vec![NonZeroU64::new(2).unwrap(), NonZeroU64::new(2).unwrap()],
+                    &data_type::uint16(),
+                )
+                .build_arc(),
+            )
+            .storage_transformers(StorageTransformerChain::new(vec![Arc::new(
+                MetricsStorageTransformer,
+            )]));
+        let array = builder.build(store, "/transformed_async").unwrap();
+
+        let before = ASYNC_TRANSFORMER_CREATED_WRITABLE.load(Ordering::SeqCst);
+        let resources = Resources::default();
+        let mut writer = array.async_chunk_writer(&[0, 0]).await.unwrap();
+        writer
+            .write_subchunk(&[0, 0], vec![321u16; 4], &resources)
+            .await
+            .unwrap();
+        writer.finish(&resources).await.unwrap();
+
+        assert_eq!(
+            ASYNC_TRANSFORMER_CREATED_WRITABLE.load(Ordering::SeqCst),
+            before + 1
+        );
+        let metrics = ASYNC_TRANSFORMER_LAST_METRICS
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .clone();
+        assert!(metrics.writes() >= 1);
+        assert!(metrics.bytes_written() > 0);
+        let decoded: Vec<u16> = array
+            .async_retrieve_chunk(&[0, 0], &resources)
+            .await
+            .unwrap();
+        assert_eq!(decoded[0], 321);
+        assert_eq!(decoded[2], 7);
+    }
 }
