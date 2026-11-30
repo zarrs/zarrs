@@ -1,0 +1,419 @@
+//! External driver contract test for `zarrs_codec::plan`.
+//!
+//! Exercises the public sans-I/O task protocol purely from outside `zarrs_codec` and without
+//! touching any storage trait or async runtime.
+
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::num::NonZeroU64;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use smallvec::SmallVec;
+use unsafe_cell_slice::UnsafeCellSlice;
+use zarrs_chunk_grid::{ArraySubset, Indexer};
+use zarrs_codec::plan::{
+    ByteSource, ComputeCtx, DecodeRequest, Outcome, PlanIndexer, ReadIntent, Reads, ResolvedRange,
+    StepHint, Task, TaskStep, TaskTarget, TaskValue,
+};
+use zarrs_codec::{
+    ArrayBytes, ArrayBytesFixedDisjointView, ArrayBytesTarget, ArrayCodecTraits,
+    ArrayToBytesCodecTraits, BytesRepresentation, CodecError, CodecOptions, ComputeResources,
+    CowBytes, RecommendedConcurrency,
+};
+use zarrs_data_type::{
+    DataType, DataTypeFillValueError, DataTypeFillValueMetadataError, DataTypeTraits, FillValue,
+    FixedDataTypeTraits,
+};
+use zarrs_storage::byte_range::{ByteRange, InvalidByteRangeError};
+
+/// Counting global allocator used to assert `TaskStep::Ready` performs zero heap allocations.
+struct CountingAlloc;
+
+static ALLOC_COUNT: AtomicUsize = AtomicUsize::new(0);
+static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+// SAFETY: delegates directly to the system allocator.
+unsafe impl GlobalAlloc for CountingAlloc {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        ALLOC_COUNT.fetch_add(1, Ordering::Relaxed);
+        unsafe { System.alloc(layout) }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        unsafe { System.dealloc(ptr, layout) }
+    }
+}
+
+#[global_allocator]
+static GLOBAL: CountingAlloc = CountingAlloc;
+
+/// Minimal external in-memory driver exercising only the public `zarrs_codec::plan` API.
+fn drive_in_memory<'a>(
+    mut task: Task<'a>,
+    object: Option<&'a [u8]>,
+    ctx: &ComputeCtx,
+) -> Result<(TaskValue<'a>, usize), CodecError> {
+    let mut external_reads = 0usize;
+    loop {
+        let outcome = match task.into_step() {
+            TaskStep::Ready(outcome) => outcome,
+            TaskStep::Deferred(step) => {
+                let reads = match (step.source(), step.intent()) {
+                    (_, ReadIntent::None) => Reads::Missing,
+                    (Some(src), ReadIntent::Ranges(ranges)) => {
+                        assert!(step.needs_external_io());
+                        external_reads += 1;
+                        let resolved: SmallVec<[ResolvedRange; 1]> = ranges
+                            .iter()
+                            .map(|&r| src.resolve_range(r))
+                            .collect::<Result<_, _>>()?;
+                        match object {
+                            None => Reads::Missing,
+                            Some(data) => {
+                                let mut slices = SmallVec::with_capacity(resolved.len());
+                                for r in resolved {
+                                    let ext = r.external_range();
+                                    let bounds =
+                                        ext.checked_range_usize(data.len()).ok_or_else(|| {
+                                            CodecError::InvalidByteRangeError(
+                                                InvalidByteRangeError::new(ext, data.len() as u64),
+                                            )
+                                        })?;
+                                    slices.push(r.finish(CowBytes::Borrowed(&data[bounds]))?);
+                                }
+                                Reads::present(slices)
+                            }
+                        }
+                    }
+                    (None, ReadIntent::Ranges(_)) => {
+                        return Err(CodecError::Other(
+                            "deferred range step missing byte source".to_string(),
+                        ));
+                    }
+                    (_, _) => {
+                        return Err(CodecError::Other("unsupported read intent".to_string()));
+                    }
+                };
+                step.run(reads, ctx)?
+            }
+        };
+        match outcome {
+            Outcome::Value(value) => return Ok((value, external_reads)),
+            Outcome::Next(next) => task = *next,
+            _ => return Err(CodecError::Other("unsupported outcome".to_string())),
+        }
+    }
+}
+
+#[test]
+fn ready_tasks_allocate_nothing() {
+    let _guard = TEST_LOCK.lock().unwrap();
+    let ctx = ComputeCtx::new(ComputeResources::default());
+
+    let before = ALLOC_COUNT.load(Ordering::Relaxed);
+    let task = Task::done();
+    let (value, reads) = drive_in_memory(task, None, &ctx).unwrap();
+    let after = ALLOC_COUNT.load(Ordering::Relaxed);
+    assert!(matches!(value, TaskValue::None));
+    assert_eq!(reads, 0);
+    assert_eq!(after - before, 0, "Task::done must not heap allocate");
+
+    let raw = [1u8, 2, 3, 4];
+    let before = ALLOC_COUNT.load(Ordering::Relaxed);
+    let task = Task::value(TaskValue::Bytes(CowBytes::Borrowed(&raw)));
+    let (value, reads) = drive_in_memory(task, None, &ctx).unwrap();
+    let after = ALLOC_COUNT.load(Ordering::Relaxed);
+    assert_eq!(reads, 0);
+    assert_eq!(after - before, 0, "Task::value must not heap allocate");
+    let TaskValue::Bytes(bytes) = value else {
+        panic!("expected Bytes");
+    };
+    assert_eq!(bytes.as_ref(), &raw);
+}
+
+#[test]
+fn external_driver_steps_reads_compute_and_deep_trampoline() {
+    let _guard = TEST_LOCK.lock().unwrap();
+    let ctx = ComputeCtx::new(ComputeResources::default());
+    let data: Vec<u8> = (0u8..32).collect();
+
+    // Pure compute step (no I/O)
+    let task = Task::compute(|c| {
+        assert_eq!(
+            c.resources().compute_target(),
+            ComputeResources::default().compute_target()
+        );
+        Ok(Outcome::Value(TaskValue::Bytes(CowBytes::from(vec![42]))))
+    })
+    .with_hint(StepHint { compute_bytes: 1 });
+    let (val, reads) = drive_in_memory(task, Some(&data), &ctx).unwrap();
+    assert_eq!(reads, 0);
+    let TaskValue::Bytes(b) = val else {
+        panic!("expected Bytes");
+    };
+    assert_eq!(b.as_ref(), &[42]);
+
+    // Multi-range read on present object
+    let task = Task::read(
+        ByteSource::external(),
+        &[ByteRange::FromStart(2, Some(3)), ByteRange::Suffix(2)][..],
+        |reads, _| {
+            let Reads::Present { slices } = reads else {
+                panic!("expected present");
+            };
+            let mut out = Vec::new();
+            for s in slices {
+                out.extend_from_slice(&s);
+            }
+            Ok(Outcome::Value(TaskValue::Bytes(CowBytes::from(out))))
+        },
+    );
+    let (val, reads) = drive_in_memory(task, Some(&data), &ctx).unwrap();
+    assert_eq!(reads, 1);
+    let TaskValue::Bytes(b) = val else {
+        panic!("expected Bytes");
+    };
+    assert_eq!(b.as_ref(), &[2, 3, 4, 30, 31]);
+
+    // Missing object yields Reads::Missing
+    let task = Task::read(
+        ByteSource::external(),
+        [ByteRange::FromStart(0, None)],
+        |reads, _| {
+            assert!(matches!(reads, Reads::Missing));
+            Ok(Outcome::done())
+        },
+    );
+    let (val, reads) = drive_in_memory(task, None, &ctx).unwrap();
+    assert_eq!(reads, 1);
+    assert!(matches!(val, TaskValue::None));
+
+    // Out-of-bounds range returns InvalidByteRangeError
+    let task = Task::read(
+        ByteSource::external(),
+        [ByteRange::FromStart(30, Some(5))],
+        |_, _| Ok(Outcome::done()),
+    );
+    assert!(matches!(
+        drive_in_memory(task, Some(&data), &ctx),
+        Err(CodecError::InvalidByteRangeError(_))
+    ));
+
+    // Deep Outcome::Next trampoline runs iteratively without growing the stack
+    fn chain(remaining: usize) -> Task<'static> {
+        if remaining == 0 {
+            Task::value(TaskValue::Bytes(CowBytes::from(vec![7])))
+        } else {
+            Task::compute(move |_| Ok(Outcome::Next(Box::new(chain(remaining - 1)))))
+        }
+    }
+    let (val, reads) = drive_in_memory(chain(2_000), None, &ctx).unwrap();
+    assert_eq!(reads, 0);
+    let TaskValue::Bytes(b) = val else {
+        panic!("expected Bytes");
+    };
+    assert_eq!(b.as_ref(), &[7]);
+}
+
+/// Minimal identity fixed-u16 codec using the default `ArrayToBytesCodecTraits::plan_decode`.
+#[derive(Debug)]
+struct RawU16Codec {
+    data_type: DataType,
+    fill_value: FillValue,
+}
+
+impl ArrayCodecTraits for RawU16Codec {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn data_type(&self) -> &DataType {
+        &self.data_type
+    }
+
+    fn fill_value(&self) -> Option<&FillValue> {
+        Some(&self.fill_value)
+    }
+
+    fn recommended_concurrency(
+        &self,
+        _shape: &[NonZeroU64],
+    ) -> Result<RecommendedConcurrency, CodecError> {
+        Ok(RecommendedConcurrency::new_maximum(1))
+    }
+}
+
+#[cfg_attr(feature = "async", maybe_send_sync::async_trait)]
+impl ArrayToBytesCodecTraits for RawU16Codec {
+    fn into_dyn(self: Arc<Self>) -> Arc<dyn ArrayToBytesCodecTraits> {
+        self
+    }
+
+    fn encoded_representation(
+        &self,
+        shape: &[NonZeroU64],
+    ) -> Result<BytesRepresentation, CodecError> {
+        let count: u64 = shape.iter().map(|d| d.get()).product();
+        Ok(BytesRepresentation::FixedSize(count * 2))
+    }
+
+    fn encode<'a>(
+        &self,
+        bytes: ArrayBytes<'a>,
+        _shape: &[NonZeroU64],
+        _options: &CodecOptions,
+        _resources: &ComputeResources,
+    ) -> Result<CowBytes<'a>, CodecError> {
+        Ok(bytes.into_fixed()?)
+    }
+
+    fn decode<'a>(
+        &self,
+        bytes: CowBytes<'a>,
+        _shape: &[NonZeroU64],
+        _options: &CodecOptions,
+        _resources: &ComputeResources,
+    ) -> Result<ArrayBytes<'a>, CodecError> {
+        Ok(ArrayBytes::Fixed(bytes))
+    }
+}
+
+#[derive(Debug)]
+struct FixedTestDataType(usize);
+
+zarrs_plugin::impl_extension_aliases!(FixedTestDataType, v3: "test.fixed");
+
+impl DataTypeTraits for FixedTestDataType {
+    fn into_data_type(self: Arc<Self>) -> DataType {
+        DataType::Fixed(self)
+    }
+
+    fn configuration(&self, _: zarrs_plugin::ZarrVersion) -> zarrs_metadata::Configuration {
+        zarrs_metadata::Configuration::default()
+    }
+
+    fn fill_value(
+        &self,
+        metadata: &zarrs_metadata::FillValueMetadata,
+        _: zarrs_plugin::ZarrVersion,
+    ) -> Result<FillValue, DataTypeFillValueMetadataError> {
+        metadata
+            .as_bytes()
+            .filter(|bytes| bytes.len() == self.0)
+            .map(FillValue::new)
+            .ok_or(DataTypeFillValueMetadataError)
+    }
+
+    fn metadata_fill_value(
+        &self,
+        fill_value: &FillValue,
+    ) -> Result<zarrs_metadata::FillValueMetadata, DataTypeFillValueError> {
+        (fill_value.size() == self.0)
+            .then(|| fill_value.as_ne_bytes().to_vec().into())
+            .ok_or(DataTypeFillValueError)
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+}
+
+impl FixedDataTypeTraits for FixedTestDataType {
+    fn size(&self) -> usize {
+        self.0
+    }
+}
+
+#[test]
+fn default_plan_decode_whole_works_through_external_driver() {
+    let _guard = TEST_LOCK.lock().unwrap();
+    let codec = Arc::new(RawU16Codec {
+        data_type: DataType::Fixed(Arc::new(FixedTestDataType(2))),
+        fill_value: FillValue::from(99u16),
+    });
+    let shape = [NonZeroU64::new(4).unwrap(), NonZeroU64::new(4).unwrap()];
+    let raw: Vec<u8> = (0u16..16).flat_map(u16::to_ne_bytes).collect();
+    let ctx = ComputeCtx::new(ComputeResources::default());
+    let options = CodecOptions::default();
+
+    // Subset value decode (present)
+    let subset = ArraySubset::new_with_ranges(&[1..3, 2..4]);
+    let task = codec
+        .clone()
+        .plan_decode(
+            ByteSource::external(),
+            &shape,
+            DecodeRequest {
+                indexer: PlanIndexer::Subset(subset.clone()),
+                target: TaskTarget::Value,
+            },
+            &options,
+        )
+        .unwrap();
+    let (val, reads) = drive_in_memory(task, Some(&raw), &ctx).unwrap();
+    assert_eq!(reads, 1);
+    let TaskValue::Array(bytes) = val else {
+        panic!("expected Array");
+    };
+    let expected: Vec<u8> = [6u16, 7, 10, 11]
+        .into_iter()
+        .flat_map(u16::to_ne_bytes)
+        .collect();
+    assert_eq!(bytes.into_fixed().unwrap().as_ref(), expected.as_slice());
+
+    // Subset into target (present)
+    let mut out = vec![0u8; 4 * 2];
+    {
+        // SAFETY: sole view of `out`.
+        let view = unsafe {
+            ArrayBytesFixedDisjointView::new(
+                UnsafeCellSlice::new(&mut out),
+                2,
+                &[2, 2],
+                ArraySubset::new_with_shape(vec![2, 2]),
+            )
+            .unwrap()
+        };
+        let task = codec
+            .clone()
+            .plan_decode(
+                ByteSource::external(),
+                &shape,
+                DecodeRequest {
+                    indexer: PlanIndexer::Subset(subset),
+                    target: TaskTarget::Into(ArrayBytesTarget::from(view)),
+                },
+                &options,
+            )
+            .unwrap();
+        let (val, reads) = drive_in_memory(task, Some(&raw), &ctx).unwrap();
+        assert_eq!(reads, 1);
+        assert!(matches!(val, TaskValue::None));
+    }
+    assert_eq!(out, expected);
+
+    // Generic indexer on missing object produces fill values
+    let coords: Vec<Vec<u64>> = vec![vec![3, 3], vec![0, 1]];
+    let indexer: &dyn Indexer = &coords;
+    let task = codec
+        .plan_decode(
+            ByteSource::external(),
+            &shape,
+            DecodeRequest {
+                indexer: PlanIndexer::Borrowed(indexer),
+                target: TaskTarget::Value,
+            },
+            &options,
+        )
+        .unwrap();
+    let (val, reads) = drive_in_memory(task, None, &ctx).unwrap();
+    assert_eq!(reads, 1);
+    let TaskValue::Array(bytes) = val else {
+        panic!("expected Array");
+    };
+    let expected_fill: Vec<u8> = [99u16, 99].into_iter().flat_map(u16::to_ne_bytes).collect();
+    assert_eq!(
+        bytes.into_fixed().unwrap().as_ref(),
+        expected_fill.as_slice()
+    );
+}
