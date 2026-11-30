@@ -227,6 +227,50 @@ impl<'a> ArrayToArrayDecodePlan<'a> {
     }
 }
 
+/// Plan a partial decode request for an elementwise fixed-size array-to-array codec whose decoded
+/// elements depend only on the corresponding encoded elements at the same coordinates.
+///
+/// Validates `request.indexer` against `shape` and target element count, returning
+/// [`ArrayToArrayDecodePlan::Subarray`] with 1D shape `[num_elements]` for non-empty selections
+/// and a mapped empty output for empty selections (preserving missing-chunk checks).
+///
+/// # Errors
+/// Returns a [`CodecError`] if `request.indexer` is invalid for `shape` or `request.target` has
+/// a mismatched element count.
+pub fn plan_elementwise_decode_request<'a>(
+    shape: &[NonZeroU64],
+    request: DecodeRequest<'a>,
+) -> Result<ArrayToArrayDecodePlan<'a>, CodecError> {
+    request.indexer.validate(shape)?;
+    let num_elements = request.indexer.as_indexer().len();
+    if let TaskTarget::Into(ref target) = request.target
+        && target.num_elements() != num_elements
+    {
+        return Err(InvalidNumberOfElementsError::new(target.num_elements(), num_elements).into());
+    }
+    let Some(num_elements_nz) = NonZeroU64::new(num_elements) else {
+        let DecodeRequest { indexer, target } = request;
+        return Ok(ArrayToArrayDecodePlan::mapped(
+            indexer,
+            move |_encoded, _options, _ctx| {
+                let empty = ArrayBytes::new_flen(Vec::new());
+                match target {
+                    TaskTarget::Into(mut target) => {
+                        decode_into_array_bytes_target(&empty, &mut target)?;
+                        Ok(Outcome::done())
+                    }
+                    TaskTarget::Value => Ok(Outcome::Value(TaskValue::Array(empty))),
+                }
+            },
+        ));
+    };
+    Ok(ArrayToArrayDecodePlan::Subarray {
+        encoded_indexer: request.indexer,
+        decoded_shape: vec![num_elements_nz],
+        target: request.target,
+    })
+}
+
 /// Returns `true` if `indexer` selects every element of a chunk with `shape` in C order.
 #[must_use]
 pub fn is_whole_chunk(indexer: &dyn Indexer, shape: &[NonZeroU64]) -> bool {

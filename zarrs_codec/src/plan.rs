@@ -12,7 +12,8 @@ pub mod task;
 pub use crate::SourceStep;
 pub use decode::{
     ArrayToArrayDecodePlan, DecodeRequest, MappedDecodeFn, PlanIndexer, TaskTarget, decode_whole,
-    is_whole_chunk, place_fill_value, plan_decode_whole, whole_chunk_hint,
+    is_whole_chunk, place_fill_value, plan_decode_whole, plan_elementwise_decode_request,
+    whole_chunk_hint,
 };
 pub use prepare::{
     DecodedDecoder, MissingDecoder, PrepareDecode, PreparedDecoder, SourceDecoder,

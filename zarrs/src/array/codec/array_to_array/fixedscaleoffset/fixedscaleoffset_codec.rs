@@ -531,6 +531,18 @@ impl ArrayToArrayCodecTraits for FixedScaleOffsetCodecBound {
         self as Arc<dyn ArrayToArrayCodecTraits>
     }
 
+    fn plans_partial_decode(&self) -> bool {
+        true
+    }
+
+    fn plan_decode_request<'a>(
+        &self,
+        shape: &[NonZeroU64],
+        request: zarrs_codec::plan::DecodeRequest<'a>,
+    ) -> Result<zarrs_codec::plan::ArrayToArrayDecodePlan<'a>, CodecError> {
+        zarrs_codec::plan::plan_elementwise_decode_request(shape, request)
+    }
+
     fn encoded_data_type(&self) -> &DataType {
         &self.encoded_data_type
     }
