@@ -12,8 +12,9 @@ use smallvec::SmallVec;
 use unsafe_cell_slice::UnsafeCellSlice;
 use zarrs_chunk_grid::{ArraySubset, Indexer};
 use zarrs_codec::plan::{
-    ByteSource, ComputeCtx, DecodeRequest, Outcome, PlanIndexer, ReadIntent, Reads, ResolvedRange,
-    StepHint, Task, TaskStep, TaskTarget, TaskValue,
+    ByteSource, ChildStep, Children, ComputeCtx, DecodeRequest, IndexedTasks, Join, Outcome,
+    PlanIndexer, ReadIntent, Reads, ResolvedRange, StepHint, SubdividedTarget, Task, TaskStep,
+    TaskTarget, TaskValue,
 };
 use zarrs_codec::{
     ArrayBytes, ArrayBytesFixedDisjointView, ArrayBytesTarget, ArrayCodecTraits,
@@ -62,6 +63,46 @@ unsafe impl GlobalAlloc for CountingAlloc {
 #[global_allocator]
 static GLOBAL: CountingAlloc = CountingAlloc;
 
+fn read_in_memory<'a>(
+    src: &ByteSource<'a>,
+    intent: &ReadIntent,
+    object: Option<&[u8]>,
+    external_reads: &mut usize,
+) -> Result<Reads<'a>, CodecError> {
+    match intent {
+        ReadIntent::None => Ok(Reads::Missing),
+        ReadIntent::Ranges(ranges) => {
+            if !src.is_external() {
+                src.read_inline(ranges)
+            } else {
+                *external_reads += 1;
+                let resolved: SmallVec<[ResolvedRange; 1]> = ranges
+                    .iter()
+                    .map(|&r| src.resolve_range(r))
+                    .collect::<Result<_, _>>()?;
+                match object {
+                    None => Ok(Reads::Missing),
+                    Some(data) => {
+                        let mut slices = SmallVec::with_capacity(resolved.len());
+                        for r in resolved {
+                            let ext = r.external_range();
+                            let bounds = ext.checked_range_usize(data.len()).ok_or_else(|| {
+                                CodecError::InvalidByteRangeError(InvalidByteRangeError::new(
+                                    ext,
+                                    data.len() as u64,
+                                ))
+                            })?;
+                            slices.push(r.finish(CowBytes::from(data[bounds].to_vec()))?);
+                        }
+                        Ok(Reads::present(slices))
+                    }
+                }
+            }
+        }
+        _ => Err(CodecError::Other("unsupported read intent".to_string())),
+    }
+}
+
 /// Minimal external in-memory driver exercising only the public `zarrs_codec::plan` API.
 fn drive_in_memory<'a>(
     mut task: Task<'a>,
@@ -75,40 +116,9 @@ fn drive_in_memory<'a>(
             TaskStep::Deferred(step) => {
                 let reads = match (step.source(), step.intent()) {
                     (_, ReadIntent::None) => Reads::Missing,
-                    (Some(src), ReadIntent::Ranges(ranges)) => {
-                        if !src.is_external() {
-                            assert!(!step.needs_external_io());
-                            src.read_inline(ranges)?
-                        } else {
-                            assert!(step.needs_external_io());
-                            external_reads += 1;
-                            let resolved: SmallVec<[ResolvedRange; 1]> = ranges
-                                .iter()
-                                .map(|&r| src.resolve_range(r))
-                                .collect::<Result<_, _>>()?;
-                            match object {
-                                None => Reads::Missing,
-                                Some(data) => {
-                                    let mut slices = SmallVec::with_capacity(resolved.len());
-                                    for r in resolved {
-                                        let ext = r.external_range();
-                                        let bounds = ext
-                                            .checked_range_usize(data.len())
-                                            .ok_or_else(|| {
-                                                CodecError::InvalidByteRangeError(
-                                                    InvalidByteRangeError::new(
-                                                        ext,
-                                                        data.len() as u64,
-                                                    ),
-                                                )
-                                            })?;
-                                        slices
-                                            .push(r.finish(CowBytes::from(data[bounds].to_vec()))?);
-                                    }
-                                    Reads::present(slices)
-                                }
-                            }
-                        }
+                    (Some(src), intent @ ReadIntent::Ranges(_)) => {
+                        assert_eq!(step.needs_external_io(), src.is_external());
+                        read_in_memory(src, intent, object, &mut external_reads)?
                     }
                     (None, ReadIntent::Ranges(_)) => {
                         return Err(CodecError::Other(
@@ -125,6 +135,60 @@ fn drive_in_memory<'a>(
         match outcome {
             Outcome::Value(value) => return Ok((value, external_reads)),
             Outcome::Next(next) => task = *next,
+            Outcome::Fork { children, join } => {
+                let wants_values = join.as_ref().is_some_and(Join::wants_values);
+                let mut values = wants_values.then(|| Vec::with_capacity(children.len()));
+                match children {
+                    Children::Tasks(tasks) => {
+                        for child in tasks {
+                            let (v, r) = drive_in_memory(child, object, ctx)?;
+                            external_reads += r;
+                            if let Some(vs) = &mut values {
+                                vs.push(v);
+                            }
+                        }
+                    }
+                    Children::Indexed(indexed) => {
+                        for i in 0..indexed.len() {
+                            let v = match indexed.step(i)? {
+                                ChildStep::Skip => TaskValue::None,
+                                ChildStep::Compute { .. } => {
+                                    let out = indexed.compute(i, Reads::Missing, ctx)?;
+                                    let (v, r) = drive_in_memory(Task::ready(out), object, ctx)?;
+                                    external_reads += r;
+                                    v
+                                }
+                                ChildStep::Read { source, intent, .. } => {
+                                    let reads = read_in_memory(
+                                        &source,
+                                        &intent,
+                                        object,
+                                        &mut external_reads,
+                                    )?;
+                                    let out = indexed.compute(i, reads, ctx)?;
+                                    let (v, r) = drive_in_memory(Task::ready(out), object, ctx)?;
+                                    external_reads += r;
+                                    v
+                                }
+                            };
+                            if let Some(vs) = &mut values {
+                                vs.push(v);
+                            }
+                        }
+                        drop(indexed);
+                    }
+                }
+                let next_outcome = match join {
+                    None => Outcome::done(),
+                    Some(Join::Collect(j)) => j.call(values.unwrap_or_default(), ctx)?,
+                    Some(Join::Then(j)) => j.call(ctx)?,
+                };
+                match next_outcome {
+                    Outcome::Value(value) => return Ok((value, external_reads)),
+                    Outcome::Next(next) => task = *next,
+                    other => task = Task::ready(other),
+                }
+            }
             _ => return Err(CodecError::Other("unsupported outcome".to_string())),
         }
     }
@@ -527,4 +591,88 @@ fn default_prepare_decode_reuses_decoded_chunk_through_external_driver() {
     };
     let expected: Vec<u8> = [77u16, 77].into_iter().flat_map(u16::to_ne_bytes).collect();
     assert_eq!(bytes.into_fixed().unwrap().as_ref(), expected.as_slice());
+}
+
+#[test]
+fn external_driver_drives_indexed_fork_into_subdivided_target() {
+    struct SegmentTasks<'a> {
+        source: ByteSource<'a>,
+        target: SubdividedTarget<'a>,
+        segments: [(u64, u64); 3],
+    }
+
+    impl<'a> IndexedTasks<'a> for SegmentTasks<'a> {
+        fn len(&self) -> usize {
+            self.segments.len()
+        }
+
+        fn step(&self, index: usize) -> Result<ChildStep<'a>, CodecError> {
+            let (off, len) = self.segments[index];
+            if len == 0 {
+                return Ok(ChildStep::Skip);
+            }
+            Ok(ChildStep::Read {
+                source: self.source.interval(off, len)?,
+                intent: ReadIntent::Ranges(SmallVec::from_buf([ByteRange::FromStart(0, None)])),
+                hint: StepHint { compute_bytes: len },
+            })
+        }
+
+        fn compute(
+            &self,
+            index: usize,
+            reads: Reads<'a>,
+            _ctx: &ComputeCtx,
+        ) -> Result<Outcome<'a>, CodecError> {
+            let Reads::Present { mut slices } = reads else {
+                return Err(CodecError::Other("missing".to_string()));
+            };
+            let bytes = slices.pop().unwrap();
+            let mut slot = self.target.take(index)?;
+            zarrs_codec::decode_into_array_bytes_target(&ArrayBytes::new_flen(bytes), &mut slot)?;
+            Ok(Outcome::done())
+        }
+    }
+
+    let ctx = ComputeCtx::new(ComputeResources::default());
+    let object: Vec<u8> = (10u8..20).collect();
+    let mut out = [0u8; 6];
+    let shape = [6u64];
+    {
+        // SAFETY: sole view of `out`.
+        let view = unsafe {
+            ArrayBytesFixedDisjointView::new(
+                UnsafeCellSlice::new(&mut out),
+                1,
+                &shape,
+                ArraySubset::new_with_shape(shape),
+            )
+            .unwrap()
+        };
+        let subsets = [
+            Some(ArraySubset::new_with_ranges(&[0..2])),
+            None,
+            Some(ArraySubset::new_with_ranges(&[2..6])),
+        ];
+        // SAFETY: disjoint ranges [0..2) and [2..6).
+        let subdivided =
+            unsafe { SubdividedTarget::new(ArrayBytesTarget::from(view), subsets) }.unwrap();
+        let indexed = Arc::new(SegmentTasks {
+            source: ByteSource::external(),
+            target: subdivided,
+            segments: [(1, 2), (0, 0), (5, 4)],
+        });
+        let (val, reads) = drive_in_memory(
+            Task::ready(Outcome::Fork {
+                children: Children::Indexed(indexed),
+                join: None,
+            }),
+            Some(&object),
+            &ctx,
+        )
+        .unwrap();
+        assert!(matches!(val, TaskValue::None));
+        assert_eq!(reads, 2);
+    }
+    assert_eq!(out, [11, 12, 15, 16, 17, 18]);
 }

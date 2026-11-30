@@ -7,19 +7,22 @@
 pub mod decode;
 pub mod prepare;
 pub mod source;
+pub mod target;
 pub mod task;
 
 pub use crate::SourceStep;
 pub use decode::{
     ArrayToArrayDecodePlan, DecodeRequest, MappedDecodeFn, PlanIndexer, TaskTarget, decode_whole,
-    is_whole_chunk, place_fill_value, plan_decode_whole, plan_elementwise_decode_request,
-    whole_chunk_hint,
+    is_whole_chunk, place_decoded, place_fill_value, plan_decode_whole,
+    plan_elementwise_decode_request, whole_chunk_hint,
 };
 pub use prepare::{
     DecodedDecoder, MissingDecoder, PrepareDecode, PreparedDecoder, SourceDecoder,
     prepare_decode_default,
 };
 pub use source::{ByteSource, ByteSourceKind, RangeDecoder, ResolvedRange};
+pub use target::{OwnedOutput, SubdividedTarget};
 pub use task::{
-    ComputeCtx, DeferredStep, Outcome, ReadIntent, Reads, StepHint, Task, TaskStep, TaskValue,
+    ChildStep, Children, ComputeCtx, DeferredStep, IndexedTasks, Join, JoinCollectFn, JoinThenFn,
+    Outcome, ReadIntent, Reads, StepHint, Task, TaskStep, TaskValue,
 };

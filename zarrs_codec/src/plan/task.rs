@@ -2,13 +2,13 @@
 
 use std::sync::Arc;
 
-use maybe_send_sync::MaybeSend;
+use maybe_send_sync::{MaybeSend, MaybeSync};
 use smallvec::SmallVec;
 use zarrs_storage::byte_range::ByteRange;
 
 use super::prepare::PreparedDecoder;
 use super::source::ByteSource;
-use crate::{ArrayBytes, CodecError, ComputeResources, CowBytes};
+use crate::{ArrayBytes, CodecError, ComputeResources, CowBytes, RecommendedConcurrency};
 
 /// Execution context passed into pure compute steps by drivers.
 #[derive(Clone, Debug)]
@@ -84,6 +84,221 @@ pub enum TaskValue<'a> {
     Prepared(Arc<dyn PreparedDecoder>),
 }
 
+/// I/O and scheduling description for one child of an [`IndexedTasks`] implementation.
+#[derive(Debug)]
+pub enum ChildStep<'a> {
+    /// No work for this index (produces [`TaskValue::None`] in [`Join::Collect`]).
+    Skip,
+    /// Pure compute with no I/O (e.g. filling a target, or returning [`Outcome::Next`]).
+    Compute {
+        /// Scheduling hint for the compute step.
+        hint: StepHint,
+    },
+    /// Fetch `intent` from `source`, then run [`IndexedTasks::compute`] with the resolved reads.
+    Read {
+        /// Byte source for this child's read.
+        source: ByteSource<'a>,
+        /// What bytes to fetch from `source`.
+        intent: ReadIntent,
+        /// Scheduling hint for the compute step.
+        hint: StepHint,
+    },
+}
+
+/// Indexed parallel child tasks that describe each child's I/O and compute without allocating a
+/// boxed closure per child.
+pub trait IndexedTasks<'a>: MaybeSend + MaybeSync {
+    /// Total number of child indices (`0..self.len()`).
+    fn len(&self) -> usize;
+
+    /// Returns `true` if there are zero child indices.
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Concurrency hint for a single child's inner compute (enables outer/inner concurrency
+    /// splitting on nested subchunking).
+    fn child_concurrency(&self) -> RecommendedConcurrency {
+        RecommendedConcurrency::new_maximum(1)
+    }
+
+    /// Describe the I/O needed for child `index`.
+    ///
+    /// # Errors
+    /// Returns a [`CodecError`] if planning the child step fails.
+    fn step(&self, index: usize) -> Result<ChildStep<'a>, CodecError>;
+
+    /// Execute the pure compute step for child `index` given its resolved `reads`.
+    ///
+    /// # Errors
+    /// Returns a [`CodecError`] if decoding or computing fails.
+    fn compute(
+        &self,
+        index: usize,
+        reads: Reads<'a>,
+        ctx: &ComputeCtx,
+    ) -> Result<Outcome<'a>, CodecError>;
+}
+
+/// Child work items executed by [`Outcome::Fork`].
+pub enum Children<'a> {
+    /// Explicit vector of heterogeneous child tasks.
+    Tasks(Vec<Task<'a>>),
+    /// Indexed children without per-child boxed closures.
+    Indexed(Arc<dyn IndexedTasks<'a> + 'a>),
+}
+
+impl std::fmt::Debug for Children<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Tasks(tasks) => f.debug_tuple("Tasks").field(&tasks.len()).finish(),
+            Self::Indexed(indexed) => f.debug_tuple("Indexed").field(&indexed.len()).finish(),
+        }
+    }
+}
+
+impl Children<'_> {
+    /// Return the number of child tasks.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        match self {
+            Self::Tasks(tasks) => tasks.len(),
+            Self::Indexed(indexed) => indexed.len(),
+        }
+    }
+
+    /// Returns `true` if there are zero children.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Concurrency hint for a single child's inner compute.
+    #[must_use]
+    pub fn child_concurrency(&self) -> RecommendedConcurrency {
+        match self {
+            Self::Tasks(_) => RecommendedConcurrency::new_maximum(1),
+            Self::Indexed(indexed) => indexed.child_concurrency(),
+        }
+    }
+}
+
+/// Object-safe wrapper around a `Join::Collect` closure that respects [`MaybeSend`].
+trait JoinCollectFnBox<'a>: MaybeSend {
+    fn call(
+        self: Box<Self>,
+        values: Vec<TaskValue<'a>>,
+        ctx: &ComputeCtx,
+    ) -> Result<Outcome<'a>, CodecError>;
+}
+
+impl<'a, F> JoinCollectFnBox<'a> for F
+where
+    F: FnOnce(Vec<TaskValue<'a>>, &ComputeCtx) -> Result<Outcome<'a>, CodecError> + MaybeSend + 'a,
+{
+    fn call(
+        self: Box<Self>,
+        values: Vec<TaskValue<'a>>,
+        ctx: &ComputeCtx,
+    ) -> Result<Outcome<'a>, CodecError> {
+        (*self)(values, ctx)
+    }
+}
+
+/// Reduction closure invoked by [`Join::Collect`] with every child's [`TaskValue`] in index order.
+pub struct JoinCollectFn<'a>(Box<dyn JoinCollectFnBox<'a> + 'a>);
+
+impl std::fmt::Debug for JoinCollectFn<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("JoinCollectFn(..)")
+    }
+}
+
+impl<'a> JoinCollectFn<'a> {
+    /// Invoke the reduction closure with the collected child values and compute context.
+    ///
+    /// # Errors
+    /// Returns a [`CodecError`] if the reduction fails.
+    pub fn call(
+        self,
+        values: Vec<TaskValue<'a>>,
+        ctx: &ComputeCtx,
+    ) -> Result<Outcome<'a>, CodecError> {
+        self.0.call(values, ctx)
+    }
+}
+
+/// Object-safe wrapper around a `Join::Then` closure that respects [`MaybeSend`].
+trait JoinThenFnBox<'a>: MaybeSend {
+    fn call(self: Box<Self>, ctx: &ComputeCtx) -> Result<Outcome<'a>, CodecError>;
+}
+
+impl<'a, F> JoinThenFnBox<'a> for F
+where
+    F: FnOnce(&ComputeCtx) -> Result<Outcome<'a>, CodecError> + MaybeSend + 'a,
+{
+    fn call(self: Box<Self>, ctx: &ComputeCtx) -> Result<Outcome<'a>, CodecError> {
+        (*self)(ctx)
+    }
+}
+
+/// Barrier continuation invoked by [`Join::Then`] once all children complete without collecting values.
+pub struct JoinThenFn<'a>(Box<dyn JoinThenFnBox<'a> + 'a>);
+
+impl std::fmt::Debug for JoinThenFn<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("JoinThenFn(..)")
+    }
+}
+
+impl<'a> JoinThenFn<'a> {
+    /// Invoke the barrier continuation.
+    ///
+    /// # Errors
+    /// Returns a [`CodecError`] if the continuation fails.
+    pub fn call(self, ctx: &ComputeCtx) -> Result<Outcome<'a>, CodecError> {
+        self.0.call(ctx)
+    }
+}
+
+/// Barrier or reduction executed after every child of an [`Outcome::Fork`] completes and `children`
+/// has been dropped.
+#[derive(Debug)]
+pub enum Join<'a> {
+    /// Collect every child's [`TaskValue`] in index order (`TaskValue::None` for skipped children)
+    /// and reduce them.
+    Collect(JoinCollectFn<'a>),
+    /// Barrier only — no `Vec<TaskValue>` is allocated (e.g. children decoded into a
+    /// [`SubdividedTarget`](super::SubdividedTarget)).
+    Then(JoinThenFn<'a>),
+}
+
+impl<'a> Join<'a> {
+    /// Construct [`Join::Collect`] from a reduction closure.
+    #[must_use]
+    pub fn collect(
+        f: impl FnOnce(Vec<TaskValue<'a>>, &ComputeCtx) -> Result<Outcome<'a>, CodecError>
+        + MaybeSend
+        + 'a,
+    ) -> Self {
+        Self::Collect(JoinCollectFn(Box::new(f)))
+    }
+
+    /// Construct [`Join::Then`] from a barrier continuation.
+    #[must_use]
+    pub fn then(
+        f: impl FnOnce(&ComputeCtx) -> Result<Outcome<'a>, CodecError> + MaybeSend + 'a,
+    ) -> Self {
+        Self::Then(JoinThenFn(Box::new(f)))
+    }
+
+    /// Returns `true` if this join requires collecting child [`TaskValue`]s in index order.
+    #[must_use]
+    pub const fn wants_values(&self) -> bool {
+        matches!(self, Self::Collect(_))
+    }
+}
+
 /// The result of stepping a [`Task`].
 #[non_exhaustive]
 #[derive(Debug)]
@@ -92,6 +307,15 @@ pub enum Outcome<'a> {
     Value(TaskValue<'a>),
     /// Tail-call trampoline to another [`Task`] (driven iteratively without stack growth).
     Next(Box<Task<'a>>),
+    /// Independent parallel child tasks with an optional barrier or reduction.
+    ///
+    /// Drivers drop `children` before invoking `join`.
+    Fork {
+        /// Child tasks to execute.
+        children: Children<'a>,
+        /// Optional barrier or reduction run after all children complete.
+        join: Option<Join<'a>>,
+    },
 }
 
 impl Outcome<'_> {
@@ -99,6 +323,52 @@ impl Outcome<'_> {
     #[must_use]
     pub const fn done() -> Self {
         Self::Value(TaskValue::None)
+    }
+}
+
+fn compose_join_map<'a>(join: Option<Join<'a>>, f: MapFn<'a>) -> Join<'a> {
+    match join {
+        None => Join::then(move |_ctx| Ok(Outcome::Value(f.call(TaskValue::None)))),
+        Some(Join::Collect(j)) => {
+            Join::collect(move |vals, ctx| Ok(apply_map_outcome(j.call(vals, ctx)?, f)))
+        }
+        Some(Join::Then(j)) => Join::then(move |ctx| Ok(apply_map_outcome(j.call(ctx)?, f))),
+    }
+}
+
+fn apply_map_outcome<'a>(outcome: Outcome<'a>, f: MapFn<'a>) -> Outcome<'a> {
+    match outcome {
+        Outcome::Value(value) => Outcome::Value(f.call(value)),
+        Outcome::Next(next) => Outcome::Next(Box::new((*next).map_boxed(f))),
+        Outcome::Fork { children, join } => Outcome::Fork {
+            children,
+            join: Some(compose_join_map(join, f)),
+        },
+    }
+}
+
+fn compose_join_and_then<'a>(join: Option<Join<'a>>, f: AndThenFn<'a>) -> Join<'a> {
+    match join {
+        None => Join::then(move |ctx| f.call(TaskValue::None, ctx).map(Outcome::Value)),
+        Some(Join::Collect(j)) => {
+            Join::collect(move |vals, ctx| apply_and_then_outcome(j.call(vals, ctx)?, f, ctx))
+        }
+        Some(Join::Then(j)) => Join::then(move |ctx| apply_and_then_outcome(j.call(ctx)?, f, ctx)),
+    }
+}
+
+fn apply_and_then_outcome<'a>(
+    outcome: Outcome<'a>,
+    f: AndThenFn<'a>,
+    ctx: &ComputeCtx,
+) -> Result<Outcome<'a>, CodecError> {
+    match outcome {
+        Outcome::Value(value) => f.call(value, ctx).map(Outcome::Value),
+        Outcome::Next(next) => Ok(Outcome::Next(Box::new((*next).and_then_boxed(f)))),
+        Outcome::Fork { children, join } => Ok(Outcome::Fork {
+            children,
+            join: Some(compose_join_and_then(join, f)),
+        }),
     }
 }
 
@@ -301,10 +571,7 @@ impl<'a> Task<'a> {
 
     fn map_boxed(self, f: MapFn<'a>) -> Self {
         match self.0 {
-            TaskStep::Ready(Outcome::Value(value)) => Self::value(f.call(value)),
-            TaskStep::Ready(Outcome::Next(next)) => {
-                Self::ready(Outcome::Next(Box::new((*next).map_boxed(f))))
-            }
+            TaskStep::Ready(outcome) => Self::ready(apply_map_outcome(outcome, f)),
             TaskStep::Deferred(step) => {
                 let DeferredStep {
                     source,
@@ -317,12 +584,7 @@ impl<'a> Task<'a> {
                     intent,
                     hint,
                     compute: Box::new(move |reads: Reads<'a>, ctx: &ComputeCtx| {
-                        match compute.call(reads, ctx)? {
-                            Outcome::Value(value) => Ok(Outcome::Value(f.call(value))),
-                            Outcome::Next(next) => {
-                                Ok(Outcome::Next(Box::new((*next).map_boxed(f))))
-                            }
-                        }
+                        Ok(apply_map_outcome(compute.call(reads, ctx)?, f))
                     }),
                 }))
             }
@@ -330,7 +592,8 @@ impl<'a> Task<'a> {
     }
 
     /// Attach a fallible post-step continuation executed with [`ComputeCtx`] once this task yields
-    /// its terminal [`TaskValue`] (after any [`Outcome::Next`] trampolines complete).
+    /// its terminal [`TaskValue`] (after any [`Outcome::Next`] trampolines or [`Outcome::Fork`]
+    /// joins complete).
     #[must_use]
     pub fn and_then(
         self,
@@ -347,6 +610,10 @@ impl<'a> Task<'a> {
             TaskStep::Ready(Outcome::Next(next)) => {
                 Self::ready(Outcome::Next(Box::new((*next).and_then_boxed(f))))
             }
+            TaskStep::Ready(Outcome::Fork { children, join }) => Self::ready(Outcome::Fork {
+                children,
+                join: Some(compose_join_and_then(join, f)),
+            }),
             TaskStep::Deferred(step) => {
                 let DeferredStep {
                     source,
@@ -359,12 +626,7 @@ impl<'a> Task<'a> {
                     intent,
                     hint,
                     compute: Box::new(move |reads: Reads<'a>, ctx: &ComputeCtx| {
-                        match compute.call(reads, ctx)? {
-                            Outcome::Value(value) => f.call(value, ctx).map(Outcome::Value),
-                            Outcome::Next(next) => {
-                                Ok(Outcome::Next(Box::new((*next).and_then_boxed(f))))
-                            }
-                        }
+                        apply_and_then_outcome(compute.call(reads, ctx)?, f, ctx)
                     }),
                 }))
             }
@@ -487,11 +749,68 @@ mod tests {
             match outcome {
                 Outcome::Value(v) => break v,
                 Outcome::Next(next) => task = *next,
+                Outcome::Fork { .. } => panic!("unexpected Fork"),
             }
         };
         let TaskValue::Bytes(b) = result else {
             panic!("expected Bytes");
         };
         assert_eq!(b.as_ref(), &[15]);
+    }
+
+    #[test]
+    fn map_and_and_then_compose_over_fork() {
+        let ctx = ComputeCtx::new(ComputeResources::default());
+
+        // `map` over Fork with `join: None` attaches a `Join::Then` transforming `TaskValue::None`.
+        let task = Task::ready(Outcome::Fork {
+            children: Children::Tasks(Vec::new()),
+            join: None,
+        })
+        .map(|v| {
+            assert!(matches!(v, TaskValue::None));
+            TaskValue::Bytes(CowBytes::from(vec![7u8]))
+        });
+        let TaskStep::Ready(Outcome::Fork {
+            children,
+            join: Some(Join::Then(join)),
+        }) = task.into_step()
+        else {
+            panic!("expected Fork with Join::Then");
+        };
+        assert!(children.is_empty());
+        let Outcome::Value(TaskValue::Bytes(b)) = join.call(&ctx).unwrap() else {
+            panic!("expected Bytes");
+        };
+        assert_eq!(b.as_ref(), &[7]);
+
+        // `and_then` over Fork with `Join::Collect` composes onto the reduced value.
+        let task = Task::ready(Outcome::Fork {
+            children: Children::Tasks(vec![Task::done()]),
+            join: Some(Join::collect(|vals, _| {
+                Ok(Outcome::Value(TaskValue::Bytes(CowBytes::from(vec![
+                    vals.len() as u8,
+                ]))))
+            })),
+        })
+        .and_then(|v, _| {
+            let TaskValue::Bytes(b) = v else {
+                panic!("expected Bytes");
+            };
+            Ok(TaskValue::Bytes(CowBytes::from(vec![b[0] + 41])))
+        });
+        let TaskStep::Ready(Outcome::Fork {
+            children,
+            join: Some(Join::Collect(join)),
+        }) = task.into_step()
+        else {
+            panic!("expected Fork with Join::Collect");
+        };
+        assert_eq!(children.len(), 1);
+        let Outcome::Value(TaskValue::Bytes(b)) = join.call(vec![TaskValue::None], &ctx).unwrap()
+        else {
+            panic!("expected Bytes");
+        };
+        assert_eq!(b.as_ref(), &[42]);
     }
 }

@@ -60,7 +60,6 @@ enum SourceInner<'a> {
     /// bytes so truncated objects fail rather than exposing stripped bytes.
     ///
     /// Invariant: `offset + len + tail` does not overflow `u64`.
-    #[allow(dead_code)] // Constructed by `interval` and `strip` on known windows.
     ExternalKnown { offset: u64, len: u64, tail: u64 },
     /// Bytes already resident in memory; reads return zero-copy slices.
     Memory(CowBytes<'a>),
@@ -233,6 +232,94 @@ impl<'a> ByteSource<'a> {
         }
     }
 
+    /// Return the underlying in-memory bytes if [`kind`](Self::kind) is [`ByteSourceKind::Memory`].
+    #[must_use]
+    pub const fn as_memory(&self) -> Option<&CowBytes<'a>> {
+        match &self.0 {
+            SourceInner::Memory(bytes) => Some(bytes),
+            SourceInner::ExternalOpen { .. }
+            | SourceInner::ExternalKnown { .. }
+            | SourceInner::RangeDecoded { .. } => None,
+        }
+    }
+
+    /// Return a window over `[offset, offset + len)` of this source.
+    ///
+    /// For in-memory sources, slicing is O(1) and zero-copy.
+    ///
+    /// # Errors
+    /// Returns [`CodecError::InvalidByteRangeError`] if `offset + len` overflows `u64`, exceeds a
+    /// known window length, or overflows the root external address space.
+    pub fn interval(&self, offset: u64, len: u64) -> Result<Self, CodecError> {
+        let invalid = |size| {
+            CodecError::InvalidByteRangeError(InvalidByteRangeError::new(
+                ByteRange::FromStart(offset, Some(len)),
+                size,
+            ))
+        };
+        match &self.0 {
+            SourceInner::ExternalOpen { prefix, suffix } => {
+                let new_offset = prefix
+                    .checked_add(offset)
+                    .ok_or_else(|| invalid(u64::MAX))?;
+                let end = new_offset
+                    .checked_add(len)
+                    .ok_or_else(|| invalid(u64::MAX))?;
+                end.checked_add(*suffix).ok_or_else(|| invalid(u64::MAX))?;
+                Ok(Self(SourceInner::ExternalKnown {
+                    offset: new_offset,
+                    len,
+                    tail: *suffix,
+                }))
+            }
+            SourceInner::ExternalKnown {
+                offset: wo,
+                len: wl,
+                tail,
+            } => {
+                let end = offset.checked_add(len).ok_or_else(|| invalid(*wl))?;
+                if end > *wl {
+                    return Err(invalid(*wl));
+                }
+                Ok(Self(SourceInner::ExternalKnown {
+                    // Cannot overflow: `offset + len <= *wl` and `wo + wl + tail <= u64::MAX`.
+                    offset: wo + offset,
+                    len,
+                    tail: *tail,
+                }))
+            }
+            SourceInner::Memory(bytes) => {
+                let total = bytes.len() as u64;
+                let end = offset.checked_add(len).ok_or_else(|| invalid(total))?;
+                if end > total {
+                    return Err(invalid(total));
+                }
+                let start = usize::try_from(offset).map_err(|_| invalid(total))?;
+                let end = usize::try_from(end).map_err(|_| invalid(total))?;
+                let sliced = match bytes {
+                    CowBytes::Borrowed(b) => CowBytes::Borrowed(&b[start..end]),
+                    CowBytes::Shared(b) => CowBytes::Shared(b.slice(start..end)),
+                };
+                Ok(Self(SourceInner::Memory(sliced)))
+            }
+            SourceInner::RangeDecoded {
+                root,
+                offset: wo,
+                len: wl,
+            } => {
+                let end = offset.checked_add(len).ok_or_else(|| invalid(*wl))?;
+                if end > *wl {
+                    return Err(invalid(*wl));
+                }
+                Ok(Self(SourceInner::RangeDecoded {
+                    root: Arc::clone(root),
+                    offset: wo + offset,
+                    len,
+                }))
+            }
+        }
+    }
+
     /// Return a view of this source excluding its first `prefix` and last `suffix` bytes.
     ///
     /// For external sources of unknown length, reads through the stripped source still fetch and
@@ -267,10 +354,11 @@ impl<'a> ByteSource<'a> {
                     .and_then(|strip| len.checked_sub(strip))
                     .ok_or_else(|| invalid(*len))?;
                 Ok(Self(SourceInner::ExternalKnown {
-                    // Cannot overflow: `prefix <= len` and `offset + len + tail <= u64::MAX`.
+                    // Cannot overflow: `prefix + suffix <= len` and `offset + len + tail <= u64::MAX`,
+                    // so `(offset + prefix) + (len - prefix - suffix) + (tail + suffix) == offset + len + tail`.
                     offset: offset + prefix,
                     len: stripped_len,
-                    tail: *tail,
+                    tail: tail + suffix,
                 }))
             }
             SourceInner::Memory(bytes) => {
@@ -751,5 +839,103 @@ mod tests {
             bad.read_inline(&[ByteRange::FromStart(0, Some(3))])
                 .is_err()
         );
+    }
+
+    #[test]
+    fn interval_across_all_source_kinds_and_strip_composition() {
+        // 1. ExternalOpen -> ExternalKnown -> nested interval -> strip
+        let ext = ByteSource::external().strip(2, 4).unwrap();
+        let win = ext.interval(10, 20).unwrap();
+        assert_eq!(win.kind(), ByteSourceKind::External);
+        assert!(win.is_external());
+        assert_eq!(win.known_len(), Some(20));
+        assert_eq!(win.size_held(), 0);
+        // Logical [3..8) -> root [2 + 10 + 3, len = 5 + 4 tail)
+        let r = win.resolve_range(ByteRange::FromStart(3, Some(5))).unwrap();
+        assert_eq!(r.external_range(), ByteRange::FromStart(15, Some(9)));
+        let finished = r
+            .finish(CowBytes::from(vec![0, 1, 2, 3, 4, 90, 91, 92, 93]))
+            .unwrap();
+        assert_eq!(finished.as_ref(), &[0, 1, 2, 3, 4]);
+        // Suffix(3) inside known window [0..20) -> logical [17..20) -> root [29, len = 3 + 4)
+        let r_suf = win.resolve_range(ByteRange::Suffix(3)).unwrap();
+        assert_eq!(r_suf.external_range(), ByteRange::FromStart(29, Some(7)));
+
+        // Nested interval + strip on ExternalKnown preserves tail and catches truncation
+        let sub = win.interval(4, 12).unwrap();
+        assert_eq!(sub.known_len(), Some(12));
+        let sub_stripped = sub.strip(1, 3).unwrap();
+        assert_eq!(sub_stripped.known_len(), Some(8));
+        // Logical whole [0..8): offset = 2 + 10 + 4 + 1 = 17, tail = 4 + 3 = 7, fetch len = 8 + 7 = 15
+        let r_whole = sub_stripped
+            .resolve_range(ByteRange::FromStart(0, None))
+            .unwrap();
+        assert_eq!(r_whole.external_range(), ByteRange::FromStart(17, Some(15)));
+        // Truncated response (missing 1 byte of stripped suffix) fails
+        assert!(r_whole.finish(CowBytes::from(vec![0u8; 14])).is_err());
+        let ok = r_whole
+            .finish(CowBytes::from((0u8..15).collect::<Vec<_>>()))
+            .unwrap();
+        assert_eq!(ok.as_ref(), &[0, 1, 2, 3, 4, 5, 6, 7]);
+
+        // Zero-length interval succeeds
+        let empty = win.interval(20, 0).unwrap();
+        assert_eq!(empty.known_len(), Some(0));
+        let r_empty = empty.resolve_range(ByteRange::FromStart(0, None)).unwrap();
+        assert_eq!(r_empty.external_range(), ByteRange::FromStart(32, Some(4)));
+        assert_eq!(
+            r_empty.finish(CowBytes::from(vec![0u8; 4])).unwrap().len(),
+            0
+        );
+
+        // OOB and overflow errors on external sources
+        assert!(win.interval(15, 6).is_err());
+        assert!(win.interval(u64::MAX, 1).is_err());
+        assert!(ext.interval(u64::MAX - 5, 4).is_err());
+        assert!(ext.interval(0, u64::MAX - 5).is_err());
+        assert!(sub.strip(7, 6).is_err());
+
+        // 2. Memory: zero-copy slicing for Borrowed and Shared
+        let backing = vec![10u8, 11, 12, 13, 14, 15, 16, 17];
+        let mem_b = ByteSource::memory(CowBytes::Borrowed(&backing));
+        let mem_sub = mem_b.interval(2, 4).unwrap();
+        assert_eq!(mem_sub.known_len(), Some(4));
+        assert_eq!(mem_sub.size_held(), 4);
+        assert_eq!(mem_sub.as_memory().unwrap().as_ref(), &[12, 13, 14, 15]);
+        assert_eq!(
+            mem_sub.as_memory().unwrap().as_ptr(),
+            backing[2..6].as_ptr()
+        );
+        assert!(mem_sub.interval(3, 2).is_err());
+
+        let mem_s = ByteSource::memory(CowBytes::from(backing.clone()));
+        let mem_s_sub = mem_s.interval(1, 3).unwrap();
+        assert_eq!(mem_s_sub.as_memory().unwrap().as_ref(), &[11, 12, 13]);
+        assert_eq!(
+            mem_s_sub.as_memory().unwrap().as_ptr(),
+            mem_s.as_memory().unwrap()[1..4].as_ptr()
+        );
+
+        // 3. RangeDecoded interval + nested interval
+        let rd = ByteSource::range_decoded(
+            CowBytes::from(vec![1u8; 5]),
+            Arc::new(FakeRangeDecoder {
+                decoded_len: 32,
+                output_len: None,
+            }),
+            BytesRepresentation::FixedSize(32),
+        )
+        .unwrap();
+        let rd_sub = rd.interval(6, 10).unwrap().interval(2, 4).unwrap();
+        assert_eq!(rd_sub.known_len(), Some(4));
+        assert!(rd_sub.as_memory().is_none());
+        let Reads::Present { slices } = rd_sub
+            .read_inline(&[ByteRange::FromStart(0, None)])
+            .unwrap()
+        else {
+            panic!("expected Present");
+        };
+        assert_eq!(slices[0].as_ref(), &[8, 9, 10, 11]);
+        assert!(rd_sub.interval(3, 2).is_err());
     }
 }

@@ -290,6 +290,24 @@ pub fn whole_chunk_hint(codec: &dyn ArrayToBytesCodecTraits, shape: &[NonZeroU64
     }
 }
 
+/// Place decoded `bytes` into `target` (either copying into a preallocated target or returning
+/// [`TaskValue::Array`]).
+///
+/// # Errors
+/// Returns a [`CodecError`] if `bytes` is incompatible with `target`.
+pub fn place_decoded<'a>(
+    bytes: ArrayBytes<'a>,
+    target: TaskTarget<'a>,
+) -> Result<Outcome<'a>, CodecError> {
+    match target {
+        TaskTarget::Into(mut target) => {
+            decode_into_array_bytes_target(&bytes, &mut target)?;
+            Ok(Outcome::done())
+        }
+        TaskTarget::Value => Ok(Outcome::Value(TaskValue::Array(bytes))),
+    }
+}
+
 /// Place the fill value for `request` (either filling a target or returning [`TaskValue::Array`]).
 ///
 /// # Errors
