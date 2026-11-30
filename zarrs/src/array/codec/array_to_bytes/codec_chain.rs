@@ -912,7 +912,7 @@ impl CodecChainBound {
                             request,
                             &options,
                         )?;
-                        Ok(Outcome::Next(Box::new(next)))
+                        Ok(next.into_outcome())
                     },
                 )
                 .with_hint(hint))
@@ -1634,6 +1634,12 @@ impl ArrayToBytesCodecTraits for CodecChainBound {
         shape: &[NonZeroU64],
         options: &CodecOptions,
     ) -> Result<PrepareDecode, CodecError> {
+        if self.array_to_array.is_empty() && self.bytes_to_bytes.is_empty() {
+            return self
+                .array_to_bytes
+                .clone()
+                .prepare_decode(source, shape, options);
+        }
         let array_representations = if self.array_to_array.is_empty() {
             Vec::new()
         } else {

@@ -638,6 +638,16 @@ impl<'a> Task<'a> {
     pub fn into_step(self) -> TaskStep<'a> {
         self.0
     }
+
+    /// Convert this task into an [`Outcome`], returning a [`Ready`](TaskStep::Ready) outcome
+    /// directly without boxing it into [`Outcome::Next`].
+    #[must_use]
+    pub fn into_outcome(self) -> Outcome<'a> {
+        match self.0 {
+            TaskStep::Ready(outcome) => outcome,
+            TaskStep::Deferred(_) => Outcome::Next(Box::new(self)),
+        }
+    }
 }
 
 #[cfg(test)]

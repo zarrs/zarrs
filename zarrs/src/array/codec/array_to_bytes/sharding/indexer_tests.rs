@@ -143,6 +143,50 @@ impl ArrayToBytesCodecTraits for CountingCodec<dyn ArrayToBytesCodecTraits> {
     ) -> Result<ArrayBytes<'a>, CodecError> {
         self.inner.decode(bytes, shape, options, resources)
     }
+    fn plans_partial_decode(&self) -> bool {
+        self.inner.plans_partial_decode()
+    }
+    fn plan_decode<'a>(
+        self: Arc<Self>,
+        source: zarrs_codec::plan::ByteSource<'a>,
+        shape: &[NonZeroU64],
+        request: zarrs_codec::plan::DecodeRequest<'a>,
+        options: &CodecOptions,
+    ) -> Result<zarrs_codec::plan::Task<'a>, CodecError> {
+        struct ActiveGuard(Arc<Counts>);
+        impl Drop for ActiveGuard {
+            fn drop(&mut self) {
+                self.0.active.fetch_sub(1, Ordering::SeqCst);
+            }
+        }
+        self.counts.decoders.fetch_add(1, Ordering::SeqCst);
+        self.counts
+            .batch_sizes
+            .lock()
+            .unwrap()
+            .push(request.indexer.as_indexer().len());
+        let active = self.counts.active.fetch_add(1, Ordering::SeqCst) + 1;
+        self.counts.peak.fetch_max(active, Ordering::SeqCst);
+        let guard = ActiveGuard(self.counts.clone());
+        let task = self
+            .inner
+            .clone()
+            .plan_decode(source, shape, request, options)?;
+        Ok(task.map(move |value| {
+            drop(guard);
+            value
+        }))
+    }
+    fn prepare_decode(
+        self: Arc<Self>,
+        source: zarrs_codec::plan::ByteSource<'static>,
+        shape: &[NonZeroU64],
+        _options: &CodecOptions,
+    ) -> Result<zarrs_codec::plan::PrepareDecode, CodecError> {
+        Ok(zarrs_codec::plan::PrepareDecode::Ready(Arc::new(
+            zarrs_codec::plan::SourceDecoder::new(self, source, shape),
+        )))
+    }
     fn partial_decoder(
         self: Arc<Self>,
         input_handle: Arc<dyn SyncBytesPartialDecoderTraits>,
@@ -476,6 +520,42 @@ fn sharding_indexer_batches() {
 }
 
 #[cfg(feature = "async")]
+struct YieldingBytesPartialDecoder(Vec<u8>);
+
+#[cfg(feature = "async")]
+#[maybe_send_sync::async_trait]
+impl AsyncBytesPartialDecoderTraits for YieldingBytesPartialDecoder {
+    async fn exists(&self) -> Result<bool, StorageError> {
+        Ok(true)
+    }
+
+    fn size_held(&self) -> usize {
+        self.0.len()
+    }
+
+    async fn partial_decode_many<'a>(
+        &'a self,
+        decoded_regions: zarrs_storage::byte_range::ByteRangeIterator<'a>,
+        options: &CodecOptions,
+        resources: &Resources,
+    ) -> Result<Option<Vec<CowBytes<'a>>>, CodecError> {
+        // Yield once per async read to exercise bounded concurrency across concurrent subchunk tasks.
+        tokio::task::yield_now().await;
+        AsyncBytesPartialDecoderTraits::partial_decode_many(
+            &self.0,
+            decoded_regions,
+            options,
+            resources,
+        )
+        .await
+    }
+
+    fn supports_partial_decode(&self) -> bool {
+        true
+    }
+}
+
+#[cfg(feature = "async")]
 #[tokio::test]
 async fn async_sharding_indexer_batches() {
     let shape = vec![NonZeroU64::new(4).unwrap(); 2];
@@ -494,12 +574,12 @@ async fn async_sharding_indexer_batches() {
                 zarrs_storage::StoreKey::new("absent").unwrap(),
             ))
         } else {
-            Arc::new(
+            Arc::new(YieldingBytesPartialDecoder(
                 codec
                     .encode(bytes.clone(), &shape, &options, resources.compute())
                     .unwrap()
                     .into_vec(),
-            )
+            ))
         };
         let decoder = crate::array::codec::test_helpers::bound_a2b_async_partial_decoder(
             codec.clone(),

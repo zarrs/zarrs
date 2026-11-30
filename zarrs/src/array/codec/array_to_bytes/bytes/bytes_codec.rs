@@ -756,6 +756,69 @@ impl ArrayToBytesCodecTraits for BytesCodecBound {
         let expected_len = usize::try_from(num_bytes)
             .map_err(|_| CodecError::from("the decoded selection size in bytes overflows usize"))?;
         let shape_u64 = bytemuck::must_cast_slice(shape);
+        if let Some(raw) = source.as_memory()
+            && self.mode != DecodeMode::Decode
+        {
+            let mut ranges = indexer.iter_contiguous_byte_ranges(shape_u64, self.data_type_size)?;
+            let slice_range = |range: std::ops::Range<u64>| -> Result<(usize, usize), CodecError> {
+                let raw_len = raw.len() as u64;
+                let invalid = || {
+                    CodecError::InvalidByteRangeError(
+                        zarrs_storage::byte_range::InvalidByteRangeError::new(
+                            ByteRange::new(range.clone()),
+                            raw_len,
+                        ),
+                    )
+                };
+                let start = usize::try_from(range.start).map_err(|_| invalid())?;
+                let end = usize::try_from(range.end)
+                    .ok()
+                    .filter(|&e| e >= start && e <= raw.len())
+                    .ok_or_else(invalid)?;
+                Ok((start, end))
+            };
+            return match request.target {
+                TaskTarget::Into(target) => {
+                    let ArrayBytesTarget::Fixed(mut view) = target else {
+                        return Err(ExpectedFixedLengthBytesError.into());
+                    };
+                    self.decode_bounding_into_view(raw, 0, ranges, &mut view)?;
+                    Ok(Task::done())
+                }
+                TaskTarget::Value => {
+                    if self.mode == DecodeMode::Passthrough
+                        && let Some(first) = ranges.next()
+                    {
+                        let (s0, e0) = slice_range(first)?;
+                        if let Some(second) = ranges.next() {
+                            let (s1, e1) = slice_range(second)?;
+                            let mut buf = Vec::with_capacity(expected_len);
+                            buf.extend_from_slice(&raw[s0..e0]);
+                            buf.extend_from_slice(&raw[s1..e1]);
+                            for range in ranges {
+                                let (s, e) = slice_range(range)?;
+                                buf.extend_from_slice(&raw[s..e]);
+                            }
+                            return Ok(Task::value(TaskValue::Array(ArrayBytes::new_flen(buf))));
+                        }
+                        let sliced = match raw {
+                            CowBytes::Borrowed(b) => CowBytes::Borrowed(&b[s0..e0]),
+                            CowBytes::Shared(b) => CowBytes::Shared(b.slice(s0..e0)),
+                        };
+                        return Ok(Task::value(TaskValue::Array(ArrayBytes::Fixed(sliced))));
+                    }
+                    let mut buf = Vec::with_capacity(expected_len);
+                    for range in ranges {
+                        let (s, e) = slice_range(range)?;
+                        buf.extend_from_slice(&raw[s..e]);
+                    }
+                    if self.mode == DecodeMode::InPlace {
+                        self.decode_in_place(&mut buf)?;
+                    }
+                    Ok(Task::value(TaskValue::Array(ArrayBytes::new_flen(buf))))
+                }
+            };
+        }
         let ranges =
             match plan_ranges_for_indexer(indexer, shape_u64, self.data_type_size, num_elements)? {
                 PlannedRanges::Single(range) => smallvec::smallvec![range],

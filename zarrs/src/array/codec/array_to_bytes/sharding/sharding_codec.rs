@@ -832,6 +832,29 @@ impl ArrayToBytesCodecTraits for ShardingCodecBound {
             BytesRepresentation::UnboundedSize => Ok(BytesRepresentation::UnboundedSize),
         }
     }
+
+    fn plans_partial_decode(&self) -> bool {
+        self.inner_codecs.plans_partial_decode() && self.index_codecs.plans_partial_decode()
+    }
+
+    fn plan_decode<'a>(
+        self: Arc<Self>,
+        source: zarrs_codec::plan::ByteSource<'a>,
+        shape: &[NonZeroU64],
+        request: zarrs_codec::plan::DecodeRequest<'a>,
+        options: &CodecOptions,
+    ) -> Result<zarrs_codec::plan::Task<'a>, CodecError> {
+        self.plan_decode_shard(source, shape, request, options)
+    }
+
+    fn prepare_decode(
+        self: Arc<Self>,
+        source: zarrs_codec::plan::ByteSource<'static>,
+        shape: &[NonZeroU64],
+        options: &CodecOptions,
+    ) -> Result<zarrs_codec::plan::PrepareDecode, CodecError> {
+        self.prepare_decode_shard(source, shape, options)
+    }
 }
 
 impl ShardingCodecBound {
