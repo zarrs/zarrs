@@ -833,10 +833,6 @@ impl ArrayToBytesCodecTraits for ShardingCodecBound {
         }
     }
 
-    fn plans_partial_decode(&self) -> bool {
-        self.inner_codecs.plans_partial_decode() && self.index_codecs.plans_partial_decode()
-    }
-
     fn plan_decode<'a>(
         self: Arc<Self>,
         source: zarrs_codec::plan::ByteSource<'a>,

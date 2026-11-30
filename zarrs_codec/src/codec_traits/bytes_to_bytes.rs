@@ -191,11 +191,6 @@ pub trait BytesToBytesCodecTraits: CodecTraits + core::fmt::Debug {
     fn source_step(&self) -> SourceStep {
         SourceStep::Materialize
     }
-
-    #[doc(hidden)]
-    fn plans_partial_decode(&self) -> bool {
-        false
-    }
 }
 
 /// Direct decoding of a bytes to bytes codec into a preallocated output.

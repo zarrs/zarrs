@@ -296,11 +296,6 @@ pub trait ArrayToBytesCodecTraits: ArrayCodecTraits + core::fmt::Debug {
         crate::plan::prepare_decode_default(self.into_dyn(), source, shape, options)
     }
 
-    #[doc(hidden)]
-    fn plans_partial_decode(&self) -> bool {
-        false
-    }
-
     /// Initialise a partial decoder.
     /// # Errors
     /// Returns a [`CodecError`] if initialisation fails.

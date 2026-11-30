@@ -201,10 +201,6 @@ impl BytesToBytesCodecTraits for ZstdCodec {
         self as Arc<dyn BytesToBytesCodecTraits>
     }
 
-    fn plans_partial_decode(&self) -> bool {
-        true
-    }
-
     fn with_codec_specific_options(
         mut self: Arc<Self>,
         opts: &CodecSpecificOptions,

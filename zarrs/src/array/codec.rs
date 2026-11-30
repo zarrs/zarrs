@@ -67,12 +67,8 @@ pub use bytes_to_bytes::zlib::*;
 #[cfg(feature = "zstd")]
 pub use bytes_to_bytes::zstd::*;
 
-mod array_partial_decoder_cache;
-mod bytes_partial_decoder_cache;
 pub(crate) mod driver;
 pub(crate) mod planned_partial_decoder;
-pub(crate) use array_partial_decoder_cache::ArrayPartialDecoderCache;
-pub(crate) use bytes_partial_decoder_cache::BytesPartialDecoderCache;
 
 /// Re-export the `zarrs_codec` API.
 ///
@@ -157,7 +153,7 @@ pub(crate) mod test_helpers {
         options: &CodecOptions,
         resources: &Resources,
     ) -> Result<Arc<dyn SyncArrayPartialDecoderTraits>, CodecError> {
-        CodecChainBound::from_bound_for_test(vec![], codec, vec![], None).partial_decoder(
+        CodecChainBound::from_bound_for_test(vec![], codec, vec![]).partial_decoder(
             input_handle,
             shape,
             options,
@@ -173,7 +169,7 @@ pub(crate) mod test_helpers {
         options: &CodecOptions,
         resources: &Resources,
     ) -> Result<Arc<dyn AsyncArrayPartialDecoderTraits>, CodecError> {
-        CodecChainBound::from_bound_for_test(vec![], codec, vec![], None)
+        CodecChainBound::from_bound_for_test(vec![], codec, vec![])
             .async_partial_decoder(input_handle, shape, options, resources)
             .await
     }

@@ -268,10 +268,6 @@ impl ArrayToArrayCodecTraits for ReshapeCodecBound {
         target.reshaped(bytemuck::must_cast_slice(&encoded_shape))
     }
 
-    fn plans_partial_decode(&self) -> bool {
-        true
-    }
-
     fn plan_decode_request<'a>(
         &self,
         shape: &[NonZeroU64],

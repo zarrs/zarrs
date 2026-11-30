@@ -688,10 +688,6 @@ impl ArrayToBytesCodecTraits for BytesCodecBound {
         Ok(BytesRepresentation::FixedSize(size))
     }
 
-    fn plans_partial_decode(&self) -> bool {
-        true
-    }
-
     fn prepare_decode(
         self: Arc<Self>,
         source: ByteSource<'static>,

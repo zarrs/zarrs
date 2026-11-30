@@ -323,10 +323,6 @@ impl ArrayToArrayCodecTraits for SqueezeCodecBound {
         target.reshaped(&encoded_shape)
     }
 
-    fn plans_partial_decode(&self) -> bool {
-        true
-    }
-
     fn plan_decode_request<'a>(
         &self,
         shape: &[NonZeroU64],

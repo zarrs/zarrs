@@ -305,10 +305,6 @@ impl ArrayToArrayCodecTraits for TransposeCodecBound {
         target.permuted_axes(&self.order.0)
     }
 
-    fn plans_partial_decode(&self) -> bool {
-        true
-    }
-
     fn plan_decode_request<'a>(
         &self,
         shape: &[NonZeroU64],

@@ -248,10 +248,6 @@ impl ArrayToArrayCodecTraits for CastValueCodecBound {
         self as Arc<dyn ArrayToArrayCodecTraits>
     }
 
-    fn plans_partial_decode(&self) -> bool {
-        true
-    }
-
     fn plan_decode_request<'a>(
         &self,
         shape: &[NonZeroU64],

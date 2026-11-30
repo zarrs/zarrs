@@ -143,9 +143,6 @@ impl ArrayToBytesCodecTraits for CountingCodec<dyn ArrayToBytesCodecTraits> {
     ) -> Result<ArrayBytes<'a>, CodecError> {
         self.inner.decode(bytes, shape, options, resources)
     }
-    fn plans_partial_decode(&self) -> bool {
-        self.inner.plans_partial_decode()
-    }
     fn plan_decode<'a>(
         self: Arc<Self>,
         source: zarrs_codec::plan::ByteSource<'a>,

@@ -625,10 +625,6 @@ impl ArrayToBytesCodecTraits for PackBitsCodecBound {
         Ok(BytesRepresentation::FixedSize(self.encoded_size(shape)?))
     }
 
-    fn plans_partial_decode(&self) -> bool {
-        true
-    }
-
     fn prepare_decode(
         self: Arc<Self>,
         source: ByteSource<'static>,

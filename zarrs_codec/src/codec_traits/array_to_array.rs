@@ -361,11 +361,6 @@ pub trait ArrayToArrayCodecTraits: ArrayToArrayCodecGeometryTraits + core::fmt::
         Ok(crate::plan::ArrayToArrayDecodePlan::Whole(request))
     }
 
-    #[doc(hidden)]
-    fn plans_partial_decode(&self) -> bool {
-        false
-    }
-
     /// Initialise a partial decoder.
     ///
     /// # Errors

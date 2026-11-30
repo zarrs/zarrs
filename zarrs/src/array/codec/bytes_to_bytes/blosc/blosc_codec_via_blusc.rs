@@ -201,10 +201,6 @@ impl BytesToBytesCodecTraits for BloscCodec {
         )
     }
 
-    fn plans_partial_decode(&self) -> bool {
-        true
-    }
-
     fn recommended_concurrency(
         &self,
         _decoded_representation: &BytesRepresentation,
