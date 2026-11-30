@@ -320,6 +320,11 @@ pub trait ArrayToArrayCodecTraits: ArrayToArrayCodecGeometryTraits + core::fmt::
         None
     }
 
+    #[doc(hidden)]
+    fn plans_partial_decode(&self) -> bool {
+        false
+    }
+
     /// Initialise a partial decoder.
     ///
     /// # Errors

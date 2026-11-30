@@ -227,6 +227,28 @@ pub trait ArrayToBytesCodecTraits: ArrayCodecTraits + core::fmt::Debug {
         Ok(false)
     }
 
+    /// Plan a one-shot partial (or whole-chunk) decode from `source`.
+    ///
+    /// The default implementation reads and decodes the entire chunk via
+    /// [`plan_decode_whole`](crate::plan::plan_decode_whole).
+    ///
+    /// # Errors
+    /// Returns a [`CodecError`] if `request` is incompatible with `shape` or planning fails.
+    fn plan_decode<'a>(
+        self: Arc<Self>,
+        source: crate::plan::ByteSource<'a>,
+        shape: &[NonZeroU64],
+        request: crate::plan::DecodeRequest<'a>,
+        options: &CodecOptions,
+    ) -> Result<crate::plan::Task<'a>, CodecError> {
+        crate::plan::plan_decode_whole(self.into_dyn(), source, shape, request, options)
+    }
+
+    #[doc(hidden)]
+    fn plans_partial_decode(&self) -> bool {
+        false
+    }
+
     /// Initialise a partial decoder.
     /// # Errors
     /// Returns a [`CodecError`] if initialisation fails.

@@ -12,6 +12,7 @@ pub use codec_chain::{CodecChain, CodecChainBound};
 
 mod codec_specific_options;
 mod options;
+pub mod plan;
 mod resources;
 mod small_copy;
 pub mod stream;
