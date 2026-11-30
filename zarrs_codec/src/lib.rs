@@ -11,6 +11,7 @@ mod codec_specific_options;
 mod options;
 mod resources;
 mod small_copy;
+pub mod stream;
 pub use codec_specific_options::CodecSpecificOptions;
 pub use resources::{ComputeResources, Resources};
 

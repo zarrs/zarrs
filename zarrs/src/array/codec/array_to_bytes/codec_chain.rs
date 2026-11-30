@@ -1096,6 +1096,20 @@ impl ArrayToBytesCodecTraits for CodecChainBound {
         }
         Ok(bytes_representation)
     }
+
+    fn create_incremental_encoder(
+        self: Arc<Self>,
+        shape: &[NonZeroU64],
+        capabilities: zarrs_codec::stream::StreamCapabilities,
+        options: &CodecOptions,
+    ) -> Result<Option<Box<dyn zarrs_codec::stream::IncrementalEncoder>>, CodecError> {
+        if !self.array_to_array.is_empty() || !self.bytes_to_bytes.is_empty() {
+            return Ok(None);
+        }
+        self.array_to_bytes
+            .clone()
+            .create_incremental_encoder(shape, capabilities, options)
+    }
 }
 
 impl ArrayCodecTraits for CodecChainBound {

@@ -5,6 +5,7 @@ use zarrs_chunk_grid::ChunkGridCreateError;
 use zarrs_data_type::{DataType, FillValue};
 
 use crate::codec_partial_default::ArrayToBytesCodecPartialDefault;
+use crate::stream::{IncrementalEncoder, StreamCapabilities};
 use crate::{
     ArrayBytes, ArrayBytesTarget, ArrayCodecTraits, BytesDecodeInput, BytesRepresentation,
     ChunkGridDecoded, ChunkGridDecodedRef, CodecCreateError, CodecError, CodecOptions,
@@ -243,6 +244,22 @@ pub trait ArrayToBytesCodecTraits: ArrayCodecTraits + core::fmt::Debug {
     #[expect(unused_variables)]
     fn is_decode_passthrough(&self, shape: &[NonZeroU64]) -> Result<bool, CodecError> {
         Ok(false)
+    }
+
+    /// Create a stateful sans-I/O [`IncrementalEncoder`] for streaming or incremental chunk writes.
+    ///
+    /// Returns `Ok(None)` if this codec does not support incremental encoding for `capabilities`.
+    ///
+    /// # Errors
+    /// Returns a [`CodecError`] if `shape` is invalid or encoder setup fails.
+    #[expect(unused_variables)]
+    fn create_incremental_encoder(
+        self: Arc<Self>,
+        shape: &[NonZeroU64],
+        capabilities: StreamCapabilities,
+        options: &CodecOptions,
+    ) -> Result<Option<Box<dyn IncrementalEncoder>>, CodecError> {
+        Ok(None)
     }
 
     /// Initialise a partial decoder.

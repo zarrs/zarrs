@@ -77,6 +77,7 @@
 mod indexer_tests;
 mod sharding_codec;
 mod sharding_codec_builder;
+mod sharding_incremental_encoder;
 mod sharding_options;
 #[cfg(feature = "async")]
 mod sharding_partial_decoder_async;

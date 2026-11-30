@@ -48,7 +48,7 @@ use zarrs_metadata::Configuration;
 use zarrs_plugin::{ExtensionAliasesV3, ZarrVersion};
 
 /// Return the linearised (lexicographic) subchunk indices in the requested write order.
-fn subchunk_order_iterator(
+pub(super) fn subchunk_order_iterator(
     subchunks_write_order: SubchunkWriteOrder,
     n_chunks: usize,
     subchunk_grid: &RegularBoundedChunkGrid,
@@ -434,6 +434,20 @@ impl ArrayToBytesCodecTraits for ShardingCodecBound {
 
     fn as_subchunking(&self) -> Option<&dyn ArrayToBytesCodecSubchunkingTraits> {
         Some(self)
+    }
+
+    fn create_incremental_encoder(
+        self: Arc<Self>,
+        shape: &[NonZeroU64],
+        capabilities: zarrs_codec::stream::StreamCapabilities,
+        options: &CodecOptions,
+    ) -> Result<Option<Box<dyn zarrs_codec::stream::IncrementalEncoder>>, CodecError> {
+        super::sharding_incremental_encoder::ShardingIncrementalEncoder::create(
+            self,
+            shape,
+            capabilities,
+            options,
+        )
     }
 
     fn encode<'a>(
