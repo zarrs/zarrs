@@ -61,17 +61,6 @@
 //! # use zarrs::metadata_ext::codec::sharding::ShardingCodecConfigurationV1;
 //! # serde_json::from_str::<ShardingCodecConfigurationV1>(JSON).unwrap();
 //! ```
-//!
-//! ### Advanced Usage
-//!
-//! #### Retrieving Encoded Subchunks
-//! Encoded subchunk bytes can be retrieved manually with [`ShardingPartialDecoder`].
-//! 1. Downcast the bound array-to-bytes codec to [`ShardingCodecBound`],
-//! 2. create a storage partial decoder for the shard object,
-//! 3. construct the sharding partial decoder with [`ShardingPartialDecoder::new`] (or `async_new`), and
-//! 4. call [`ShardingPartialDecoder::retrieve_subchunk_encoded`] (or `async_retrieve_subchunk_encoded`) with subchunk indices local to the shard.
-//!
-//! See the `sharding_partial_decoder_retrieve_subchunk_encoded` test for an example.
 
 #[cfg(test)]
 mod indexer_tests;
@@ -79,15 +68,10 @@ mod sharding_codec;
 mod sharding_codec_builder;
 mod sharding_incremental_encoder;
 mod sharding_options;
-#[cfg(feature = "async")]
-mod sharding_partial_decoder_async;
-mod sharding_partial_decoder_sync;
 mod sharding_partial_encoder;
 #[cfg(feature = "async")]
 mod sharding_partial_encoder_async;
 mod sharding_planner;
-
-pub use sharding_partial_decoder_sync::ShardingPartialDecoder;
 
 #[cfg(not(target_arch = "wasm32"))]
 use rayon::iter::{IntoParallelIterator, ParallelIterator};
@@ -98,13 +82,14 @@ use std::sync::Arc;
 use zarrs_chunk_grid::{ChunkGridTraits, IndexerIterator};
 use zarrs_codec::{ArrayBytesMask, ComputeResources, CowBytes};
 
+#[cfg(test)]
+use crate::array::FillValue;
 use crate::array::array_bytes_internal::split_optional;
 use crate::array::chunk_grid::RegularBoundedChunkGrid;
-use crate::array::concurrency::{split_compute_resources, split_resources};
+use crate::array::concurrency::split_compute_resources;
 use crate::array::{
     ArrayBytes, ArrayIndices, BytesRepresentation, ChunkGrid, ChunkShape, CodecChain,
-    CodecChainBound, DataType, FillValue, Indexer, IndexerError, RecommendedConcurrency,
-    ravel_indices,
+    CodecChainBound, DataType, Indexer, IndexerError, RecommendedConcurrency, ravel_indices,
 };
 pub use sharding_codec::{ShardingCodec, ShardingCodecBound};
 pub use sharding_codec_builder::ShardingCodecBuilder;
@@ -198,11 +183,6 @@ fn subchunk_grid(
     )?)
 }
 
-/// Return the number of subchunks in a shard.
-fn num_subchunks(subchunk_grid: &RegularBoundedChunkGrid) -> usize {
-    usize::try_from(subchunk_grid.grid_shape().iter().product::<u64>()).unwrap()
-}
-
 fn sharding_index_shape(chunks_per_shard: &[NonZeroU64]) -> ChunkShape {
     let mut index_shape = Vec::with_capacity(chunks_per_shard.len() + 1);
     index_shape.extend(chunks_per_shard);
@@ -281,26 +261,6 @@ fn get_index_byte_range(
     })
 }
 
-fn subchunk_byte_range(
-    shard_index: Option<&[u64]>,
-    subchunk_grid: &RegularBoundedChunkGrid,
-    chunk_indices: &[u64],
-) -> Result<Option<ByteRange>, CodecError> {
-    if let Some(shard_index) = shard_index {
-        let chunks_per_shard = subchunk_grid.grid_shape();
-        let shard_index_idx = ravel_indices(chunk_indices, chunks_per_shard).ok_or_else(|| {
-            CodecError::Other(format!(
-                "subchunk indices {chunk_indices:?} are out of bounds for chunks per shard {chunks_per_shard:?}"
-            ))
-        })?;
-        let shard_index_idx = usize::try_from(shard_index_idx).unwrap();
-        Ok(subchunk_offset_size(shard_index, shard_index_idx)
-            .map(|(offset, size)| ByteRange::FromStart(offset, Some(size))))
-    } else {
-        Ok(None)
-    }
-}
-
 /// Returns the byte offset and size of the subchunk at `subchunk_index` in a shard index.
 ///
 /// Returns [`None`] if the subchunk is empty.
@@ -371,14 +331,6 @@ fn validate_subchunk_encoded_size(
         )));
     }
     Ok(())
-}
-
-fn partial_decode_empty_shard<'a>(
-    data_type: &DataType,
-    fill_value: &FillValue,
-    indexer: &dyn crate::array::Indexer,
-) -> Result<ArrayBytes<'a>, CodecError> {
-    ArrayBytes::new_fill_value(data_type, indexer.len(), fill_value).map_err(CodecError::from)
 }
 
 /// Selected elements in one subchunk, in their original indexer order.
@@ -724,19 +676,6 @@ fn get_concurrent_target_and_resources(
     resources: &ComputeResources,
 ) -> Result<(usize, ComputeResources), CodecError> {
     Ok(split_compute_resources(
-        resources,
-        &RecommendedConcurrency::new_maximum(num_subchunks),
-        &inner_codecs.recommended_concurrency(subchunk_shape)?,
-    ))
-}
-
-fn get_concurrent_target_and_partial_resources(
-    inner_codecs: &CodecChainBound,
-    subchunk_shape: &[NonZeroU64],
-    num_subchunks: usize,
-    resources: &Resources,
-) -> Result<(usize, Resources), CodecError> {
-    Ok(split_resources(
         resources,
         &RecommendedConcurrency::new_maximum(num_subchunks),
         &inner_codecs.recommended_concurrency(subchunk_shape)?,

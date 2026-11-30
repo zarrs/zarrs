@@ -33,7 +33,6 @@
 
 mod data_type_extension_packbits_codec;
 mod packbits_codec;
-mod packbits_partial_decoder;
 
 use std::mem::MaybeUninit;
 use std::sync::Arc;

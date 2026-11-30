@@ -2,12 +2,12 @@ use std::mem::MaybeUninit;
 use std::sync::Arc;
 
 #[cfg(feature = "async")]
-use crate::{AsyncBytesPartialDecoderTraits, AsyncBytesPartialEncoderTraits};
+use crate::AsyncBytesPartialEncoderTraits;
 use crate::{
     BytesRepresentation, BytesToBytesCodecPartialDefault, CodecCreateError, CodecError,
     CodecOptions, CodecSpecificOptions, CodecTraits, ComputeResources, CowBytes,
-    InvalidBytesLengthError, RecommendedConcurrency, Resources, SyncBytesPartialDecoderTraits,
-    SyncBytesPartialEncoderTraits, slice_assume_init_mut, write_copy_of_slice,
+    InvalidBytesLengthError, RecommendedConcurrency, Resources, SyncBytesPartialEncoderTraits,
+    slice_assume_init_mut, write_copy_of_slice,
 };
 
 /// How a partial decode traverses a bytes-to-bytes codec (from outer encoded bytes to inner decoded bytes).
@@ -99,27 +99,6 @@ pub trait BytesToBytesCodecTraits: CodecTraits + core::fmt::Debug {
         None
     }
 
-    /// Initialises a partial decoder.
-    ///
-    /// The default implementation decodes the entire chunk.
-    ///
-    /// # Errors
-    /// Returns a [`CodecError`] if initialisation fails.
-    #[allow(unused_variables)]
-    fn partial_decoder(
-        self: Arc<Self>,
-        input_handle: Arc<dyn SyncBytesPartialDecoderTraits>,
-        decoded_representation: &BytesRepresentation,
-        options: &CodecOptions,
-        resources: &Resources,
-    ) -> Result<Arc<dyn SyncBytesPartialDecoderTraits>, CodecError> {
-        Ok(Arc::new(BytesToBytesCodecPartialDefault::new_bytes(
-            input_handle,
-            *decoded_representation,
-            self.into_dyn(),
-        )))
-    }
-
     /// Initialise a partial encoder.
     ///
     /// The default implementation reencodes the entire chunk.
@@ -136,28 +115,6 @@ pub trait BytesToBytesCodecTraits: CodecTraits + core::fmt::Debug {
     ) -> Result<Arc<dyn SyncBytesPartialEncoderTraits>, CodecError> {
         Ok(Arc::new(BytesToBytesCodecPartialDefault::new_bytes(
             input_output_handle,
-            *decoded_representation,
-            self.into_dyn(),
-        )))
-    }
-
-    #[cfg(feature = "async")]
-    /// Initialises an asynchronous partial decoder.
-    ///
-    /// The default implementation decodes the entire chunk.
-    ///
-    /// # Errors
-    /// Returns a [`CodecError`] if initialisation fails.
-    #[allow(unused_variables)]
-    async fn async_partial_decoder(
-        self: Arc<Self>,
-        input_handle: Arc<dyn AsyncBytesPartialDecoderTraits>,
-        decoded_representation: &BytesRepresentation,
-        options: &CodecOptions,
-        resources: &Resources,
-    ) -> Result<Arc<dyn AsyncBytesPartialDecoderTraits>, CodecError> {
-        Ok(Arc::new(BytesToBytesCodecPartialDefault::new_bytes(
-            input_handle,
             *decoded_representation,
             self.into_dyn(),
         )))

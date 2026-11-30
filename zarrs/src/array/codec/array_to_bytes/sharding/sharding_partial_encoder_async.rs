@@ -7,27 +7,32 @@ use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
 use zarrs_chunk_grid::{ChunkGrid, ChunkGridTraits};
 
 use super::{
-    ShardingCodecOptions, ShardingIndexLocation, nested_local_subchunk_grids, sharding_index_shape,
-    subchunk_updates,
+    ShardingCodecBound, ShardingCodecOptions, ShardingIndexLocation, nested_local_subchunk_grids,
+    sharding_index_shape, subchunk_updates,
 };
 use crate::IntoConcurrentLimitIterator;
 use crate::array::chunk_grid::RegularBoundedChunkGrid;
 use crate::array::codec::array_to_bytes::sharding::{
     calculate_chunks_per_shard, compute_index_encoded_size, subchunk_grid,
 };
+use crate::array::codec::driver;
+use crate::array::codec::planned_partial_decoder::expect_array_value;
 use crate::array::{
     ArrayBytes, ChunkShape, ChunkShapeTraits, CodecChainBound, CowBytes, DataType,
     transmute_to_bytes,
 };
+use zarrs_codec::plan::{ByteSource, DecodeRequest, PlanIndexer, TaskTarget};
 use zarrs_codec::{
     ArrayCodecTraits, ArrayToBytesCodecTraits, AsyncArrayPartialDecoderSubchunkingTraits,
-    AsyncArrayPartialDecoderTraits, AsyncArrayPartialEncoderTraits, AsyncBytesPartialDecoderTraits,
-    AsyncBytesPartialEncoderTraits, CodecError, CodecOptions, Resources, update_array_bytes,
+    AsyncArrayPartialDecoderTraits, AsyncArrayPartialEncoderTraits, AsyncBytesPartialEncoderTraits,
+    CodecError, CodecOptions, Resources, update_array_bytes,
 };
 use zarrs_storage::StorageError;
 use zarrs_storage::byte_range::ByteRange;
 
 pub(crate) struct AsyncShardingPartialEncoder {
+    codec: Arc<ShardingCodecBound>,
+    shard_shape: ChunkShape,
     input_output_handle: Arc<dyn AsyncBytesPartialEncoderTraits>,
     subchunk_shape: ChunkShape,
     chunk_grid: RegularBoundedChunkGrid,
@@ -44,6 +49,7 @@ impl AsyncShardingPartialEncoder {
     /// Create a new partial encoder for the sharding codec.
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn new(
+        codec: Arc<ShardingCodecBound>,
         input_output_handle: Arc<dyn AsyncBytesPartialEncoderTraits>,
         shard_shape: &[std::num::NonZeroU64],
         subchunk_shape: ChunkShape,
@@ -76,6 +82,8 @@ impl AsyncShardingPartialEncoder {
 
         let chunk_grid = subchunk_grid(shard_shape, &subchunk_shape)?;
         Ok(Self {
+            codec,
+            shard_shape: shard_shape.to_vec(),
             input_output_handle,
             subchunk_shape,
             chunk_grid,
@@ -314,19 +322,22 @@ impl AsyncArrayPartialDecoderTraits for AsyncShardingPartialEncoder {
         options: &CodecOptions,
         resources: &Resources,
     ) -> Result<ArrayBytes<'_>, CodecError> {
-        let handle: Arc<dyn AsyncBytesPartialDecoderTraits> = self.input_output_handle.clone();
-        let shard_index = self.shard_index.lock().await;
-        super::sharding_partial_decoder_async::partial_decode(
-            &handle,
+        let shard_index = self.shard_index.lock().await.clone();
+        let request = DecodeRequest {
+            indexer: PlanIndexer::Borrowed(indexer),
+            target: TaskTarget::Value,
+        };
+        let task = self.codec.clone().plan_decode_with_index(
+            ByteSource::external(),
+            &self.shard_shape,
             &self.chunk_grid,
-            &self.subchunk_shape,
-            &self.inner_codecs,
-            Some(shard_index.as_slice()),
-            indexer,
+            shard_index,
+            request,
             options,
-            resources,
+        )?;
+        expect_array_value(
+            driver::async_drive(task, &*self.input_output_handle, options, resources).await?,
         )
-        .await
     }
 
     fn supports_partial_decode(&self) -> bool {

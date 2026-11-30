@@ -1,7 +1,7 @@
 use std::num::NonZeroU64;
 use std::sync::Arc;
 
-use super::{VlenCodecConfiguration, VlenCodecConfigurationV0_1, vlen_partial_decoder};
+use super::{VlenCodecConfiguration, VlenCodecConfigurationV0_1};
 use crate::array::codec::BytesCodec;
 use crate::array::{
     ArrayBytes, BytesRepresentation, CodecChain, CodecChainBound, CowBytes, DataType, Endianness,
@@ -9,12 +9,9 @@ use crate::array::{
 };
 use zarrs_codec::{
     ArrayCodecTraits, ArrayToBytesCodecTraits, CodecCreateError, CodecError, CodecMetadataOptions,
-    CodecOptions, CodecSpecificOptions, CodecTraits, ComputeResources, PartialDecoderCapability,
-    PartialEncoderCapability, RecommendedConcurrency, Resources, SyncArrayPartialDecoderTraits,
-    SyncBytesPartialDecoderTraits, UnboundArrayToBytesCodecTraits,
+    CodecOptions, CodecSpecificOptions, CodecTraits, ComputeResources, PartialEncoderCapability,
+    RecommendedConcurrency, UnboundArrayToBytesCodecTraits,
 };
-#[cfg(feature = "async")]
-use zarrs_codec::{AsyncArrayPartialDecoderTraits, AsyncBytesPartialDecoderTraits};
 use zarrs_metadata::Configuration;
 use zarrs_metadata_ext::codec::vlen::{VlenIndexDataType, VlenIndexLocation};
 use zarrs_plugin::{ExtensionAliasesV3, ZarrVersion};
@@ -133,13 +130,6 @@ impl CodecTraits for VlenCodec {
             index_location: self.index_location,
         });
         Some(configuration.into())
-    }
-
-    fn partial_decoder_capability(&self) -> PartialDecoderCapability {
-        PartialDecoderCapability {
-            partial_read: false, // TODO: could read offsets first, ideally cached, then grab values as needed
-            partial_decode: false, // TODO
-        }
     }
 
     fn partial_encoder_capability(&self) -> PartialEncoderCapability {
@@ -310,43 +300,6 @@ impl ArrayToBytesCodecTraits for VlenCodecBound {
         )?;
         let array_bytes = ArrayBytes::new_vlen(bytes, offsets)?;
         Ok(array_bytes)
-    }
-
-    fn partial_decoder(
-        self: Arc<Self>,
-        input_handle: Arc<dyn SyncBytesPartialDecoderTraits>,
-        shape: &[NonZeroU64],
-        _options: &CodecOptions,
-        _resources: &Resources,
-    ) -> Result<Arc<dyn SyncArrayPartialDecoderTraits>, CodecError> {
-        Ok(Arc::new(vlen_partial_decoder::VlenPartialDecoder::new(
-            input_handle,
-            shape.to_vec(),
-            self.data_type.clone(),
-            self.fill_value.clone(),
-            self.index_codecs.clone(),
-            self.data_codecs.clone(),
-            self.index_location,
-        )))
-    }
-
-    #[cfg(feature = "async")]
-    async fn async_partial_decoder(
-        self: Arc<Self>,
-        input_handle: Arc<dyn AsyncBytesPartialDecoderTraits>,
-        shape: &[NonZeroU64],
-        _options: &CodecOptions,
-        _resources: &Resources,
-    ) -> Result<Arc<dyn AsyncArrayPartialDecoderTraits>, CodecError> {
-        Ok(Arc::new(vlen_partial_decoder::VlenPartialDecoder::new(
-            input_handle,
-            shape.to_vec(),
-            self.data_type.clone(),
-            self.fill_value.clone(),
-            self.index_codecs.clone(),
-            self.data_codecs.clone(),
-            self.index_location,
-        )))
     }
 
     fn encoded_representation(

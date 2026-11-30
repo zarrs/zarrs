@@ -228,8 +228,12 @@ fn codec_packbits(c: &mut Criterion) {
                 .expect("expected fixed data type")
                 .size()
         ]);
-        let codec = std::sync::Arc::new(
-            PackBitsCodec::new(PackBitsPaddingEncoding::FirstByte, None, last_bit).unwrap(),
+        let codec = zarrs::array::codec::CodecChain::new(
+            vec![],
+            std::sync::Arc::new(
+                PackBitsCodec::new(PackBitsPaddingEncoding::FirstByte, None, last_bit).unwrap(),
+            ),
+            vec![],
         )
         .with_context(
             data_type,

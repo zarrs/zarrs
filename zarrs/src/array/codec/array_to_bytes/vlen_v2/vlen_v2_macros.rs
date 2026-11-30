@@ -48,13 +48,11 @@ macro_rules! vlen_v2_codec {
         use std::sync::Arc;
         use std::sync::{LazyLock, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
-        #[cfg(feature = "async")]
-        use zarrs_codec::{AsyncArrayPartialDecoderTraits, AsyncBytesPartialDecoderTraits};
         use zarrs_codec::{
-            ArrayCodecTraits, SyncArrayPartialDecoderTraits, SyncArrayPartialEncoderTraits,
-            ArrayToBytesCodecTraits, SyncBytesPartialDecoderTraits, SyncBytesPartialEncoderTraits,
+            ArrayCodecTraits, SyncArrayPartialEncoderTraits,
+            ArrayToBytesCodecTraits, SyncBytesPartialEncoderTraits,
             CodecCreateError, CodecError, CodecMetadataOptions, CodecOptions, CodecTraits,
-            ComputeResources, PartialDecoderCapability, PartialEncoderCapability,
+            ComputeResources, PartialEncoderCapability,
             RecommendedConcurrency, Resources, UnboundArrayToBytesCodecTraits,
         };
         use crate::array::{
@@ -104,10 +102,6 @@ macro_rules! vlen_v2_codec {
                 options: &CodecMetadataOptions,
             ) -> Option<Configuration> {
                 self.inner.configuration(version, options)
-            }
-
-            fn partial_decoder_capability(&self) -> PartialDecoderCapability {
-                self.inner.partial_decoder_capability()
             }
 
             fn partial_encoder_capability(&self) -> PartialEncoderCapability {
@@ -198,16 +192,6 @@ macro_rules! vlen_v2_codec {
                 self.inner.decode(bytes, shape, options, resources)
             }
 
-            fn partial_decoder(
-                self: Arc<Self>,
-                input_handle: Arc<dyn SyncBytesPartialDecoderTraits>,
-                shape: &[std::num::NonZeroU64],
-                options: &CodecOptions,
-                resources: &Resources,
-            ) -> Result<Arc<dyn SyncArrayPartialDecoderTraits>, CodecError> {
-                self.inner.clone().partial_decoder(input_handle, shape, options, resources)
-            }
-
             fn partial_encoder(
                 self: Arc<Self>,
                 input_output_handle: Arc<dyn SyncBytesPartialEncoderTraits>,
@@ -216,20 +200,6 @@ macro_rules! vlen_v2_codec {
                 resources: &Resources,
             ) -> Result<Arc<dyn SyncArrayPartialEncoderTraits>, CodecError> {
                 self.inner.clone().partial_encoder(input_output_handle, shape, options, resources)
-            }
-
-            #[cfg(feature = "async")]
-            async fn async_partial_decoder(
-                self: Arc<Self>,
-                input_handle: Arc<dyn AsyncBytesPartialDecoderTraits>,
-                shape: &[std::num::NonZeroU64],
-                options: &CodecOptions,
-                resources: &Resources,
-            ) -> Result<Arc<dyn AsyncArrayPartialDecoderTraits>, CodecError> {
-                self.inner
-                    .clone()
-                    .async_partial_decoder(input_handle, shape, options, resources)
-                    .await
             }
 
             fn encoded_representation(

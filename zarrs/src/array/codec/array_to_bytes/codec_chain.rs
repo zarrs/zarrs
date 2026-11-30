@@ -19,8 +19,8 @@ use zarrs_codec::{
     ArrayToBytesCodecSubchunkingTraits, ArrayToBytesCodecTraits, BytesDecodeInput,
     BytesDecodeSource, BytesToBytesCodecTraits, ChunkGridDecoded, ChunkGridDecodedRef,
     ChunkGridEncoded, Codec, CodecCreateError, CodecError, CodecMetadataOptions, CodecOptions,
-    CodecSpecificOptions, CodecTraits, ComputeResources, PartialDecoderCapability,
-    PartialEncoderCapability, RecommendedConcurrency, Resources, SyncArrayPartialDecoderTraits,
+    CodecSpecificOptions, CodecTraits, ComputeResources, PartialEncoderCapability,
+    RecommendedConcurrency, Resources, SyncArrayPartialDecoderTraits,
     SyncArrayPartialEncoderTraits, SyncBytesPartialDecoderTraits, SyncBytesPartialEncoderTraits,
     UnboundArrayToArrayCodecTraits, UnboundArrayToBytesCodecTraits, decode_into_array_bytes_target,
 };
@@ -897,6 +897,52 @@ impl CodecChainBound {
         })
     }
 
+    /// Initialise a synchronous partial decoder for chunks of `shape` backed by `input_handle`.
+    ///
+    /// # Errors
+    /// Returns a [`CodecError`] if preparation fails.
+    pub fn partial_decoder(
+        self: Arc<Self>,
+        input_handle: Arc<dyn SyncBytesPartialDecoderTraits>,
+        shape: &[NonZeroU64],
+        options: &CodecOptions,
+        resources: &Resources,
+    ) -> Result<Arc<dyn SyncArrayPartialDecoderTraits>, CodecError> {
+        Ok(Arc::new(
+            crate::array::codec::planned_partial_decoder::PlannedArrayPartialDecoder::prepare_sync(
+                self,
+                input_handle,
+                shape,
+                options,
+                resources,
+            )?,
+        ))
+    }
+
+    /// Initialise an asynchronous partial decoder for chunks of `shape` backed by `input_handle`.
+    ///
+    /// # Errors
+    /// Returns a [`CodecError`] if preparation fails.
+    #[cfg(feature = "async")]
+    pub async fn async_partial_decoder(
+        self: Arc<Self>,
+        input_handle: Arc<dyn AsyncBytesPartialDecoderTraits>,
+        shape: &[NonZeroU64],
+        options: &CodecOptions,
+        resources: &Resources,
+    ) -> Result<Arc<dyn AsyncArrayPartialDecoderTraits>, CodecError> {
+        Ok(Arc::new(
+            crate::array::codec::planned_partial_decoder::PlannedArrayPartialDecoder::prepare_async(
+                self,
+                input_handle,
+                shape,
+                options,
+                resources,
+            )
+            .await?,
+        ))
+    }
+
     #[cfg(test)]
     pub(crate) fn from_bound_for_test(
         array_to_array: Vec<Arc<dyn ArrayToArrayCodecTraits>>,
@@ -928,29 +974,6 @@ impl CodecTraits for CodecChain {
         _options: &CodecMetadataOptions,
     ) -> Option<Configuration> {
         None
-    }
-
-    fn partial_decoder_capability(&self) -> PartialDecoderCapability {
-        // All codecs in the chain must support partial decoding capabilities
-        itertools::chain!(
-            self.array_to_array
-                .iter()
-                .map(|codec| codec.partial_decoder_capability()),
-            std::iter::once(&self.array_to_bytes).map(|codec| codec.partial_decoder_capability()),
-            self.bytes_to_bytes
-                .iter()
-                .map(|codec| codec.partial_decoder_capability())
-        )
-        .fold(
-            PartialDecoderCapability {
-                partial_read: true,
-                partial_decode: true,
-            },
-            |acc, capability| PartialDecoderCapability {
-                partial_read: acc.partial_read && capability.partial_read,
-                partial_decode: acc.partial_decode && capability.partial_decode,
-            },
-        )
     }
 
     fn partial_encoder_capability(&self) -> PartialEncoderCapability {
@@ -1216,24 +1239,6 @@ impl ArrayToBytesCodecTraits for CodecChainBound {
         }
     }
 
-    fn partial_decoder(
-        self: Arc<Self>,
-        input_handle: Arc<dyn SyncBytesPartialDecoderTraits>,
-        shape: &[NonZeroU64],
-        options: &CodecOptions,
-        resources: &Resources,
-    ) -> Result<Arc<dyn SyncArrayPartialDecoderTraits>, CodecError> {
-        Ok(Arc::new(
-            crate::array::codec::planned_partial_decoder::PlannedArrayPartialDecoder::prepare_sync(
-                self,
-                input_handle,
-                shape,
-                options,
-                resources,
-            )?,
-        ))
-    }
-
     fn partial_encoder(
         self: Arc<Self>,
         mut input_output_handle: Arc<dyn SyncBytesPartialEncoderTraits>,
@@ -1273,26 +1278,6 @@ impl ArrayToBytesCodecTraits for CodecChainBound {
         }
 
         Ok(input_output_handle)
-    }
-
-    #[cfg(feature = "async")]
-    async fn async_partial_decoder(
-        self: Arc<Self>,
-        input_handle: Arc<dyn AsyncBytesPartialDecoderTraits>,
-        shape: &[NonZeroU64],
-        options: &CodecOptions,
-        resources: &Resources,
-    ) -> Result<Arc<dyn AsyncArrayPartialDecoderTraits>, CodecError> {
-        Ok(Arc::new(
-            crate::array::codec::planned_partial_decoder::PlannedArrayPartialDecoder::prepare_async(
-                self,
-                input_handle,
-                shape,
-                options,
-                resources,
-            )
-            .await?,
-        ))
     }
 
     #[cfg(feature = "async")]
@@ -1695,13 +1680,6 @@ mod tests {
             None
         }
 
-        fn partial_decoder_capability(&self) -> PartialDecoderCapability {
-            PartialDecoderCapability {
-                partial_read: false,
-                partial_decode: false,
-            }
-        }
-
         fn partial_encoder_capability(&self) -> PartialEncoderCapability {
             PartialEncoderCapability {
                 partial_encode: false,
@@ -1761,22 +1739,6 @@ mod tests {
             Ok(CowBytes::from(
                 encoded_value[..encoded_value.len() - 1].to_vec(),
             ))
-        }
-
-        fn partial_decoder(
-            self: Arc<Self>,
-            input_handle: Arc<dyn SyncBytesPartialDecoderTraits>,
-            decoded_representation: &BytesRepresentation,
-            _options: &CodecOptions,
-            _resources: &Resources,
-        ) -> Result<Arc<dyn SyncBytesPartialDecoderTraits>, CodecError> {
-            if decoded_representation != &self.expected_decoded_representation {
-                return Err(CodecError::Other(format!(
-                    "wrong decoded representation: expected {:?}, got {:?}",
-                    self.expected_decoded_representation, decoded_representation
-                )));
-            }
-            Ok(input_handle)
         }
     }
 

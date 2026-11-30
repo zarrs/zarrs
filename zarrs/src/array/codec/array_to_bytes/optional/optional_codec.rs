@@ -17,8 +17,8 @@ use crate::array::{
 use zarrs_codec::{
     ArrayBytesMask, ArrayCodecTraits, ArrayToBytesCodecTraits, CodecCreateError, CodecError,
     CodecMetadataOptions, CodecOptions, CodecSpecificOptions, CodecTraits, ComputeResources,
-    InvalidBytesLengthError, PartialDecoderCapability, PartialEncoderCapability,
-    RecommendedConcurrency, UnboundArrayToBytesCodecTraits,
+    InvalidBytesLengthError, PartialEncoderCapability, RecommendedConcurrency,
+    UnboundArrayToBytesCodecTraits,
 };
 use zarrs_metadata::Configuration;
 
@@ -271,14 +271,6 @@ impl CodecTraits for OptionalCodec {
             data_codecs: self.data_codecs.create_metadatas(options),
         });
         Some(configuration.into())
-    }
-
-    fn partial_decoder_capability(&self) -> PartialDecoderCapability {
-        // For now, disable partial decoding
-        PartialDecoderCapability {
-            partial_read: false,
-            partial_decode: false,
-        }
     }
 
     fn partial_encoder_capability(&self) -> PartialEncoderCapability {

@@ -31,23 +31,23 @@ use std::sync::Arc;
 use zarrs_chunk_grid::{ArrayIndices, ArraySubset, ChunkGrid};
 
 use zarrs_chunk_grid::ChunkGridCreateError;
+#[cfg(feature = "async")]
+use zarrs_codec::AsyncArrayPartialEncoderTraits;
 use zarrs_codec::{
     ArrayBytes, ArrayBytesTarget, ArrayCodecTraits, ArrayToArrayCodecGeometryTraits,
     ArrayToArrayCodecTraits, ArrayToBytesCodecTraits, BytesDecodeInput, ChunkGridDecoded,
     ChunkGridDecodedRef, ChunkGridEncoded, ChunkGridEncodedRef, Codec, CodecCreateError,
     CodecError, CodecMetadataOptions, CodecOptions, CodecPluginV2, CodecPluginV3,
     CodecSpecificOptions, CodecTraits, CodecTraitsV2, CodecTraitsV3, ComputeResources,
-    PartialDecoderCapability, PartialEncoderCapability, RecommendedConcurrency, Resources,
-    SyncArrayPartialDecoderTraits, SyncArrayPartialEncoderTraits, UnboundArrayToArrayCodecTraits,
+    PartialEncoderCapability, RecommendedConcurrency, Resources, SyncArrayPartialEncoderTraits,
+    UnboundArrayToArrayCodecTraits,
 };
-#[cfg(feature = "async")]
-use zarrs_codec::{AsyncArrayPartialDecoderTraits, AsyncArrayPartialEncoderTraits};
 use zarrs_metadata::Configuration;
 use zarrs_metadata::v2::MetadataV2;
 use zarrs_metadata::v3::MetadataV3;
 use zarrs_plugin::ZarrVersion;
 
-use numcodecs_packbits_partial::{NumcodecsPackBitsPartial, NumcodecsPackBitsPartialDecoder};
+use numcodecs_packbits_partial::NumcodecsPackBitsPartial;
 
 use crate::array::codec::array_to_bytes::packbits::{
     PackBitsBitOrder, PackBitsCodec, PackBitsCodecBound,
@@ -111,13 +111,6 @@ impl CodecTraits for NumcodecsPackBitsCodec {
         _options: &CodecMetadataOptions,
     ) -> Option<Configuration> {
         Some(Configuration::default())
-    }
-
-    fn partial_decoder_capability(&self) -> PartialDecoderCapability {
-        PartialDecoderCapability {
-            partial_read: true,
-            partial_decode: true,
-        }
     }
 
     fn partial_encoder_capability(&self) -> PartialEncoderCapability {
@@ -378,26 +371,6 @@ impl ArrayToArrayCodecTraits for NumcodecsPackBitsCodecBound {
         ))
     }
 
-    fn partial_decoder(
-        self: Arc<Self>,
-        input_handle: Arc<dyn SyncArrayPartialDecoderTraits>,
-        shape: &[NonZeroU64],
-        options: &CodecOptions,
-        resources: &Resources,
-    ) -> Result<Arc<dyn SyncArrayPartialDecoderTraits>, CodecError> {
-        let packed_handle = self.packed_handle(input_handle.clone(), shape)?;
-        let inner =
-            self.packbits
-                .clone()
-                .partial_decoder(packed_handle, shape, options, resources)?;
-        Ok(Arc::new(NumcodecsPackBitsPartialDecoder::new(
-            input_handle,
-            shape.to_vec(),
-            self,
-            inner,
-        )))
-    }
-
     fn partial_encoder(
         self: Arc<Self>,
         input_handle: Arc<dyn SyncArrayPartialEncoderTraits>,
@@ -409,28 +382,6 @@ impl ArrayToArrayCodecTraits for NumcodecsPackBitsCodecBound {
         self.packbits
             .clone()
             .partial_encoder(input_handle, shape, options, resources)
-    }
-
-    #[cfg(feature = "async")]
-    async fn async_partial_decoder(
-        self: Arc<Self>,
-        input_handle: Arc<dyn AsyncArrayPartialDecoderTraits>,
-        shape: &[NonZeroU64],
-        options: &CodecOptions,
-        resources: &Resources,
-    ) -> Result<Arc<dyn AsyncArrayPartialDecoderTraits>, CodecError> {
-        let packed_handle = self.packed_handle(input_handle.clone(), shape)?;
-        let inner = self
-            .packbits
-            .clone()
-            .async_partial_decoder(packed_handle, shape, options, resources)
-            .await?;
-        Ok(Arc::new(NumcodecsPackBitsPartialDecoder::new(
-            input_handle,
-            shape.to_vec(),
-            self,
-            inner,
-        )))
     }
 
     #[cfg(feature = "async")]

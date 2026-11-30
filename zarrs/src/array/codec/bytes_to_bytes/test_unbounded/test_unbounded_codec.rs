@@ -2,14 +2,10 @@ use std::sync::Arc;
 
 use zarrs_plugin::ZarrVersion;
 
-use super::test_unbounded_partial_decoder;
 use crate::array::{BytesRepresentation, CowBytes};
-#[cfg(feature = "async")]
-use zarrs_codec::AsyncBytesPartialDecoderTraits;
 use zarrs_codec::{
     BytesToBytesCodecTraits, CodecError, CodecMetadataOptions, CodecOptions, CodecTraits,
-    ComputeResources, PartialDecoderCapability, PartialEncoderCapability, RecommendedConcurrency,
-    Resources, SyncBytesPartialDecoderTraits,
+    ComputeResources, PartialEncoderCapability, RecommendedConcurrency,
 };
 use zarrs_metadata::Configuration;
 
@@ -43,13 +39,6 @@ impl CodecTraits for TestUnboundedCodec {
         _options: &CodecMetadataOptions,
     ) -> Option<Configuration> {
         None
-    }
-
-    fn partial_decoder_capability(&self) -> PartialDecoderCapability {
-        PartialDecoderCapability {
-            partial_read: false,
-            partial_decode: true,
-        }
     }
 
     fn partial_encoder_capability(&self) -> PartialEncoderCapability {
@@ -90,31 +79,6 @@ impl BytesToBytesCodecTraits for TestUnboundedCodec {
         _resources: &ComputeResources,
     ) -> Result<CowBytes<'a>, CodecError> {
         Ok(encoded_value)
-    }
-
-    fn partial_decoder(
-        self: Arc<Self>,
-        r: Arc<dyn SyncBytesPartialDecoderTraits>,
-        _decoded_representation: &BytesRepresentation,
-        _options: &CodecOptions,
-        _resources: &Resources,
-    ) -> Result<Arc<dyn SyncBytesPartialDecoderTraits>, CodecError> {
-        Ok(Arc::new(
-            test_unbounded_partial_decoder::TestUnboundedPartialDecoder::new(r),
-        ))
-    }
-
-    #[cfg(feature = "async")]
-    async fn async_partial_decoder(
-        self: Arc<Self>,
-        r: Arc<dyn AsyncBytesPartialDecoderTraits>,
-        _decoded_representation: &BytesRepresentation,
-        _options: &CodecOptions,
-        _resources: &Resources,
-    ) -> Result<Arc<dyn AsyncBytesPartialDecoderTraits>, CodecError> {
-        Ok(Arc::new(
-            test_unbounded_partial_decoder::TestUnboundedPartialDecoder::new(r),
-        ))
     }
 
     fn encoded_representation(

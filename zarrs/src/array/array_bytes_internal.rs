@@ -1,13 +1,12 @@
 //! Internal utilities for handling array bytes.
 
-use std::num::NonZeroU64;
 use std::sync::Arc;
 
 use itertools::Itertools;
 use unsafe_cell_slice::UnsafeCellSlice;
 
 use super::iterators::ContiguousLinearisedIndices;
-use super::{ArrayIndices, ArraySubset, DataType, ElementOrder, Indexer, IndexerError};
+use super::{ArrayIndices, ArraySubset, DataType, ElementOrder, IndexerError};
 use zarrs_codec::{
     ArrayBytes, ArrayBytesFixedDisjointView, ArrayBytesMask, ArrayBytesOffsets,
     ArrayBytesOffsetsCreateError, ArrayBytesTarget, ArrayBytesVariableLength, CodecError,
@@ -406,42 +405,6 @@ pub(crate) fn merge_cached_chunks(
         .map(|(bytes, subset)| (Arc::unwrap_or_clone(bytes), subset))
         .collect();
     merge_chunks(chunk_bytes_and_subsets, array_shape, data_type)
-}
-
-/// Extract decoded variable-length regions from bytes and offsets using an indexer.
-///
-/// # Errors
-/// Returns a [`CodecError`] if the indexer is incompatible with the array shape.
-///
-/// # Panics
-/// Panics if indices in the indexer exceed [`usize::MAX`].
-pub(crate) fn extract_decoded_regions_vlen<'a>(
-    bytes: &[u8],
-    offsets: &ArrayBytesOffsets,
-    indexer: &dyn Indexer,
-    array_shape: &[NonZeroU64],
-) -> Result<ArrayBytesVariableLength<'a>, CodecError> {
-    let indices = indexer.iter_linearised_indices(bytemuck::must_cast_slice(array_shape))?;
-    let indices: Vec<_> = indices.into_iter().collect();
-    let mut region_bytes_len = 0;
-    for index in &indices {
-        let index = usize::try_from(*index).unwrap();
-        region_bytes_len += offsets.element_range(index).len();
-    }
-    let mut region_offsets = Vec::with_capacity(usize::try_from(indexer.len() + 1).unwrap());
-    let mut region_bytes = Vec::with_capacity(region_bytes_len);
-    for index in &indices {
-        region_offsets.push(region_bytes.len());
-        let index = usize::try_from(*index).unwrap();
-        region_bytes.extend_from_slice(&bytes[offsets.element_range(index)]);
-    }
-    region_offsets.push(region_bytes.len());
-    let region_offsets = offsets_from_usize(region_offsets).unwrap();
-    let array_bytes = unsafe {
-        // SAFETY: The last offset is equal to the length of the bytes
-        ArrayBytesVariableLength::new_unchecked(region_bytes, region_offsets)
-    };
-    Ok(array_bytes)
 }
 
 #[cfg(test)]

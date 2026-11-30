@@ -988,6 +988,48 @@ impl ShardingCodecBound {
         ))
     }
 
+    /// Plan a partial decode using an already-loaded shard index (used by partial encoders).
+    pub(super) fn plan_decode_with_index<'a>(
+        self: Arc<Self>,
+        source: ByteSource<'a>,
+        shape: &[NonZeroU64],
+        subchunk_grid: &RegularBoundedChunkGrid,
+        shard_index: Vec<u64>,
+        request: DecodeRequest<'a>,
+        options: &CodecOptions,
+    ) -> Result<Task<'a>, CodecError> {
+        request.indexer.validate(shape)?;
+        let expected_elements = request.indexer.len();
+        if let TaskTarget::Into(ref target) = request.target
+            && target.num_elements() != expected_elements
+        {
+            return Err(InvalidNumberOfElementsError::new(
+                target.num_elements(),
+                expected_elements,
+            )
+            .into());
+        }
+        if expected_elements == 0 {
+            return Ok(Task::ready(place_fill_value(
+                self.data_type(),
+                &self.fill_value,
+                request,
+            )?));
+        }
+        let index_shape = sharding_index_shape_small(shape, &self.subchunk_shape)?;
+        let index_encoded_size = compute_index_encoded_size(&self.index_codecs, &index_shape)?;
+        let outcome = self.plan_subchunks(
+            source,
+            shape,
+            ShardIndex::Owned(shard_index),
+            index_encoded_size,
+            subchunk_grid,
+            request,
+            options,
+        )?;
+        Ok(Task::ready(outcome))
+    }
+
     /// Single-subchunk subset fast path: returns the subchunk's [`Task`] directly without
     /// allocating `Arc<dyn IndexedTasks>` or `SubdividedTarget`.
     #[expect(clippy::too_many_arguments)]

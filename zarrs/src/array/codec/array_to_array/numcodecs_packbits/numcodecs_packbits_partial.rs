@@ -3,21 +3,19 @@
 use std::sync::Arc;
 
 use zarrs_codec::{
-    ArrayBytes, ArrayBytesTarget, ArrayToArrayCodecGeometryTraits, CodecError, CodecOptions,
-    CowBytes, InvalidBytesLengthError, Resources, SyncArrayPartialDecoderSubchunkingTraits,
+    ArrayBytes, CodecError, CodecOptions, CowBytes, InvalidBytesLengthError, Resources,
     SyncArrayPartialDecoderTraits, SyncArrayPartialEncoderTraits, SyncBytesPartialDecoderTraits,
     SyncBytesPartialEncoderTraits,
 };
 #[cfg(feature = "async")]
 use zarrs_codec::{
-    AsyncArrayPartialDecoderSubchunkingTraits, AsyncArrayPartialDecoderTraits,
-    AsyncArrayPartialEncoderTraits, AsyncBytesPartialDecoderTraits, AsyncBytesPartialEncoderTraits,
+    AsyncArrayPartialDecoderTraits, AsyncArrayPartialEncoderTraits, AsyncBytesPartialDecoderTraits,
+    AsyncBytesPartialEncoderTraits,
 };
 use zarrs_storage::byte_range::{ByteRange, ByteRangeIterator, InvalidByteRangeError};
 use zarrs_storage::{OffsetBytesIterator, StorageError};
 
-use super::NumcodecsPackBitsCodecBound;
-use crate::array::{ArraySubset, ChunkGrid, ChunkShape, DataType, Indexer};
+use crate::array::ArraySubset;
 
 pub(super) struct NumcodecsPackBitsPartial<T: ?Sized> {
     input_handle: Arc<T>,
@@ -245,149 +243,5 @@ impl<T: AsyncArrayPartialEncoderTraits + ?Sized> AsyncBytesPartialEncoderTraits
 
     fn supports_partial_encode(&self) -> bool {
         self.input_handle.supports_partial_encode()
-    }
-}
-
-pub(super) struct NumcodecsPackBitsPartialDecoder<T: ?Sized, D: ?Sized> {
-    input_handle: Arc<T>,
-    decoded_shape: ChunkShape,
-    codec: Arc<NumcodecsPackBitsCodecBound>,
-    inner: Arc<D>,
-}
-
-impl<T: ?Sized, D: ?Sized> NumcodecsPackBitsPartialDecoder<T, D> {
-    pub(super) fn new(
-        input_handle: Arc<T>,
-        decoded_shape: ChunkShape,
-        codec: Arc<NumcodecsPackBitsCodecBound>,
-        inner: Arc<D>,
-    ) -> Self {
-        Self {
-            input_handle,
-            decoded_shape,
-            codec,
-            inner,
-        }
-    }
-}
-
-impl<
-    T: SyncArrayPartialDecoderSubchunkingTraits + ?Sized,
-    D: SyncArrayPartialDecoderTraits + ?Sized,
-> SyncArrayPartialDecoderSubchunkingTraits for NumcodecsPackBitsPartialDecoder<T, D>
-{
-    fn local_subchunk_grids(
-        &self,
-        options: &CodecOptions,
-        resources: &Resources,
-    ) -> Result<Vec<Option<ChunkGrid>>, CodecError> {
-        self.codec.decoded_local_subchunk_grids(
-            &self.decoded_shape,
-            self.input_handle.local_subchunk_grids(options, resources)?,
-        )
-    }
-}
-
-impl<T: SyncArrayPartialDecoderTraits + ?Sized, D: SyncArrayPartialDecoderTraits + ?Sized>
-    SyncArrayPartialDecoderTraits for NumcodecsPackBitsPartialDecoder<T, D>
-{
-    fn data_type(&self) -> &DataType {
-        self.inner.data_type()
-    }
-
-    fn exists(&self) -> Result<bool, StorageError> {
-        self.inner.exists()
-    }
-
-    fn size_held(&self) -> usize {
-        self.inner.size_held()
-    }
-
-    fn partial_decode(
-        &self,
-        indexer: &dyn Indexer,
-        options: &CodecOptions,
-        resources: &Resources,
-    ) -> Result<ArrayBytes<'_>, CodecError> {
-        self.inner.partial_decode(indexer, options, resources)
-    }
-
-    fn partial_decode_into(
-        &self,
-        indexer: &dyn Indexer,
-        output_target: &mut ArrayBytesTarget<'_>,
-        options: &CodecOptions,
-        resources: &Resources,
-    ) -> Result<(), CodecError> {
-        self.inner
-            .partial_decode_into(indexer, output_target, options, resources)
-    }
-
-    fn supports_partial_decode(&self) -> bool {
-        self.inner.supports_partial_decode()
-    }
-}
-
-#[cfg(feature = "async")]
-#[maybe_send_sync::async_trait]
-impl<
-    T: AsyncArrayPartialDecoderSubchunkingTraits + ?Sized,
-    D: AsyncArrayPartialDecoderTraits + ?Sized,
-> AsyncArrayPartialDecoderSubchunkingTraits for NumcodecsPackBitsPartialDecoder<T, D>
-{
-    async fn local_subchunk_grids(
-        &self,
-        options: &CodecOptions,
-        resources: &Resources,
-    ) -> Result<Vec<Option<ChunkGrid>>, CodecError> {
-        self.codec.decoded_local_subchunk_grids(
-            &self.decoded_shape,
-            self.input_handle
-                .local_subchunk_grids(options, resources)
-                .await?,
-        )
-    }
-}
-
-#[cfg(feature = "async")]
-#[maybe_send_sync::async_trait]
-impl<T: AsyncArrayPartialDecoderTraits + ?Sized, D: AsyncArrayPartialDecoderTraits + ?Sized>
-    AsyncArrayPartialDecoderTraits for NumcodecsPackBitsPartialDecoder<T, D>
-{
-    fn data_type(&self) -> &DataType {
-        self.inner.data_type()
-    }
-
-    async fn exists(&self) -> Result<bool, StorageError> {
-        self.inner.exists().await
-    }
-
-    fn size_held(&self) -> usize {
-        self.inner.size_held()
-    }
-
-    async fn partial_decode<'a>(
-        &'a self,
-        indexer: &dyn Indexer,
-        options: &CodecOptions,
-        resources: &Resources,
-    ) -> Result<ArrayBytes<'a>, CodecError> {
-        self.inner.partial_decode(indexer, options, resources).await
-    }
-
-    async fn partial_decode_into(
-        &self,
-        indexer: &dyn Indexer,
-        output_target: &mut ArrayBytesTarget<'_>,
-        options: &CodecOptions,
-        resources: &Resources,
-    ) -> Result<(), CodecError> {
-        self.inner
-            .partial_decode_into(indexer, output_target, options, resources)
-            .await
-    }
-
-    fn supports_partial_decode(&self) -> bool {
-        self.inner.supports_partial_decode()
     }
 }

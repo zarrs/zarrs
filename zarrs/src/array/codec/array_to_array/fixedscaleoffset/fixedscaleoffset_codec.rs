@@ -14,9 +14,8 @@ use zarrs_codec::{
     ArrayBytes, ArrayBytesFixedDisjointView, ArrayBytesTarget, ArrayCodecTraits,
     ArrayToArrayCodecGeometryIdentityTraits, ArrayToArrayCodecTraits, CodecCreateError, CodecError,
     CodecMetadataOptions, CodecOptions, CodecSpecificOptions, CodecTraits, ComputeResources,
-    ExpectedOptionalBytesError, InvalidBytesLengthError, PartialDecoderCapability,
-    PartialEncoderCapability, RecommendedConcurrency, UnboundArrayToArrayCodecTraits,
-    decode_into_array_bytes_target,
+    ExpectedOptionalBytesError, InvalidBytesLengthError, PartialEncoderCapability,
+    RecommendedConcurrency, UnboundArrayToArrayCodecTraits, decode_into_array_bytes_target,
 };
 use zarrs_metadata::Configuration;
 use zarrs_metadata::v2::DataTypeMetadataV2;
@@ -144,14 +143,6 @@ impl CodecTraits for FixedScaleOffsetCodec {
             },
         );
         Some(configuration.into())
-    }
-
-    fn partial_decoder_capability(&self) -> PartialDecoderCapability {
-        // NOTE: the default array-to-array partial decoder supports partial read/decode
-        PartialDecoderCapability {
-            partial_read: true,
-            partial_decode: true,
-        }
     }
 
     fn partial_encoder_capability(&self) -> PartialEncoderCapability {

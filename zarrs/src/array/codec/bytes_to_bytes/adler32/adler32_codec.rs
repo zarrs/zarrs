@@ -5,15 +5,10 @@ use zarrs_plugin::ZarrVersion;
 
 use super::{Adler32CodecConfiguration, Adler32CodecConfigurationV1, CHECKSUM_SIZE};
 use crate::array::codec::bytes_to_bytes::into_owned_with_spare_capacity;
-use crate::array::codec::bytes_to_bytes::strip_prefix_partial_decoder::StripPrefixPartialDecoder;
-use crate::array::codec::bytes_to_bytes::strip_suffix_partial_decoder::StripSuffixPartialDecoder;
 use crate::array::{BytesRepresentation, CowBytes};
-#[cfg(feature = "async")]
-use zarrs_codec::AsyncBytesPartialDecoderTraits;
 use zarrs_codec::{
     BytesToBytesCodecTraits, CodecError, CodecMetadataOptions, CodecOptions, CodecTraits,
-    ComputeResources, PartialDecoderCapability, PartialEncoderCapability, RecommendedConcurrency,
-    Resources, SyncBytesPartialDecoderTraits,
+    ComputeResources, PartialEncoderCapability, RecommendedConcurrency,
 };
 use zarrs_metadata::Configuration;
 use zarrs_metadata_ext::codec::adler32::Adler32CodecConfigurationChecksumLocation;
@@ -59,13 +54,6 @@ impl CodecTraits for Adler32Codec {
             location: self.location,
         });
         Some(configuration.into())
-    }
-
-    fn partial_decoder_capability(&self) -> PartialDecoderCapability {
-        PartialDecoderCapability {
-            partial_read: false,   // TODO
-            partial_decode: false, // TODO
-        }
     }
 
     fn partial_encoder_capability(&self) -> PartialEncoderCapability {
@@ -170,41 +158,6 @@ impl BytesToBytesCodecTraits for Adler32Codec {
             Err(CodecError::Other(
                 "adler32 decoder expects a 32 bit input".to_string(),
             ))
-        }
-    }
-
-    fn partial_decoder(
-        self: Arc<Self>,
-        input_handle: Arc<dyn SyncBytesPartialDecoderTraits>,
-        _decoded_representation: &BytesRepresentation,
-        _options: &CodecOptions,
-        _resources: &Resources,
-    ) -> Result<Arc<dyn SyncBytesPartialDecoderTraits>, CodecError> {
-        match self.location {
-            Adler32CodecConfigurationChecksumLocation::Start => Ok(Arc::new(
-                StripPrefixPartialDecoder::new(input_handle, CHECKSUM_SIZE),
-            )),
-            Adler32CodecConfigurationChecksumLocation::End => Ok(Arc::new(
-                StripSuffixPartialDecoder::new(input_handle, CHECKSUM_SIZE),
-            )),
-        }
-    }
-
-    #[cfg(feature = "async")]
-    async fn async_partial_decoder(
-        self: Arc<Self>,
-        input_handle: Arc<dyn AsyncBytesPartialDecoderTraits>,
-        _decoded_representation: &BytesRepresentation,
-        _options: &CodecOptions,
-        _resources: &Resources,
-    ) -> Result<Arc<dyn AsyncBytesPartialDecoderTraits>, CodecError> {
-        match self.location {
-            Adler32CodecConfigurationChecksumLocation::Start => Ok(Arc::new(
-                StripPrefixPartialDecoder::new(input_handle, CHECKSUM_SIZE),
-            )),
-            Adler32CodecConfigurationChecksumLocation::End => Ok(Arc::new(
-                StripSuffixPartialDecoder::new(input_handle, CHECKSUM_SIZE),
-            )),
         }
     }
 

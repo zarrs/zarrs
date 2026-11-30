@@ -12,15 +12,15 @@ use crate::array::chunk_grid::{ChunkEdgeLengths, RectilinearChunkGrid};
 use crate::array::{
     ArrayBytes, ArrayIndices, ArraySubset, ChunkGrid, ChunkShape, DataType, FillValue,
 };
+#[cfg(feature = "async")]
+use zarrs_codec::AsyncArrayPartialEncoderTraits;
 use zarrs_codec::{
     ArrayBytesTarget, ArrayCodecTraits, ArrayToArrayCodecTraits, ChunkGridDecoded,
     ChunkGridDecodedRef, ChunkGridEncoded, ChunkGridEncodedRef, CodecCreateError, CodecError,
     CodecMetadataOptions, CodecOptions, CodecSpecificOptions, CodecTraits, ComputeResources,
-    PartialDecoderCapability, PartialEncoderCapability, RecommendedConcurrency, Resources,
-    SyncArrayPartialDecoderTraits, SyncArrayPartialEncoderTraits, UnboundArrayToArrayCodecTraits,
+    PartialEncoderCapability, RecommendedConcurrency, Resources, SyncArrayPartialEncoderTraits,
+    UnboundArrayToArrayCodecTraits,
 };
-#[cfg(feature = "async")]
-use zarrs_codec::{AsyncArrayPartialDecoderTraits, AsyncArrayPartialEncoderTraits};
 use zarrs_metadata::Configuration;
 use zarrs_metadata_ext::codec::transpose::TransposeCodecConfigurationV1;
 
@@ -86,13 +86,6 @@ impl CodecTraits for TransposeCodec {
             order: self.order.clone(),
         });
         Some(configuration.into())
-    }
-
-    fn partial_decoder_capability(&self) -> PartialDecoderCapability {
-        PartialDecoderCapability {
-            partial_read: true,
-            partial_decode: true,
-        }
     }
 
     fn partial_encoder_capability(&self) -> PartialEncoderCapability {
@@ -384,24 +377,6 @@ impl ArrayToArrayCodecTraits for TransposeCodecBound {
         }
     }
 
-    fn partial_decoder(
-        self: Arc<Self>,
-        input_handle: Arc<dyn SyncArrayPartialDecoderTraits>,
-        shape: &[NonZeroU64],
-        _options: &CodecOptions,
-        _resources: &Resources,
-    ) -> Result<Arc<dyn SyncArrayPartialDecoderTraits>, CodecError> {
-        Ok(Arc::new(
-            super::transpose_codec_partial::TransposeCodecPartial::new(
-                self.clone(),
-                input_handle,
-                shape,
-                &self.data_type,
-                self.order.0.clone(),
-            ),
-        ))
-    }
-
     fn partial_encoder(
         self: Arc<Self>,
         input_output_handle: Arc<dyn SyncArrayPartialEncoderTraits>,
@@ -413,25 +388,6 @@ impl ArrayToArrayCodecTraits for TransposeCodecBound {
             super::transpose_codec_partial::TransposeCodecPartial::new(
                 self.clone(),
                 input_output_handle,
-                shape,
-                &self.data_type,
-                self.order.0.clone(),
-            ),
-        ))
-    }
-
-    #[cfg(feature = "async")]
-    async fn async_partial_decoder(
-        self: Arc<Self>,
-        input_handle: Arc<dyn AsyncArrayPartialDecoderTraits>,
-        shape: &[NonZeroU64],
-        _options: &CodecOptions,
-        _resources: &Resources,
-    ) -> Result<Arc<dyn AsyncArrayPartialDecoderTraits>, CodecError> {
-        Ok(Arc::new(
-            super::transpose_codec_partial::TransposeCodecPartial::new(
-                self.clone(),
-                input_handle,
                 shape,
                 &self.data_type,
                 self.order.0.clone(),

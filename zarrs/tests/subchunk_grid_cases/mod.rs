@@ -24,7 +24,7 @@ use zarrs::array::{
 use zarrs::metadata::Configuration;
 use zarrs_codec::{
     ArrayCodecTraits, ArrayToArrayCodecGeometryIdentityTraits, CodecError, CodecSpecificOptions,
-    PartialDecoderCapability, PartialEncoderCapability,
+    PartialEncoderCapability,
 };
 #[cfg(feature = "transpose")]
 use zarrs_codec::{
@@ -59,14 +59,6 @@ impl CodecTraits for IdentityCodec {
         _options: &CodecMetadataOptions,
     ) -> Option<Configuration> {
         Some(Configuration::default())
-    }
-
-    fn partial_decoder_capability(&self) -> PartialDecoderCapability {
-        // The default array-to-array partial decoder supports partial read/decode.
-        PartialDecoderCapability {
-            partial_read: true,
-            partial_decode: true,
-        }
     }
 
     fn partial_encoder_capability(&self) -> PartialEncoderCapability {
@@ -183,13 +175,6 @@ impl CodecTraits for DefaultPartialTransposeCodec {
         options: &CodecMetadataOptions,
     ) -> Option<Configuration> {
         self.inner.configuration(version, options)
-    }
-
-    fn partial_decoder_capability(&self) -> PartialDecoderCapability {
-        PartialDecoderCapability {
-            partial_read: true,
-            partial_decode: true,
-        }
     }
 
     fn partial_encoder_capability(&self) -> PartialEncoderCapability {

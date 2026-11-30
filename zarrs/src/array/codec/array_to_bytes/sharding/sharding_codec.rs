@@ -12,7 +12,6 @@ use rayon::prelude::*;
 use unsafe_cell_slice::UnsafeCellSlice;
 use zarrs_chunk_grid::{ChunkGridCreateError, ChunkGridTraits};
 
-use super::sharding_partial_decoder_sync::ShardingPartialDecoder;
 use super::{
     CodecChain, RequireDivisibleSubchunks, ShardingCodecConfiguration,
     ShardingCodecConfigurationV1, ShardingCodecOptions, ShardingIndexLocation, SubchunkWriteOrder,
@@ -34,16 +33,12 @@ use zarrs_codec::{
     ArrayBytesTarget, ArrayCodecTraits, ArrayToBytesCodecSubchunkingTraits,
     ArrayToBytesCodecTraits, BytesDecodeInput, ChunkGridDecoded, ChunkGridDecodedRef,
     CodecCreateError, CodecError, CodecMetadataOptions, CodecOptions, CodecSpecificOptions,
-    CodecTraits, ComputeResources, PartialDecoderCapability, PartialEncoderCapability,
-    RecommendedConcurrency, Resources, SyncArrayPartialDecoderTraits,
-    SyncArrayPartialEncoderTraits, SyncBytesPartialDecoderTraits, SyncBytesPartialEncoderTraits,
-    UnboundArrayToBytesCodecTraits, copy_fill_value_into, decode_into_array_bytes_target,
+    CodecTraits, ComputeResources, PartialEncoderCapability, RecommendedConcurrency, Resources,
+    SyncArrayPartialEncoderTraits, SyncBytesPartialEncoderTraits, UnboundArrayToBytesCodecTraits,
+    copy_fill_value_into, decode_into_array_bytes_target,
 };
 #[cfg(feature = "async")]
-use zarrs_codec::{
-    AsyncArrayPartialDecoderTraits, AsyncArrayPartialEncoderTraits, AsyncBytesPartialDecoderTraits,
-    AsyncBytesPartialEncoderTraits,
-};
+use zarrs_codec::{AsyncArrayPartialEncoderTraits, AsyncBytesPartialEncoderTraits};
 use zarrs_metadata::Configuration;
 use zarrs_plugin::{ExtensionAliasesV3, ZarrVersion};
 
@@ -308,13 +303,6 @@ impl CodecTraits for ShardingCodec {
             index_location: self.index_location,
         });
         Some(configuration.into())
-    }
-
-    fn partial_decoder_capability(&self) -> PartialDecoderCapability {
-        PartialDecoderCapability {
-            partial_read: true,
-            partial_decode: true,
-        }
     }
 
     fn partial_encoder_capability(&self) -> PartialEncoderCapability {
@@ -718,49 +706,6 @@ impl ArrayToBytesCodecTraits for ShardingCodecBound {
         decode_into_array_bytes_target(&decoded, output_target)
     }
 
-    fn partial_decoder(
-        self: Arc<Self>,
-        input_handle: Arc<dyn SyncBytesPartialDecoderTraits>,
-        shape: &[NonZeroU64],
-        options: &CodecOptions,
-        resources: &Resources,
-    ) -> Result<Arc<dyn SyncArrayPartialDecoderTraits>, CodecError> {
-        Ok(Arc::new(ShardingPartialDecoder::new(
-            input_handle,
-            shape,
-            self.subchunk_shape.clone(),
-            self.inner_codecs.clone(),
-            &self.index_codecs,
-            self.index_location,
-            options,
-            resources,
-            self.options.clone(),
-        )?))
-    }
-
-    #[cfg(feature = "async")]
-    async fn async_partial_decoder(
-        self: Arc<Self>,
-        input_handle: Arc<dyn AsyncBytesPartialDecoderTraits>,
-        shape: &[NonZeroU64],
-        options: &CodecOptions,
-        resources: &Resources,
-    ) -> Result<Arc<dyn AsyncArrayPartialDecoderTraits>, CodecError> {
-        Ok(Arc::new(
-            ShardingPartialDecoder::async_new(
-                input_handle,
-                shape,
-                self.subchunk_shape.clone(),
-                self.inner_codecs.clone(),
-                &self.index_codecs,
-                self.index_location,
-                options,
-                resources,
-                self.options.clone(),
-            )
-            .await?,
-        ))
-    }
     fn partial_encoder(
         self: Arc<Self>,
         input_output_handle: Arc<dyn SyncBytesPartialEncoderTraits>,
@@ -768,17 +713,23 @@ impl ArrayToBytesCodecTraits for ShardingCodecBound {
         options: &CodecOptions,
         resources: &Resources,
     ) -> Result<Arc<dyn SyncArrayPartialEncoderTraits>, CodecError> {
+        let subchunk_shape = self.subchunk_shape.clone();
+        let inner_codecs = self.inner_codecs.clone();
+        let index_codecs = self.index_codecs.clone();
+        let index_location = self.index_location;
+        let sharding_options = self.options.clone();
         Ok(Arc::new(
             sharding_partial_encoder::SyncShardingPartialEncoder::new(
+                self,
                 input_output_handle,
                 shape,
-                self.subchunk_shape.clone(),
-                self.inner_codecs.clone(),
-                self.index_codecs.clone(),
-                self.index_location,
+                subchunk_shape,
+                inner_codecs,
+                index_codecs,
+                index_location,
                 options,
                 resources,
-                self.options.clone(),
+                sharding_options,
             )?,
         ))
     }
@@ -791,17 +742,23 @@ impl ArrayToBytesCodecTraits for ShardingCodecBound {
         options: &CodecOptions,
         resources: &Resources,
     ) -> Result<Arc<dyn AsyncArrayPartialEncoderTraits>, CodecError> {
+        let subchunk_shape = self.subchunk_shape.clone();
+        let inner_codecs = self.inner_codecs.clone();
+        let index_codecs = self.index_codecs.clone();
+        let index_location = self.index_location;
+        let sharding_options = self.options.clone();
         Ok(Arc::new(
             super::sharding_partial_encoder_async::AsyncShardingPartialEncoder::new(
+                self,
                 input_output_handle,
                 shape,
-                self.subchunk_shape.clone(),
-                self.inner_codecs.clone(),
-                self.index_codecs.clone(),
-                self.index_location,
+                subchunk_shape,
+                inner_codecs,
+                index_codecs,
+                index_location,
                 options,
                 resources,
-                self.options.clone(),
+                sharding_options,
             )
             .await?,
         ))

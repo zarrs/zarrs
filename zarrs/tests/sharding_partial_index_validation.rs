@@ -3,16 +3,14 @@
 
 use std::num::NonZeroU64;
 use std::sync::Arc;
-use zarrs::array::codec::array_to_bytes::sharding::{ShardingCodecBound, ShardingPartialDecoder};
 use zarrs::array::codec::{GzipCodec, ShardingCodec, ShardingCodecBuilder};
 use zarrs::array::{
     Array, ArrayBuilder, ArrayBytesFixedDisjointView, ArrayBytesTarget, ArraySubset, Resources,
     data_type,
 };
 use zarrs::metadata_ext::codec::sharding::ShardingIndexLocation;
+use zarrs::storage::SyncWritableStorageTraits;
 use zarrs::storage::store::MemoryStore;
-use zarrs::storage::{StorageHandle, SyncWritableStorageTraits};
-use zarrs_codec::CodecOptions;
 
 const LOCATIONS: [ShardingIndexLocation; 2] =
     [ShardingIndexLocation::Start, ShardingIndexLocation::End];
@@ -22,9 +20,6 @@ const INDEX_SIZE: u64 = 64;
 
 /// The encoded data of the shard.
 const DATA: [u8; 4] = [10, 20, 30, 40];
-
-/// The encoded size of the shard.
-const SHARD_SIZE: u64 = INDEX_SIZE + DATA.len() as u64;
 
 /// The inner codecs of the sharding codec.
 #[derive(Clone, Copy, Debug)]
@@ -123,14 +118,15 @@ fn array(
 }
 
 /// Arrays with a corrupt shard index, and their names.
-fn corrupt_arrays() -> Vec<(String, Array<MemoryStore>)> {
+fn corrupt_arrays() -> Vec<(String, Array<MemoryStore>, bool)> {
     let mut arrays = Vec::new();
     for location in LOCATIONS {
         for inner in INNERS {
             for (offset, size) in corrupt_entries(location) {
                 let name = format!("{location:?} {inner:?} ({offset}, {size})");
                 let shard = encoded_shard(location, offset, size);
-                arrays.push((name, array(location, inner, shard)));
+                let in_data = offset == data_start(location) && size == 1;
+                arrays.push((name, array(location, inner, shard), in_data));
             }
         }
     }
@@ -167,44 +163,21 @@ fn retrieve_into_fails(array: &Array<MemoryStore>, subset: &ArraySubset) -> bool
         .is_err()
 }
 
-/// Construct a [`ShardingPartialDecoder`] of the shard of `$array` with `$new`, followed by `$post` (e.g. `.await`).
-macro_rules! sharding_partial_decoder {
-    ($array:expr, $new:path $(, $($post:tt)*)?) => {{
-        let array = $array;
-        let codecs_bound = array.codecs_bound();
-        let sharding_codec = codecs_bound
-            .array_to_bytes_codec()
-            .as_any()
-            .downcast_ref::<ShardingCodecBound>()
-            .unwrap();
-        let input_handle = Arc::new((
-            Arc::new(StorageHandle::new(array.storage())),
-            array.chunk_key(&[0, 0]).unwrap(),
-        ));
-        $new(
-            input_handle,
-            &array.chunk_shape(&[0, 0]).unwrap(),
-            sharding_codec.subchunk_shape().clone(),
-            sharding_codec.inner_codecs().clone(),
-            sharding_codec.index_codecs(),
-            sharding_codec.index_location(),
-            array.codec_options(),
-            &Resources::default(),
-            sharding_codec.options().clone(),
-        ) $($($post)*)?
-    }};
-}
-
-/// Returns whether subchunk [1, 1] in the shard index of `decoder` is beyond the shard.
-fn beyond_shard<T: ?Sized>(decoder: &ShardingPartialDecoder<T>) -> bool {
-    let byte_range = decoder.subchunk_byte_range(&[1, 1]).unwrap().unwrap();
-    byte_range.checked_range(SHARD_SIZE).is_none()
+#[test]
+fn compact_rejects_corrupt_shard_index() {
+    for (name, array, in_data) in corrupt_arrays() {
+        assert_eq!(
+            array.compact_chunk(&[0, 0], &Resources::default()).is_err(),
+            !in_data,
+            "{name}"
+        );
+    }
 }
 
 #[test]
 fn rejects_corrupt_shard_index() {
     let res = Resources::default();
-    for (name, array) in corrupt_arrays() {
+    for (name, array, _) in corrupt_arrays() {
         assert!(
             array.retrieve_chunk::<Vec<u8>>(&[0, 0], &res).is_err(),
             "{name}"
@@ -218,11 +191,15 @@ fn rejects_corrupt_shard_index() {
             let retrieved = array.retrieve_partial_chunk::<Vec<u8>>(&[0, 0], &indexer, &res);
             assert!(retrieved.is_err(), "{name} {indexer:?}");
         }
-        // The encoded bytes are not decoded, so only bytes beyond the shard are rejected
-        if let Ok(decoder) = sharding_partial_decoder!(&array, ShardingPartialDecoder::new) {
-            let retrieved =
-                decoder.retrieve_subchunk_encoded(&[1, 1], &CodecOptions::default(), &res);
-            assert_eq!(retrieved.is_err(), beyond_shard(&decoder), "{name}");
+        if let Ok(decoder) = array.partial_decoder(&[0, 0], &res) {
+            for subset in subsets() {
+                assert!(
+                    decoder
+                        .partial_decode(&subset, array.codec_options(), &res)
+                        .is_err(),
+                    "{name} {subset:?}"
+                );
+            }
         }
     }
 }
@@ -248,8 +225,7 @@ fn decode_rejects_subchunk_in_shard_index_at_end() {
 #[tokio::test]
 async fn async_rejects_corrupt_shard_index() {
     let res = Resources::default();
-    let options = CodecOptions::default();
-    for (name, array) in corrupt_arrays() {
+    for (name, array, _) in corrupt_arrays() {
         for subset in subsets() {
             let retrieved = array.async_retrieve_array_subset::<Vec<u8>>(&subset, &res);
             assert!(retrieved.await.is_err(), "{name} {subset:?}");
@@ -258,10 +234,16 @@ async fn async_rejects_corrupt_shard_index() {
             let retrieved = array.async_retrieve_partial_chunk::<Vec<u8>>(&[0, 0], &indexer, &res);
             assert!(retrieved.await.is_err(), "{name} {indexer:?}");
         }
-        let decoder = sharding_partial_decoder!(&array, ShardingPartialDecoder::async_new, .await);
-        if let Ok(decoder) = decoder {
-            let retrieved = decoder.async_retrieve_subchunk_encoded(&[1, 1], &options, &res);
-            assert_eq!(retrieved.await.is_err(), beyond_shard(&decoder), "{name}");
+        if let Ok(decoder) = array.async_partial_decoder(&[0, 0], &res).await {
+            for subset in subsets() {
+                assert!(
+                    decoder
+                        .partial_decode(&subset, array.codec_options(), &res)
+                        .await
+                        .is_err(),
+                    "{name} {subset:?}"
+                );
+            }
         }
     }
 }

@@ -35,7 +35,6 @@
 // NOTE: Zarr implementations MAY provide users an option to choose a shuffle mode automatically based on the typesize or other information, but MUST record in the metadata the mode that is chosen.
 // TODO: Need to validate blosc typesize matches element size and also that endianness is specified if typesize > 1
 mod blosc_codec;
-mod blosc_partial_decoder;
 mod blosc_range_decoder;
 
 #[cfg(not(target_arch = "wasm32"))]

@@ -15,8 +15,8 @@ use zarrs::array::{
     IndexerError, data_type,
 };
 use zarrs_codec::{
-    ArrayToBytesCodecTraits, CodecOptions, CodecSpecificOptions, SyncBytesPartialDecoderTraits,
-    SyncBytesPartialEncoderTraits, UnboundArrayToBytesCodecTraits,
+    ArrayToBytesCodecTraits, CodecOptions, CodecSpecificOptions, SyncBytesPartialEncoderTraits,
+    UnboundArrayToBytesCodecTraits,
 };
 use zarrs_data_type::FillValue;
 
@@ -352,10 +352,6 @@ fn indexer_partial_encode_impl<T: ElementOwned>(
     assert_eq!(
         partial_encoder.supports_partial_encode(),
         codec.partial_encoder_capability().partial_encode && output.supports_partial_encode()
-    );
-    assert_eq!(
-        partial_encoder.supports_partial_decode(),
-        codec.partial_decoder_capability().partial_decode && output.supports_partial_decode()
     );
 
     partial_encoder

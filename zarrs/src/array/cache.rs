@@ -12,7 +12,7 @@
 )]
 //!   - Preferred where chunks are repeatedly *partially retrieved*.
 //!   - Useful for retrieval of subchunks from sharded arrays, as the partial decoder caches shard indexes (but **not** subchunks).
-//!   - Memory usage of this cache is highly dependent on the array codecs and whether the codec chain ([`Array::codecs`](super::Array::codecs)) ends up decoding entire chunks or caching inputs based on their [`PartialDecoderCapability`](zarrs_codec::PartialDecoderCapability).
+//!   - Memory usage of this cache is highly dependent on the array codecs and whether the codec chain ([`Array::codecs`](super::Array::codecs)) ends up decoding entire chunks or caching intermediate representations during partial decoding.
 //!
 //! `zarrs` implements the chunk cache [`SyncChunkCache`], with an alias per chunk cache type:
 //!  - [`SyncChunkCacheDecoded`]: a decoded chunk cache.

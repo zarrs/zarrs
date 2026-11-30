@@ -7,14 +7,12 @@ use super::*;
 use crate::array::codec::default_array_to_bytes_codec;
 use crate::array::{ArrayBytesFixedDisjointView, ArraySubset, Element, data_type};
 use unsafe_cell_slice::UnsafeCellSlice;
-use zarrs_codec::{
-    ArrayBytesTarget, ArrayPartialDecoderNoSubchunkingTraits, CodecCreateError,
-    CodecMetadataOptions, CodecSpecificOptions, CodecTraits, ComputeResources,
-    PartialDecoderCapability, PartialEncoderCapability, SyncArrayPartialDecoderTraits,
-    UnboundArrayToBytesCodecTraits,
-};
 #[cfg(feature = "async")]
-use zarrs_codec::{AsyncArrayPartialDecoderTraits, AsyncBytesPartialDecoderTraits};
+use zarrs_codec::AsyncBytesPartialDecoderTraits;
+use zarrs_codec::{
+    ArrayBytesTarget, CodecCreateError, CodecMetadataOptions, CodecSpecificOptions, CodecTraits,
+    ComputeResources, PartialEncoderCapability, UnboundArrayToBytesCodecTraits,
+};
 use zarrs_metadata::Configuration;
 use zarrs_plugin::ZarrVersion;
 use zarrs_storage::StorageError;
@@ -59,14 +57,6 @@ impl CodecTraits for CountingCodec<dyn UnboundArrayToBytesCodecTraits> {
         _options: &CodecMetadataOptions,
     ) -> Option<Configuration> {
         None
-    }
-
-    fn partial_decoder_capability(&self) -> PartialDecoderCapability {
-        // Keep the wrapper visible even when its inner codec caches decoded data.
-        PartialDecoderCapability {
-            partial_read: true,
-            partial_decode: true,
-        }
     }
 
     fn partial_encoder_capability(&self) -> PartialEncoderCapability {
@@ -183,103 +173,6 @@ impl ArrayToBytesCodecTraits for CountingCodec<dyn ArrayToBytesCodecTraits> {
         Ok(zarrs_codec::plan::PrepareDecode::Ready(Arc::new(
             zarrs_codec::plan::SourceDecoder::new(self, source, shape),
         )))
-    }
-    fn partial_decoder(
-        self: Arc<Self>,
-        input_handle: Arc<dyn SyncBytesPartialDecoderTraits>,
-        shape: &[NonZeroU64],
-        options: &CodecOptions,
-        resources: &Resources,
-    ) -> Result<Arc<dyn SyncArrayPartialDecoderTraits>, CodecError> {
-        self.counts.decoders.fetch_add(1, Ordering::SeqCst);
-        Ok(Arc::new(CountingDecoder {
-            inner: self
-                .inner
-                .clone()
-                .partial_decoder(input_handle, shape, options, resources)?,
-            counts: self.counts.clone(),
-        }))
-    }
-    #[cfg(feature = "async")]
-    async fn async_partial_decoder(
-        self: Arc<Self>,
-        input_handle: Arc<dyn AsyncBytesPartialDecoderTraits>,
-        shape: &[NonZeroU64],
-        options: &CodecOptions,
-        resources: &Resources,
-    ) -> Result<Arc<dyn AsyncArrayPartialDecoderTraits>, CodecError> {
-        self.counts.decoders.fetch_add(1, Ordering::SeqCst);
-        Ok(Arc::new(CountingDecoder {
-            inner: self
-                .inner
-                .clone()
-                .async_partial_decoder(input_handle, shape, options, resources)
-                .await?,
-            counts: self.counts.clone(),
-        }))
-    }
-}
-
-struct CountingDecoder<T: ?Sized> {
-    inner: Arc<T>,
-    counts: Arc<Counts>,
-}
-
-impl<T: ?Sized> ArrayPartialDecoderNoSubchunkingTraits for CountingDecoder<T> {}
-
-impl SyncArrayPartialDecoderTraits for CountingDecoder<dyn SyncArrayPartialDecoderTraits> {
-    fn data_type(&self) -> &DataType {
-        self.inner.data_type()
-    }
-    fn exists(&self) -> Result<bool, StorageError> {
-        self.inner.exists()
-    }
-    fn size_held(&self) -> usize {
-        self.inner.size_held()
-    }
-    fn supports_partial_decode(&self) -> bool {
-        self.inner.supports_partial_decode()
-    }
-    fn partial_decode(
-        &self,
-        indexer: &dyn Indexer,
-        options: &CodecOptions,
-        resources: &Resources,
-    ) -> Result<ArrayBytes<'_>, CodecError> {
-        self.counts.batch_sizes.lock().unwrap().push(indexer.len());
-        self.inner.partial_decode(indexer, options, resources)
-    }
-}
-
-#[cfg(feature = "async")]
-#[maybe_send_sync::async_trait]
-impl AsyncArrayPartialDecoderTraits for CountingDecoder<dyn AsyncArrayPartialDecoderTraits> {
-    fn data_type(&self) -> &DataType {
-        self.inner.data_type()
-    }
-    async fn exists(&self) -> Result<bool, StorageError> {
-        self.inner.exists().await
-    }
-    fn size_held(&self) -> usize {
-        self.inner.size_held()
-    }
-    fn supports_partial_decode(&self) -> bool {
-        self.inner.supports_partial_decode()
-    }
-    async fn partial_decode<'a>(
-        &'a self,
-        indexer: &dyn Indexer,
-        options: &CodecOptions,
-        resources: &Resources,
-    ) -> Result<ArrayBytes<'a>, CodecError> {
-        self.counts.batch_sizes.lock().unwrap().push(indexer.len());
-        let active = self.counts.active.fetch_add(1, Ordering::SeqCst) + 1;
-        self.counts.peak.fetch_max(active, Ordering::SeqCst);
-        // Force overlap without timing assumptions to exercise the bounded future stream.
-        tokio::task::yield_now().await;
-        let result = self.inner.partial_decode(indexer, options, resources).await;
-        self.counts.active.fetch_sub(1, Ordering::SeqCst);
-        result
     }
 }
 

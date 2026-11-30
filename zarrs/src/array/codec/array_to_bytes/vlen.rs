@@ -96,7 +96,6 @@
 //! # let configuration: VlenCodecConfiguration = serde_json::from_str(JSON).unwrap();
 
 mod vlen_codec;
-mod vlen_partial_decoder;
 
 use std::num::NonZeroU64;
 use std::sync::Arc;

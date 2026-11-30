@@ -173,9 +173,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Codecs
 
-`zarrs_codec` 0.2.1 → 0.3.0 (**Breaking**): `Sync`-prefixed sync partial codec traits and dual `ByteIntervalPartialDecoder<T>`; per-operation resources and deferred decoding; codecs bind to a data type and fill value at array creation; owned, subdividable, strided decode targets; `CowBytes` bytes; subchunk-grid traits replace partial decode granularity; `u32`/`u64` `ArrayBytesOffsets`; `ArrayBytesMask` guarantees optional masks are 0 or 1
+`zarrs_codec` 0.2.1 → 0.3.0 (**Breaking**): `Sync`-prefixed sync partial codec traits; sans-I/O planned partial decoding (`plan` module) replacing per-codec partial decoder factories, `PartialDecoderCapability`, and `ByteIntervalPartialDecoder`; per-operation resources and deferred decoding; codecs bind to a data type and fill value at array creation; owned, subdividable, strided decode targets; `CowBytes` bytes; subchunk-grid traits replace partial decode granularity; `u32`/`u64` `ArrayBytesOffsets`; `ArrayBytesMask` guarantees optional masks are 0 or 1
 
 #### General
+- **Breaking**: Replace per-codec partial decoder factories with planned partial decoding across all codec chains and array read operations
+  - Remove `partial_decoder` and `async_partial_decoder` from `ArrayToArrayCodecTraits`, `ArrayToBytesCodecTraits`, and `BytesToBytesCodecTraits`, remove `PartialDecoderCapability` and `CodecTraits::partial_decoder_capability`, and remove `ShardingPartialDecoder`
+  - Add inherent `CodecChainBound::{partial_decoder, async_partial_decoder}` methods for creating reusable partial decoders backed by `PreparedDecoder`
+  - Custom codecs that do not override `source_step`, `plan_decode_request`, `plan_decode`, or `prepare_decode` fall back to whole-chunk decoding automatically
 - **Breaking**: `ArrayBytes` and `ArrayBytesTarget` are non-exhaustive, so downstream matches require a wildcard arm
 - **Breaking**: `update_array_bytes` takes `&DataType` instead of `DataTypeSize`, validating each optional layer, and `CodecError::CodecCreateError` holds a `Box<CodecCreateError>` to keep array results small
 - Return errors when fill requests or expected optional mask lengths exceed platform limits

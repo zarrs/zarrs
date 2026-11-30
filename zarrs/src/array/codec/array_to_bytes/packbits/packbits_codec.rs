@@ -2,7 +2,6 @@ use std::sync::Arc;
 
 use zarrs_plugin::{ExtensionAliasesV3, ZarrVersion};
 
-use super::packbits_partial_decoder::PackBitsPartialDecoder;
 use super::{
     PackBitsBitOrder, PackBitsCodecConfiguration, PackBitsCodecConfigurationV1, PackBitsLayout,
     pack, pack_bits_components, unpack, unpack_to_vec,
@@ -19,12 +18,9 @@ use zarrs_codec::{
     ArrayBytesTarget, ArrayCodecTraits, ArrayToBytesCodecTraits, BytesDecodeInput,
     CodecCreateError, CodecError, CodecMetadataOptions, CodecOptions, CodecSpecificOptions,
     CodecTraits, ComputeResources, InvalidBytesLengthError, InvalidNumberOfElementsError,
-    PartialDecoderCapability, PartialEncoderCapability, RecommendedConcurrency, Resources,
-    SyncArrayPartialDecoderTraits, SyncBytesPartialDecoderTraits, UnboundArrayToBytesCodecTraits,
+    PartialEncoderCapability, RecommendedConcurrency, UnboundArrayToBytesCodecTraits,
     decode_into_array_bytes_target,
 };
-#[cfg(feature = "async")]
-use zarrs_codec::{AsyncArrayPartialDecoderTraits, AsyncBytesPartialDecoderTraits};
 use zarrs_metadata::Configuration;
 use zarrs_metadata_ext::codec::packbits::PackBitsPaddingEncoding;
 use zarrs_storage::byte_range::ByteRange;
@@ -155,13 +151,6 @@ impl CodecTraits for PackBitsCodec {
             last_bit: self.last_bit,
         });
         Some(configuration.into())
-    }
-
-    fn partial_decoder_capability(&self) -> PartialDecoderCapability {
-        PartialDecoderCapability {
-            partial_read: true,
-            partial_decode: true,
-        }
     }
 
     fn partial_encoder_capability(&self) -> PartialEncoderCapability {
@@ -587,35 +576,6 @@ impl ArrayToBytesCodecTraits for PackBitsCodecBound {
                 Ok::<_, CodecError>(())
             })
         }
-    }
-
-    fn partial_decoder(
-        self: Arc<Self>,
-        input_handle: Arc<dyn SyncBytesPartialDecoderTraits>,
-        shape: &[NonZeroU64],
-        _options: &CodecOptions,
-        _resources: &Resources,
-    ) -> Result<Arc<dyn SyncArrayPartialDecoderTraits>, CodecError> {
-        Ok(Arc::new(PackBitsPartialDecoder::new(
-            input_handle,
-            shape.to_vec(),
-            self,
-        )))
-    }
-
-    #[cfg(feature = "async")]
-    async fn async_partial_decoder(
-        self: Arc<Self>,
-        input_handle: Arc<dyn AsyncBytesPartialDecoderTraits>,
-        shape: &[NonZeroU64],
-        _options: &CodecOptions,
-        _resources: &Resources,
-    ) -> Result<Arc<dyn AsyncArrayPartialDecoderTraits>, CodecError> {
-        Ok(Arc::new(PackBitsPartialDecoder::new(
-            input_handle,
-            shape.to_vec(),
-            self,
-        )))
     }
 
     fn encoded_representation(

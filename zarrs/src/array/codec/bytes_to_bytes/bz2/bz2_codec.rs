@@ -9,8 +9,7 @@ use super::{Bz2CodecConfiguration, Bz2CodecConfigurationV1, Bz2CompressionLevel}
 use crate::array::{BytesRepresentation, CowBytes};
 use zarrs_codec::{
     BytesToBytesCodecDecodeInto, BytesToBytesCodecTraits, CodecError, CodecMetadataOptions,
-    CodecOptions, CodecTraits, ComputeResources, PartialDecoderCapability,
-    PartialEncoderCapability, RecommendedConcurrency,
+    CodecOptions, CodecTraits, ComputeResources, PartialEncoderCapability, RecommendedConcurrency,
 };
 use zarrs_metadata::Configuration;
 
@@ -55,13 +54,6 @@ impl CodecTraits for Bz2Codec {
                 .expect("checked on init"),
         });
         Some(configuration.into())
-    }
-
-    fn partial_decoder_capability(&self) -> PartialDecoderCapability {
-        PartialDecoderCapability {
-            partial_read: false,
-            partial_decode: false,
-        }
     }
 
     fn partial_encoder_capability(&self) -> PartialEncoderCapability {

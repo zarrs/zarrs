@@ -11,10 +11,9 @@ use zarrs_codec::{
     ArrayBytesFixedDisjointView, ArrayBytesTarget, ArrayCodecTraits, ArrayToBytesCodecTraits,
     BytesDecodeInput, CodecCreateError, CodecError, CodecMetadataOptions, CodecOptions,
     CodecSpecificOptions, CodecTraits, ComputeResources, ExpectedFixedLengthBytesError,
-    InvalidBytesLengthError, InvalidNumberOfElementsError, PartialDecoderCapability,
-    PartialEncoderCapability, RecommendedConcurrency, Resources, SyncArrayPartialDecoderTraits,
-    SyncArrayPartialEncoderTraits, SyncBytesPartialDecoderTraits, SyncBytesPartialEncoderTraits,
-    UnboundArrayToBytesCodecTraits, decode_into_array_bytes_target,
+    InvalidBytesLengthError, InvalidNumberOfElementsError, PartialEncoderCapability,
+    RecommendedConcurrency, Resources, SyncArrayPartialEncoderTraits,
+    SyncBytesPartialEncoderTraits, UnboundArrayToBytesCodecTraits, decode_into_array_bytes_target,
 };
 use zarrs_plugin::{ExtensionAliasesV3, ZarrVersion};
 use zarrs_storage::byte_range::ByteRange;
@@ -27,10 +26,7 @@ use crate::array::{ArrayBytes, BytesRepresentation, CowBytes, DataType, FillValu
 use std::num::NonZeroU64;
 
 #[cfg(feature = "async")]
-use zarrs_codec::{
-    AsyncArrayPartialDecoderTraits, AsyncArrayPartialEncoderTraits, AsyncBytesPartialDecoderTraits,
-    AsyncBytesPartialEncoderTraits,
-};
+use zarrs_codec::{AsyncArrayPartialEncoderTraits, AsyncBytesPartialEncoderTraits};
 use zarrs_metadata::Configuration;
 
 /// A `bytes` codec implementation.
@@ -104,13 +100,6 @@ impl CodecTraits for BytesCodec {
             endian: self.endian,
         });
         Some(configuration.into())
-    }
-
-    fn partial_decoder_capability(&self) -> PartialDecoderCapability {
-        PartialDecoderCapability {
-            partial_read: true,
-            partial_decode: true,
-        }
     }
 
     fn partial_encoder_capability(&self) -> PartialEncoderCapability {
@@ -519,24 +508,6 @@ impl ArrayToBytesCodecTraits for BytesCodecBound {
         Ok(bytes_decoded)
     }
 
-    fn partial_decoder(
-        self: Arc<Self>,
-        input_handle: Arc<dyn SyncBytesPartialDecoderTraits>,
-        shape: &[NonZeroU64],
-        _options: &CodecOptions,
-        _resources: &Resources,
-    ) -> Result<Arc<dyn SyncArrayPartialDecoderTraits>, CodecError> {
-        Ok(Arc::new(bytes_codec_partial::BytesCodecPartial::new(
-            input_handle,
-            shape,
-            &self.data_type,
-            self.data_type_size,
-            self.bytes.clone(),
-            self.fill_value.as_ref(),
-            self.endian,
-        )))
-    }
-
     fn partial_encoder(
         self: Arc<Self>,
         input_output_handle: Arc<dyn SyncBytesPartialEncoderTraits>,
@@ -546,25 +517,6 @@ impl ArrayToBytesCodecTraits for BytesCodecBound {
     ) -> Result<Arc<dyn SyncArrayPartialEncoderTraits>, CodecError> {
         Ok(Arc::new(bytes_codec_partial::BytesCodecPartial::new(
             input_output_handle,
-            shape,
-            &self.data_type,
-            self.data_type_size,
-            self.bytes.clone(),
-            self.fill_value.as_ref(),
-            self.endian,
-        )))
-    }
-
-    #[cfg(feature = "async")]
-    async fn async_partial_decoder(
-        self: Arc<Self>,
-        input_handle: Arc<dyn AsyncBytesPartialDecoderTraits>,
-        shape: &[NonZeroU64],
-        _options: &CodecOptions,
-        _resources: &Resources,
-    ) -> Result<Arc<dyn AsyncArrayPartialDecoderTraits>, CodecError> {
-        Ok(Arc::new(bytes_codec_partial::BytesCodecPartial::new(
-            input_handle,
             shape,
             &self.data_type,
             self.data_type_size,
@@ -1331,7 +1283,8 @@ mod tests {
             assert_eq!(ranges.len(), 1, "scattered ranges should coalesce to 1");
 
             // Drive TaskTarget::Value against present bytes.
-            let handle: Arc<dyn SyncBytesPartialDecoderTraits> = Arc::new(encoded.to_vec());
+            let handle: Arc<dyn zarrs_codec::SyncBytesPartialDecoderTraits> =
+                Arc::new(encoded.to_vec());
             let task = codec
                 .clone()
                 .plan_decode(
@@ -1396,7 +1349,7 @@ mod tests {
             }
 
             // Missing chunk produces fill value via the bounding range path.
-            let missing: Arc<dyn SyncBytesPartialDecoderTraits> =
+            let missing: Arc<dyn zarrs_codec::SyncBytesPartialDecoderTraits> =
                 Arc::new(std::sync::Mutex::new(None::<Vec<u8>>));
             let task = codec
                 .plan_decode(
