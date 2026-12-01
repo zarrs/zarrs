@@ -44,7 +44,7 @@ fn can_decode_whole_subchunk_directly(chain: &CodecChainBound) -> bool {
 }
 
 /// Bounds-checked lookup of `(offset, size)` for `subchunk_index` in `shard_index`.
-fn checked_subchunk_offset_size(
+pub(super) fn checked_subchunk_offset_size(
     shard_index: &[u64],
     subchunk_index: usize,
 ) -> Result<Option<(u64, u64)>, CodecError> {
@@ -99,7 +99,7 @@ fn subchunk_source<'a>(
 }
 
 /// Zero-copy slice of an in-memory shard buffer for a validated subchunk `(offset, size)`.
-fn subchunk_memory_slice<'a>(
+pub(super) fn subchunk_memory_slice<'a>(
     shard: &CowBytes<'a>,
     index_encoded_size: u64,
     index_location: ShardingIndexLocation,
@@ -673,13 +673,13 @@ impl<'a> IndexedTasks<'a> for ShardingIndexerTasks<'a> {
 
 /// Reusable prepared decoder for a shard with a decoded index (or known-missing shard).
 #[derive(Debug)]
-struct ShardDecoder {
-    codec: Arc<ShardingCodecBound>,
-    source: ByteSource<'static>,
-    shape: SmallVec<[NonZeroU64; 4]>,
-    subchunk_grid: RegularBoundedChunkGrid,
-    index_encoded_size: u64,
-    shard_index: Option<Vec<u64>>,
+pub(super) struct ShardDecoder {
+    pub(super) codec: Arc<ShardingCodecBound>,
+    pub(super) source: ByteSource<'static>,
+    pub(super) shape: SmallVec<[NonZeroU64; 4]>,
+    pub(super) subchunk_grid: RegularBoundedChunkGrid,
+    pub(super) index_encoded_size: u64,
+    pub(super) shard_index: Option<Vec<u64>>,
 }
 
 impl PreparedDecoder for ShardDecoder {
@@ -807,7 +807,7 @@ impl PreparedDecoder for ShardDecoder {
 }
 
 /// Compute the shard index shape `[chunks_per_shard..., 2]` on the stack for `<= 4D` arrays.
-fn sharding_index_shape_small(
+pub(super) fn sharding_index_shape_small(
     shard_shape: &[NonZeroU64],
     subchunk_shape: &[NonZeroU64],
 ) -> Result<SmallVec<[NonZeroU64; 5]>, CodecError> {

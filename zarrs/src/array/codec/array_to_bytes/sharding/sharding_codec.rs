@@ -713,6 +713,15 @@ impl ArrayToBytesCodecTraits for ShardingCodecBound {
         options: &CodecOptions,
         resources: &Resources,
     ) -> Result<Arc<dyn SyncArrayPartialEncoderTraits>, CodecError> {
+        if self.plans_partial_encode() {
+            return Ok(Arc::new(
+                crate::array::codec::planned_partial_encoder::SyncPlannedArrayPartialEncoder::new(
+                    self,
+                    input_output_handle,
+                    shape,
+                ),
+            ));
+        }
         let subchunk_shape = self.subchunk_shape.clone();
         let inner_codecs = self.inner_codecs.clone();
         let index_codecs = self.index_codecs.clone();
@@ -742,6 +751,15 @@ impl ArrayToBytesCodecTraits for ShardingCodecBound {
         options: &CodecOptions,
         resources: &Resources,
     ) -> Result<Arc<dyn AsyncArrayPartialEncoderTraits>, CodecError> {
+        if self.plans_partial_encode() {
+            return Ok(Arc::new(
+                crate::array::codec::planned_partial_encoder::AsyncPlannedArrayPartialEncoder::new(
+                    self,
+                    input_output_handle,
+                    shape,
+                ),
+            ));
+        }
         let subchunk_shape = self.subchunk_shape.clone();
         let inner_codecs = self.inner_codecs.clone();
         let index_codecs = self.index_codecs.clone();
@@ -807,6 +825,24 @@ impl ArrayToBytesCodecTraits for ShardingCodecBound {
         options: &CodecOptions,
     ) -> Result<zarrs_codec::plan::PrepareDecode, CodecError> {
         self.prepare_decode_shard(source, shape, options)
+    }
+
+    fn supports_partial_encode(&self) -> bool {
+        true
+    }
+
+    fn plans_partial_encode(&self) -> bool {
+        self.inner_codecs.plans_partial_encode() && self.index_codecs.plans_partial_encode()
+    }
+
+    fn plan_partial_encode<'a>(
+        self: Arc<Self>,
+        source: zarrs_codec::plan::ByteSource<'a>,
+        shape: &[NonZeroU64],
+        request: zarrs_codec::plan::PartialEncodeRequest<'a>,
+        options: &CodecOptions,
+    ) -> Result<zarrs_codec::plan::Task<'a>, CodecError> {
+        self.plan_partial_encode_shard(source, shape, request, options)
     }
 }
 

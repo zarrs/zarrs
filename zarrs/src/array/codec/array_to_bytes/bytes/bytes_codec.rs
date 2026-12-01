@@ -916,7 +916,7 @@ impl ArrayToBytesCodecTraits for BytesCodecBound {
         request: PartialEncodeRequest<'a>,
         options: &CodecOptions,
     ) -> Result<Task<'a>, CodecError> {
-        if request.mode == PartialWriteMode::FullOnly {
+        if request.mode != PartialWriteMode::PartialAllowed {
             return plan_partial_encode_whole(self, source, shape, request, options);
         }
 

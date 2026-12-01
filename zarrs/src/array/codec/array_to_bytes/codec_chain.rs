@@ -653,21 +653,27 @@ impl CodecChainBound {
         Ok(bytes)
     }
 
-    /// Emit [`WriteOp::Erase`] if `encoded_chunk` consists solely of the fill value at `from_idx`
-    /// and empty chunks are not stored; otherwise encode from `from_idx` and emit [`WriteOp::Set`].
+    /// Emit [`WriteOp::Erase`] (or [`Outcome::done`] in [`PartialWriteMode::ReturnBytes`]) if
+    /// `encoded_chunk` consists solely of the fill value at `from_idx` and empty chunks are
+    /// omitted; otherwise encode from `from_idx` and emit [`WriteOp::Set`] (or
+    /// [`TaskValue::Payload`]).
     fn finish_encode_from<'a>(
         &self,
         from_idx: usize,
         array_representations: &ArrayRepresentations,
         encoded_chunk: ArrayBytes<'a>,
+        mode: PartialWriteMode,
         options: &CodecOptions,
         resources: &ComputeResources,
     ) -> Result<Outcome<'a>, CodecError> {
         let fill_value = self.array_to_array[from_idx].fill_value();
-        if !options.store_empty_chunks()
-            && fill_value.is_some_and(|fv| encoded_chunk.is_fill_value(fv))
-        {
-            return Ok(Outcome::write_op(WriteOp::Erase));
+        let omit_empty = mode == PartialWriteMode::ReturnBytes || !options.store_empty_chunks();
+        if omit_empty && fill_value.is_some_and(|fv| encoded_chunk.is_fill_value(fv)) {
+            return Ok(if mode == PartialWriteMode::ReturnBytes {
+                Outcome::done()
+            } else {
+                Outcome::write_op(WriteOp::Erase)
+            });
         }
         let encoded = self.encode_from(
             from_idx,
@@ -676,9 +682,12 @@ impl CodecChainBound {
             options,
             resources,
         )?;
-        Ok(Outcome::write_op(WriteOp::Set(BytePayload::Single(
-            encoded,
-        ))))
+        let payload = BytePayload::Single(encoded);
+        Ok(if mode == PartialWriteMode::ReturnBytes {
+            Outcome::Value(TaskValue::Payload(payload))
+        } else {
+            Outcome::write_op(WriteOp::Set(payload))
+        })
     }
 
     /// Fallback whole-chunk read-modify-write starting at array-to-array codec `from_idx` when
@@ -692,8 +701,14 @@ impl CodecChainBound {
         pre_steps: smallvec::SmallVec<[(Arc<dyn ArrayToArrayCodecTraits>, ChunkShape); 2]>,
         indexer: PlanIndexer<'a>,
         bytes: ArrayBytes<'a>,
+        mode: PartialWriteMode,
         options: &CodecOptions,
     ) -> Result<Task<'a>, CodecError> {
+        let whole_mode = if mode == PartialWriteMode::ReturnBytes {
+            PartialWriteMode::ReturnBytes
+        } else {
+            PartialWriteMode::FullOnly
+        };
         if from_idx == 0 {
             let shape = array_representations[0].0.clone();
             return plan_partial_encode_whole(
@@ -704,7 +719,7 @@ impl CodecChainBound {
                     indexer,
                     bytes,
                     state: None,
-                    mode: PartialWriteMode::FullOnly,
+                    mode: whole_mode,
                 },
                 options,
             );
@@ -726,6 +741,7 @@ impl CodecChainBound {
                     from_idx,
                     &array_representations,
                     cur,
+                    whole_mode,
                     &options,
                     ctx.resources(),
                 )
@@ -781,6 +797,7 @@ impl CodecChainBound {
                     from_idx,
                     &array_representations,
                     updated,
+                    whole_mode,
                     &options,
                     ctx.resources(),
                 )
@@ -1843,6 +1860,7 @@ impl ArrayToBytesCodecTraits for CodecChainBound {
                         pre_steps,
                         unmapped_indexer,
                         bytes,
+                        mode,
                         options,
                     );
                 }
@@ -1867,6 +1885,9 @@ impl ArrayToBytesCodecTraits for CodecChainBound {
                 inner_req,
                 options,
             )?;
+            if mode == PartialWriteMode::ReturnBytes {
+                return Ok(inner_task);
+            }
             return Ok(wrap_a2a_encode_state(
                 inner_task,
                 self.array_to_array.clone(),
@@ -1896,6 +1917,9 @@ impl ArrayToBytesCodecTraits for CodecChainBound {
                 inner_req,
                 &options,
             )?;
+            if mode == PartialWriteMode::ReturnBytes {
+                return Ok(inner_task.into_outcome());
+            }
             Ok(wrap_a2a_encode_state(
                 inner_task,
                 self.array_to_array.clone(),

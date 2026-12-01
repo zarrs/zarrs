@@ -13,7 +13,7 @@ use zarrs_storage::byte_range::ByteRange;
 use super::decode::{PlanIndexer, whole_chunk_hint};
 use super::prepare::PreparedDecoder;
 use super::source::ByteSource;
-use super::task::{Outcome, Reads, StepHint, Task};
+use super::task::{Outcome, Reads, StepHint, Task, TaskValue};
 use crate::stream::BytePayload;
 use crate::{
     ArrayBytes, ArrayToBytesCodecTraits, CodecError, CodecOptions, ComputeResources, CowBytes,
@@ -40,6 +40,12 @@ pub enum PartialWriteMode {
     FullOnly,
     /// Store supports in-place [`WriteOp::SetPartial`].
     PartialAllowed,
+    /// Do not emit [`Outcome::Write`]; yield the complete encoded chunk as
+    /// [`TaskValue::Payload`] or [`TaskValue::None`] when the chunk should be omitted.
+    ///
+    /// Used by composite codecs such as nested sharding to compose inner partial encodes in memory
+    /// without decoding untouched inner subchunks.
+    ReturnBytes,
 }
 
 /// Codec-private state persisted across sequential partial encodes on a single handle
@@ -232,8 +238,10 @@ pub fn decode_and_update<'a>(
     Ok(updated.into_owned())
 }
 
-/// Encode `bytes` for a chunk of `shape` and emit [`WriteOp::Set`], or emit [`WriteOp::Erase`] if
-/// `bytes` consists solely of the fill value and empty chunks are not stored.
+/// Encode `bytes` for a chunk of `shape` and emit [`WriteOp::Set`] (or [`TaskValue::Payload`] when
+/// `mode` is [`PartialWriteMode::ReturnBytes`]), or emit [`WriteOp::Erase`] (or [`Outcome::done`]
+/// in [`PartialWriteMode::ReturnBytes`]) if `bytes` consists solely of the fill value and empty
+/// chunks are omitted.
 ///
 /// # Errors
 /// Returns a [`CodecError`] if encoding fails.
@@ -241,27 +249,37 @@ pub fn encode_or_erase<'a>(
     codec: &dyn ArrayToBytesCodecTraits,
     bytes: ArrayBytes<'a>,
     shape: &[NonZeroU64],
+    mode: PartialWriteMode,
     options: &CodecOptions,
     resources: &ComputeResources,
 ) -> Result<Outcome<'a>, CodecError> {
-    if !options.store_empty_chunks()
+    let omit_empty = mode == PartialWriteMode::ReturnBytes || !options.store_empty_chunks();
+    if omit_empty
         && codec
             .fill_value()
             .is_some_and(|fill| bytes.is_fill_value(fill))
     {
-        return Ok(Outcome::write_op(WriteOp::Erase));
+        return Ok(if mode == PartialWriteMode::ReturnBytes {
+            Outcome::done()
+        } else {
+            Outcome::write_op(WriteOp::Erase)
+        });
     }
     let encoded = codec.encode(bytes, shape, options, resources)?;
-    Ok(Outcome::write_op(WriteOp::Set(BytePayload::Single(
-        encoded,
-    ))))
+    let payload = BytePayload::Single(encoded);
+    Ok(if mode == PartialWriteMode::ReturnBytes {
+        Outcome::Value(TaskValue::Payload(payload))
+    } else {
+        Outcome::write_op(WriteOp::Set(payload))
+    })
 }
 
 /// Default partial encode plan: whole-chunk read-modify-write, skipping the read when
 /// `request.indexer` covers the entire chunk.
 ///
 /// Erases the chunk when the resulting chunk consists solely of the fill value and
-/// `!options.store_empty_chunks()`.
+/// `!options.store_empty_chunks()` (or omits it as [`TaskValue::None`] in
+/// [`PartialWriteMode::ReturnBytes`]).
 ///
 /// # Errors
 /// Returns a [`CodecError`] if `request.indexer` or `request.bytes` is invalid for `shape` and
@@ -281,13 +299,21 @@ pub fn plan_partial_encode_whole<'a>(
     let whole = request.indexer.is_whole(shape);
     let shape_small: SmallVec<[NonZeroU64; 4]> = shape.into();
     let options = *options;
+    let mode = request.mode;
     if whole {
         let hint = StepHint {
             compute_bytes: request.bytes.size() as u64,
         };
         let bytes = request.bytes;
         return Ok(Task::compute(move |ctx| {
-            encode_or_erase(&*codec, bytes, &shape_small, &options, ctx.resources())
+            encode_or_erase(
+                &*codec,
+                bytes,
+                &shape_small,
+                mode,
+                &options,
+                ctx.resources(),
+            )
         })
         .with_hint(hint));
     }
@@ -319,7 +345,14 @@ pub fn plan_partial_encode_whole<'a>(
                 &options,
                 ctx.resources(),
             )?;
-            encode_or_erase(&*codec, updated, &shape_small, &options, ctx.resources())
+            encode_or_erase(
+                &*codec,
+                updated,
+                &shape_small,
+                mode,
+                &options,
+                ctx.resources(),
+            )
         },
     )
     .with_hint(hint))

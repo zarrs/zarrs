@@ -40,6 +40,8 @@ pub enum ByteSourceKind {
     Memory,
     /// Compressed/encoded bytes are in memory and sliced on demand via a [`RangeDecoder`].
     RangeDecoded,
+    /// Object is known to be absent; reads yield [`Reads::Missing`] without external I/O.
+    Missing,
 }
 
 #[derive(Debug)]
@@ -69,6 +71,8 @@ enum SourceInner<'a> {
         offset: u64,
         len: u64,
     },
+    /// Object is known to be absent; reads yield [`Reads::Missing`] without external I/O.
+    Missing,
 }
 
 /// A logical byte range resolved to a root read, with exact-length validation and zero-copy trimming.
@@ -161,6 +165,14 @@ impl<'a> ByteSource<'a> {
         Self(SourceInner::Memory(bytes))
     }
 
+    /// Construct a byte source known to be absent.
+    ///
+    /// Reads against this source return [`Reads::Missing`] with no external I/O.
+    #[must_use]
+    pub const fn missing() -> Self {
+        Self(SourceInner::Missing)
+    }
+
     /// Construct a byte source backed by encoded bytes in memory decoded on demand via `decoder`.
     ///
     /// Validates that the decoded length reported by `decoder` is compatible with
@@ -201,6 +213,7 @@ impl<'a> ByteSource<'a> {
             }
             SourceInner::Memory(_) => ByteSourceKind::Memory,
             SourceInner::RangeDecoded { .. } => ByteSourceKind::RangeDecoded,
+            SourceInner::Missing => ByteSourceKind::Missing,
         }
     }
 
@@ -227,7 +240,7 @@ impl<'a> ByteSource<'a> {
     #[must_use]
     pub fn known_len(&self) -> Option<u64> {
         match &self.0 {
-            SourceInner::ExternalOpen { .. } => None,
+            SourceInner::ExternalOpen { .. } | SourceInner::Missing => None,
             SourceInner::ExternalKnown { len, .. } | SourceInner::RangeDecoded { len, .. } => {
                 Some(*len)
             }
@@ -239,7 +252,9 @@ impl<'a> ByteSource<'a> {
     #[must_use]
     pub fn size_held(&self) -> usize {
         match &self.0 {
-            SourceInner::ExternalOpen { .. } | SourceInner::ExternalKnown { .. } => 0,
+            SourceInner::ExternalOpen { .. }
+            | SourceInner::ExternalKnown { .. }
+            | SourceInner::Missing => 0,
             SourceInner::Memory(bytes) => bytes.len(),
             SourceInner::RangeDecoded { root, .. } => root.encoded.len(),
         }
@@ -252,7 +267,8 @@ impl<'a> ByteSource<'a> {
             SourceInner::Memory(bytes) => Some(bytes),
             SourceInner::ExternalOpen { .. }
             | SourceInner::ExternalKnown { .. }
-            | SourceInner::RangeDecoded { .. } => None,
+            | SourceInner::RangeDecoded { .. }
+            | SourceInner::Missing => None,
         }
     }
 
@@ -330,6 +346,7 @@ impl<'a> ByteSource<'a> {
                     len,
                 }))
             }
+            SourceInner::Missing => Ok(Self(SourceInner::Missing)),
         }
     }
 
@@ -399,6 +416,7 @@ impl<'a> ByteSource<'a> {
                     len: stripped_len,
                 }))
             }
+            SourceInner::Missing => Ok(Self(SourceInner::Missing)),
         }
     }
 
@@ -434,6 +452,9 @@ impl<'a> ByteSource<'a> {
                     drop_tail: 0,
                 })
             }
+            SourceInner::Missing => Err(CodecError::Other(
+                "cannot resolve a byte range on a missing byte source".to_string(),
+            )),
             SourceInner::RangeDecoded { offset, len, .. } => {
                 let within = range.checked_range(*len).ok_or_else(|| {
                     CodecError::InvalidByteRangeError(InvalidByteRangeError::new(range, *len))
@@ -524,6 +545,9 @@ impl<'a> ByteSource<'a> {
             }
             SourceInner::Memory(bytes) => Ok(bytes.len() as u64),
             SourceInner::RangeDecoded { len, .. } => Ok(*len),
+            SourceInner::Missing => Err(CodecError::Other(
+                "cannot resolve total size on a missing byte source".to_string(),
+            )),
         }
     }
 
@@ -544,6 +568,7 @@ impl<'a> ByteSource<'a> {
             SourceInner::ExternalOpen { .. } | SourceInner::ExternalKnown { .. } => Err(
                 CodecError::Other("cannot read an external byte source inline".to_string()),
             ),
+            SourceInner::Missing => Ok(Reads::Missing),
             SourceInner::Memory(bytes) => {
                 let len = bytes.len() as u64;
                 let mut slices = SmallVec::with_capacity(ranges.len());
@@ -1042,5 +1067,24 @@ mod tests {
         assert!(win.resolve_total_size(35).is_err());
         assert_eq!(mem_sub.resolve_total_size(0).unwrap(), 4);
         assert_eq!(rd_sub.resolve_total_size(0).unwrap(), 4);
+
+        // 5. Missing source
+        let missing = ByteSource::missing();
+        assert_eq!(missing.kind(), ByteSourceKind::Missing);
+        assert!(!missing.is_external());
+        assert_eq!(missing.known_len(), None);
+        assert_eq!(missing.size_held(), 0);
+        assert!(missing.as_memory().is_none());
+        assert_eq!(
+            missing.interval(0, 10).unwrap().kind(),
+            ByteSourceKind::Missing
+        );
+        assert_eq!(missing.strip(2, 4).unwrap().kind(), ByteSourceKind::Missing);
+        assert!(matches!(
+            missing
+                .read_inline(&[ByteRange::FromStart(0, None)], true)
+                .unwrap(),
+            Reads::Missing
+        ));
     }
 }
