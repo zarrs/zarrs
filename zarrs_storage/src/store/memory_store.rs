@@ -173,6 +173,11 @@ impl SyncWritableStorageTraits for MemoryStore {
             .with_supports_set_partial(true)
             .with_atomic_replace(true)
     }
+
+    /// Does nothing: an in-memory store has nothing to make durable.
+    fn flush(&self) -> Result<(), StorageError> {
+        Ok(())
+    }
 }
 
 impl SyncListableStorageTraits for MemoryStore {
@@ -304,6 +309,11 @@ impl AsyncWritableStorageTraits for MemoryStore {
 
     fn write_hints(&self) -> WriteHints {
         SyncWritableStorageTraits::write_hints(self)
+    }
+
+    /// Does nothing: an in-memory store has nothing to make durable.
+    async fn flush(&self) -> Result<(), StorageError> {
+        Ok(())
     }
 }
 

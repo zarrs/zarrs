@@ -158,6 +158,10 @@ impl<
     fn write_hints(&self) -> WriteHints {
         WriteHints::default().with_atomic_replace(true)
     }
+
+    fn flush(&self) -> Result<(), StorageError> {
+        self.storage.flush()
+    }
 }
 
 #[cfg(test)]
@@ -214,6 +218,10 @@ mod tests {
 
         fn supports_set_partial(&self) -> bool {
             self.inner.supports_set_partial()
+        }
+
+        fn flush(&self) -> Result<(), StorageError> {
+            self.inner.flush()
         }
     }
 

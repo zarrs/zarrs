@@ -260,6 +260,10 @@ impl<TStorage: ?Sized + SyncWritableStorageTraits> SyncWritableStorageTraits
         self.storage.write_hints()
     }
 
+    fn flush(&self) -> Result<(), StorageError> {
+        self.storage.flush()
+    }
+
     fn set_multipart(&self, key: &StoreKey) -> Result<Box<dyn SyncMultipartWriter>, StorageError> {
         let _guard = self.wait_sync();
         let writer = self.storage.set_multipart(key)?;
@@ -364,6 +368,10 @@ impl<TStorage: ?Sized + AsyncWritableStorageTraits> AsyncWritableStorageTraits
 
     fn write_hints(&self) -> WriteHints {
         self.storage.write_hints()
+    }
+
+    async fn flush(&self) -> Result<(), StorageError> {
+        self.storage.flush().await
     }
 
     async fn set_multipart(

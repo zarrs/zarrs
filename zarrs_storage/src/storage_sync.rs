@@ -153,6 +153,27 @@ pub trait SyncAtomicRenameStorageTraits: MaybeSend + MaybeSync {
 }
 
 /// Writable storage traits.
+///
+/// # Implementing `flush`
+///
+/// [`flush`](Self::flush) has no default implementation, so that a store wrapping another cannot
+/// silently skip forwarding it.
+///
+/// **Make writes durable:**
+/// - Stores that acknowledge a write before it is durable, e.g. `zarrs_filesystem`'s
+///   `FilesystemStore` with `WriteDurability::None` or `WriteDurability::Ordered`.
+/// - Stores that buffer or defer writes, e.g. a write-back cache or a zip writer.
+///
+/// **Forward:**
+/// - Every adapter or storage transformer that wraps another store.
+///
+/// **Return `Ok(())`:**
+/// - Stores where every completed write is already durable: object stores via `object_store` or
+///   `opendal` (a successful PUT is durable; for other backends, durability is whatever the
+///   backend provides).
+/// - In-memory stores, which have nothing to make durable.
+/// - Transactional stores (e.g. icechunk), unless the store has uploads still in flight:
+///   `flush` does not commit.
 #[auto_impl(Arc)]
 pub trait SyncWritableStorageTraits: MaybeSend + MaybeSync {
     /// Store bytes at a [`StoreKey`].
@@ -245,6 +266,25 @@ pub trait SyncWritableStorageTraits: MaybeSend + MaybeSync {
             "multipart writes are not supported by this store".to_string(),
         ))
     }
+
+    /// Make the writes that have returned durable at the store's destination.
+    ///
+    /// Once `flush` returns `Ok`, every write that returned before it was called is durable.
+    /// Writes concurrent with `flush` may or may not be covered.
+    /// Unlike [`std::io::Write::flush`], this means durable (e.g. surviving a power failure), not
+    /// just handed to the operating system.
+    ///
+    /// `flush` does not commit transactions (e.g. icechunk sessions), and stores are not flushed
+    /// on [`Drop`].
+    ///
+    /// See [implementing `flush`](SyncWritableStorageTraits#implementing-flush).
+    ///
+    /// # Errors
+    /// Returns a [`StorageError`] if a write could not be made durable. Writes since the last
+    /// successful `flush` may then be lost. Whether retrying helps depends on the store: a
+    /// filesystem reports a write-back error once and may drop the data, so a retry can succeed
+    /// without it, whereas a store that defers writes can keep them and retry.
+    fn flush(&self) -> Result<(), StorageError>;
 }
 
 /// A supertrait of [`SyncReadableStorageTraits`] and [`SyncWritableStorageTraits`].

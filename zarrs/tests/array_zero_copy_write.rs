@@ -65,6 +65,10 @@ impl SyncWritableStorageTraits for PtrRecordingStore {
     fn supports_set_partial(&self) -> bool {
         self.inner.supports_set_partial()
     }
+
+    fn flush(&self) -> Result<(), StorageError> {
+        self.inner.flush()
+    }
 }
 
 impl SyncReadableStorageTraits for PtrRecordingStore {
@@ -402,6 +406,10 @@ mod r#async {
 
         fn supports_set_partial(&self) -> bool {
             self.inner.supports_set_partial()
+        }
+
+        async fn flush(&self) -> Result<(), StorageError> {
+            self.inner.flush().await
         }
     }
 

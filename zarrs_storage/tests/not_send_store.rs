@@ -142,6 +142,10 @@ maybe_send_sync::cfg_not_send! {
                 buf: Vec::new(),
             }))
         }
+
+        async fn flush(&self) -> Result<(), StorageError> {
+            Ok(())
+        }
     }
 
     async fn round_trip(store: Arc<dyn AsyncReadableWritableStorageTraits>) {

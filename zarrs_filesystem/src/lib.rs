@@ -586,6 +586,11 @@ impl SyncWritableStorageTraits for SyncFilesystemStore {
     fn supports_set_partial(&self) -> bool {
         true
     }
+
+    fn flush(&self) -> Result<(), StorageError> {
+        // Writes are synchronised before they return.
+        Ok(())
+    }
 }
 
 impl SyncAtomicRenameStorageTraits for SyncFilesystemStore {

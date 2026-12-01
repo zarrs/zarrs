@@ -152,6 +152,10 @@ impl<TStorage: ?Sized + AsyncWritableStorageTraits, TBlockOn: AsyncToSyncBlockOn
         self.storage.write_hints()
     }
 
+    fn flush(&self) -> Result<(), StorageError> {
+        self.block_on(self.storage.flush())
+    }
+
     fn set_multipart(&self, key: &StoreKey) -> Result<Box<dyn SyncMultipartWriter>, StorageError> {
         let writer = self.block_on(self.storage.set_multipart(key))?;
         Ok(Box::new(AsyncToSyncMultipartWriter {

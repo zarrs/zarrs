@@ -237,6 +237,11 @@ impl<
         self.storage.write_hints()
     }
 
+    async fn flush(&self) -> Result<(), StorageError> {
+        let storage = self.storage.clone();
+        self.spawn_blocking(move || storage.flush()).await
+    }
+
     async fn set_multipart(
         &self,
         key: &StoreKey,

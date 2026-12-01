@@ -16,6 +16,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Add `WriteHints`, `MultipartCapabilities`, `MultipartPatch`, and `{Sync,Async}WritableStorageTraits::write_hints`, forwarded by `StorageHandle` and all storage adapters
 - Add `{Sync,Async}MultipartWriter` in `zarrs_storage::multipart` and defaulted `{Sync,Async}WritableStorageTraits::set_multipart`, forwarded by `StorageHandle` and all storage adapters (requiring `'static` on `SyncToAsyncSpawnBlocking` and `AsyncToSyncBlockOn` in writable adapter impls)
 - Add `store_test::{store_multipart,async_store_multipart}`
+- **Breaking**: Add `{Sync,Async}WritableStorageTraits::flush`, a durability barrier for the writes that have returned, forwarded by `StorageHandle` and all storage adapters
+  - It has no default implementation, so that a store wrapping another cannot silently skip forwarding it; stores whose completed writes are already durable (e.g. object stores, `MemoryStore`) return `Ok(())`
+  - The trait docs say which stores must make writes durable, forward, or return `Ok(())`
 
 ### Changed
 - **Breaking**: Re-export `MaybeSend` and `MaybeSync` from the `maybe_send_sync` crate
