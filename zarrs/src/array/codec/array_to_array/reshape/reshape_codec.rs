@@ -119,6 +119,46 @@ impl UnboundArrayToArrayCodecTraits for ReshapeCodec {
     }
 }
 
+impl ReshapeCodecBound {
+    fn map_indexer<'a>(
+        &self,
+        shape: &[NonZeroU64],
+        indexer: &zarrs_codec::plan::PlanIndexer<'a>,
+    ) -> Result<zarrs_codec::plan::PlanIndexer<'a>, CodecError> {
+        use zarrs_codec::ArrayToArrayCodecGeometryTraits;
+        use zarrs_codec::plan::PlanIndexer;
+
+        let encoded_shape = self.encoded_shape(shape)?;
+        indexer.validate(shape)?;
+        let subset_owned;
+        let subset_ref = match indexer {
+            PlanIndexer::Subset(subset) => Some(subset),
+            PlanIndexer::Borrowed(_) | PlanIndexer::Shared(_) => {
+                if let Some(subset) = indexer.as_indexer().as_array_subset() {
+                    subset_owned =
+                        ArraySubset::new_with_start_shape(subset.start(), subset.shape())
+                            .map_err(|err| CodecError::Other(err.to_string()))?;
+                    Some(&subset_owned)
+                } else {
+                    None
+                }
+            }
+        };
+        if let Some(subset) = subset_ref
+            && !subset.is_empty()
+            && let Some(encoded_subset) = self.encoded_subset(shape, subset)?
+        {
+            return Ok(PlanIndexer::Subset(encoded_subset));
+        }
+        let encoded_indexer =
+            match super::get_reshaped_indexer(indexer.as_indexer(), shape, &encoded_shape)? {
+                super::ReshapedIndexer::Empty(subset) => PlanIndexer::Subset(subset),
+                super::ReshapedIndexer::Indices(indices) => PlanIndexer::Shared(Arc::new(indices)),
+            };
+        Ok(encoded_indexer)
+    }
+}
+
 impl ArrayCodecTraits for ReshapeCodecBound {
     fn as_any(&self) -> &dyn std::any::Any {
         self
@@ -266,47 +306,38 @@ impl ArrayToArrayCodecTraits for ReshapeCodecBound {
         shape: &[NonZeroU64],
         mut request: zarrs_codec::plan::DecodeRequest<'a>,
     ) -> Result<zarrs_codec::plan::ArrayToArrayDecodePlan<'a>, CodecError> {
-        use zarrs_codec::ArrayToArrayCodecGeometryTraits;
         use zarrs_codec::plan::{ArrayToArrayDecodePlan, DecodeRequest, PlanIndexer, TaskTarget};
 
-        let encoded_shape = self.encoded_shape(shape)?;
-        request.indexer.validate(shape)?;
-        let subset_owned;
-        let subset_ref = match &request.indexer {
-            PlanIndexer::Subset(subset) => Some(subset),
-            PlanIndexer::Borrowed(_) | PlanIndexer::Shared(_) => {
-                if let Some(subset) = request.indexer.as_indexer().as_array_subset() {
-                    subset_owned =
-                        ArraySubset::new_with_start_shape(subset.start(), subset.shape())
-                            .map_err(|err| CodecError::Other(err.to_string()))?;
-                    Some(&subset_owned)
-                } else {
-                    None
-                }
-            }
-        };
-        if let Some(subset) = subset_ref
+        let encoded_indexer = self.map_indexer(shape, &request.indexer)?;
+        if let (PlanIndexer::Subset(subset), TaskTarget::Into(target)) =
+            (&encoded_indexer, &mut request.target)
             && !subset.is_empty()
-            && let Some(encoded_subset) = self.encoded_subset(shape, subset)?
         {
-            if let TaskTarget::Into(ref mut target) = request.target {
-                let _ = target.reshape_in_place(encoded_subset.shape());
-            }
-            return Ok(ArrayToArrayDecodePlan::PassThrough(DecodeRequest {
-                indexer: PlanIndexer::Subset(encoded_subset),
-                target: request.target,
-            }));
+            let _ = target.reshape_in_place(subset.shape());
         }
-        let encoded_indexer =
-            match super::get_reshaped_indexer(request.indexer.as_indexer(), shape, &encoded_shape)?
-            {
-                super::ReshapedIndexer::Empty(subset) => PlanIndexer::Subset(subset),
-                super::ReshapedIndexer::Indices(indices) => PlanIndexer::Shared(Arc::new(indices)),
-            };
         Ok(ArrayToArrayDecodePlan::PassThrough(DecodeRequest {
             indexer: encoded_indexer,
             target: request.target,
         }))
+    }
+
+    fn supports_partial_encode(&self) -> bool {
+        true
+    }
+
+    fn plans_partial_encode(&self) -> bool {
+        true
+    }
+
+    fn plan_partial_encode_request<'a>(
+        &self,
+        shape: &[NonZeroU64],
+        indexer: zarrs_codec::plan::PlanIndexer<'a>,
+    ) -> Result<zarrs_codec::plan::ArrayToArrayEncodePlan<'a>, CodecError> {
+        let encoded_indexer = self.map_indexer(shape, &indexer)?;
+        Ok(zarrs_codec::plan::ArrayToArrayEncodePlan::PassThrough(
+            encoded_indexer,
+        ))
     }
 
     fn partial_encoder(
