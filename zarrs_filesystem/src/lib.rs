@@ -90,9 +90,12 @@ fn bytes_aligned(size: usize) -> BytesMut {
 pub enum WriteDurability {
     /// Do not synchronise writes; [`flush`](SyncWritableStorageTraits::flush) synchronises them.
     ///
+    /// The default: writes share the cost of synchronisation at each `flush`.
+    ///
     /// Fastest for many small writes because they stay in the OS page cache, but write-back
     /// errors are reported only by `flush`, and after a power failure before `flush` a recently
     /// written value may be missing, empty or partly written, even with atomic writes.
+    #[default]
     None,
     /// Synchronise file data with [`std::fs::File::sync_data`] before returning or renaming into
     /// place; [`flush`](SyncWritableStorageTraits::flush) synchronises directories.
@@ -107,7 +110,6 @@ pub enum WriteDurability {
     /// A write or erase that has returned survives a power failure, so
     /// [`flush`](SyncWritableStorageTraits::flush) does nothing. Directories are not synchronised
     /// on non-Unix platforms.
-    #[default]
     Durable,
 }
 
@@ -253,7 +255,7 @@ impl FilesystemStoreOptions {
         self
     }
 
-    /// Set the write durability mode (default: [`WriteDurability::Durable`]).
+    /// Set the write durability mode (default: [`WriteDurability::None`]).
     ///
     /// Controls which files and directories writes synchronise before returning success.
     pub fn write_durability(&mut self, write_durability: WriteDurability) -> &mut Self {
@@ -313,12 +315,12 @@ pub(crate) fn evict_handle(cache: &HandleCache, key: &StoreKey) {
 ///
 /// By default, whole-value writes (`set`, `set_payload`) write to a unique sibling temporary file
 /// and atomically rename it into place (configurable via [`FilesystemStoreOptions::write_atomicity`]),
-/// and synchronise the file and its directory before returning success, so that a write survives
-/// a power failure (configurable via [`FilesystemStoreOptions::write_durability`]). Partial writes
-/// (`set_partial_many`) update the destination file in place and are non-atomic.
+/// and partial writes (`set_partial_many`) update the destination file in place and are
+/// non-atomic.
 ///
-/// [`flush`](SyncWritableStorageTraits::flush) makes the writes before it durable, whatever the
-/// [`WriteDurability`].
+/// By default, writes are not synchronised: call [`flush`](SyncWritableStorageTraits::flush) to
+/// make the writes before it survive a power failure. [`WriteDurability`] can instead synchronise
+/// each write before it returns (configurable via [`FilesystemStoreOptions::write_durability`]).
 ///
 /// Prefix operations ([`erase_prefix`](SyncWritableStorageTraits::erase_prefix),
 /// [`list_prefix`](SyncListableStorageTraits::list_prefix) and

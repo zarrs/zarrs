@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - Add `WriteDurability` and `FilesystemStoreOptions::write_durability` to configure what a write guarantees after a power failure
-  - `None` skips synchronisation, `Ordered` calls `File::sync_data` before returning or renaming into place, and `Durable` (default) also synchronises the directory holding the file after creating, renaming or erasing it, and the parent of each directory created or erased for it
+  - `None` (default) leaves synchronisation to `flush`, `Ordered` calls `File::sync_data` before returning or renaming into place, and `Durable` also synchronises the directory holding the file after creating, renaming or erasing it, and the parent of each directory created or erased for it
 - Write whole values (`set`, `set_payload`) atomically by default via unique sibling temporary files (`.<name>.<pid>.<counter>.zarrs.tmp`) and `rename`, configured with `FilesystemStoreOptions::write_atomicity`
   - `set_payload` uses vectored I/O (`write_vectored`) without concatenating parts
   - `list`, `list_prefix`, `list_dir`, and `size` exclude `.zarrs.tmp` temporary files, and `size` no longer panics if a file disappears concurrently
