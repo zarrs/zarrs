@@ -248,6 +248,22 @@ impl ArrayToArrayCodecTraits for CastValueCodecBound {
         zarrs_codec::plan::plan_elementwise_decode_request(shape, request)
     }
 
+    fn supports_partial_encode(&self) -> bool {
+        true
+    }
+
+    fn plans_partial_encode(&self) -> bool {
+        true
+    }
+
+    fn plan_partial_encode_request<'a>(
+        &self,
+        shape: &[NonZeroU64],
+        indexer: zarrs_codec::plan::PlanIndexer<'a>,
+    ) -> Result<zarrs_codec::plan::ArrayToArrayEncodePlan<'a>, CodecError> {
+        zarrs_codec::plan::plan_elementwise_encode_request(shape, indexer)
+    }
+
     fn encoded_data_type(&self) -> &DataType {
         &self.encoded_data_type
     }

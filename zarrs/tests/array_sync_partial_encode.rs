@@ -374,7 +374,6 @@ fn test_squeeze_sync_partial_encoding() {
 }
 
 #[test]
-#[ignore = "partial encoding with fixedscaleoffset is not yet supported"] // FIXME
 fn test_fixedscaleoffset_sync_partial_encoding() {
     use zarrs::array::codec::FixedScaleOffsetCodec;
     use zarrs::metadata_ext::codec::fixedscaleoffset::FixedScaleOffsetCodecConfiguration;
