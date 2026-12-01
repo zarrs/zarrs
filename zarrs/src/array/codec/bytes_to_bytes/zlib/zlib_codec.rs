@@ -9,7 +9,7 @@ use super::{ZlibCodecConfiguration, ZlibCodecConfigurationV1, ZlibCompressionLev
 use crate::array::{BytesRepresentation, CowBytes};
 use zarrs_codec::{
     BytesToBytesCodecDecodeInto, BytesToBytesCodecTraits, CodecError, CodecMetadataOptions,
-    CodecOptions, CodecTraits, ComputeResources, PartialEncoderCapability, RecommendedConcurrency,
+    CodecOptions, CodecTraits, ComputeResources, RecommendedConcurrency,
 };
 use zarrs_metadata::Configuration;
 
@@ -54,15 +54,8 @@ impl CodecTraits for ZlibCodec {
             ZlibCodecConfiguration::V1(ZlibCodecConfigurationV1 { level: self.level });
         Some(configuration.into())
     }
-
-    fn partial_encoder_capability(&self) -> PartialEncoderCapability {
-        PartialEncoderCapability {
-            partial_encode: false,
-        }
-    }
 }
 
-#[cfg_attr(feature = "async", maybe_send_sync::async_trait)]
 impl BytesToBytesCodecTraits for ZlibCodec {
     fn into_dyn(self: Arc<Self>) -> Arc<dyn BytesToBytesCodecTraits> {
         self as Arc<dyn BytesToBytesCodecTraits>

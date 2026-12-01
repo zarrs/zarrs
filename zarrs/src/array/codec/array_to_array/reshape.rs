@@ -55,7 +55,6 @@
 
 mod reshape_codec;
 mod reshape_codec_grid_mapping;
-mod reshape_codec_partial;
 
 use std::num::NonZeroU64;
 use std::sync::Arc;
@@ -142,6 +141,7 @@ enum ReshapedIndexer {
     Indices(Vec<ArrayIndices>),
 }
 
+#[cfg(test)]
 impl ReshapedIndexer {
     fn as_indexer(&self) -> &dyn Indexer {
         match self {
@@ -1069,24 +1069,18 @@ mod tests {
             .unwrap()
             .into_vec();
         let output = Arc::new(Mutex::new(Some(encoded_chunk)));
-        let input_output_handle = bytes_codec
-            .clone()
-            .partial_encoder(
-                output.clone(),
-                &encoded_shape,
-                &CodecOptions::default(),
-                &Resources::default(),
-            )
-            .unwrap();
-        let partial_encoder = codec
-            .clone()
-            .partial_encoder(
-                input_output_handle,
-                shape,
-                &CodecOptions::default(),
-                &Resources::default(),
-            )
-            .unwrap();
+        let partial_encoder = crate::array::CodecChainBound::from_bound_for_test(
+            vec![codec.clone()],
+            bytes_codec.clone(),
+            vec![],
+        )
+        .partial_encoder(
+            output.clone(),
+            shape,
+            &CodecOptions::default(),
+            &Resources::default(),
+        )
+        .unwrap();
         assert!(partial_encoder.supports_partial_encode());
 
         let bytes = crate::array::transmute_to_bytes_vec(elements_partial_encode);

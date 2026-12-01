@@ -113,9 +113,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Bump `zarrs_metadata` to 0.7.6, `itertools` to 0.15.0, and `unsafe_cell_slice` to 0.2.4
 
 ### Removed
-- **Breaking**: Remove partial decoder factory methods (`partial_decoder` and `async_partial_decoder`) from `ArrayToArrayCodecTraits`, `ArrayToBytesCodecTraits`, and `BytesToBytesCodecTraits`, remove `PartialDecoderCapability` and `CodecTraits::partial_decoder_capability`, and remove `ByteIntervalPartialDecoder`
-  - Custom codecs now participate in partial decoding through `BytesToBytesCodecTraits::source_step`, `ArrayToArrayCodecTraits::plan_decode_request`, and `ArrayToBytesCodecTraits::{plan_decode, prepare_decode}`
-  - Out-of-tree codecs that do not override these methods automatically fall back to whole-chunk decoding (`SourceStep::Materialize`, `ArrayToArrayDecodePlan::Whole`, `plan_decode_whole`, and `prepare_decode_default`)
+- **Breaking**: Remove partial decoder and encoder factory methods (`partial_decoder`, `async_partial_decoder`, `partial_encoder`, and `async_partial_encoder`) from `ArrayToArrayCodecTraits`, `ArrayToBytesCodecTraits`, and `BytesToBytesCodecTraits`, remove `CodecPartialDefault`, `PartialDecoderCapability`, `PartialEncoderCapability`, `CodecTraits::partial_decoder_capability`, `CodecTraits::partial_encoder_capability`, and `ByteIntervalPartialDecoder`
+  - Custom codecs now participate in partial decoding and encoding through `BytesToBytesCodecTraits::source_step`, `ArrayToArrayCodecTraits::{plan_decode_request, plan_partial_encode_request, supports_partial_encode}`, and `ArrayToBytesCodecTraits::{plan_decode, prepare_decode, plan_partial_encode, supports_partial_encode}`
+  - Out-of-tree codecs that do not override these methods automatically fall back to whole-chunk decoding (`SourceStep::Materialize`, `ArrayToArrayDecodePlan::Whole`, `plan_decode_whole`, `prepare_decode_default`) and whole-chunk read-modify-write encoding (`ArrayToArrayEncodePlan::Unmapped`, `plan_partial_encode_whole`)
 - **Breaking**: Remove `[Async]StoragePartial{Encoder,Decoder}`, use `(storage, key)` instead
 - **Breaking**: Remove `[Async]{Array,Bytes}PartialEncoderTraits::into_dyn_decoder()`
 - **Breaking**: Remove `ArrayTo{Array,Bytes}CodecTraits::with_codec_specific_options`, codecs read their options in `UnboundArrayTo{Array,Bytes}CodecTraits::with_context` instead

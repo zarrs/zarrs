@@ -17,8 +17,7 @@ use crate::array::{
 use zarrs_codec::{
     ArrayBytesMask, ArrayCodecTraits, ArrayToBytesCodecTraits, CodecCreateError, CodecError,
     CodecMetadataOptions, CodecOptions, CodecSpecificOptions, CodecTraits, ComputeResources,
-    InvalidBytesLengthError, PartialEncoderCapability, RecommendedConcurrency,
-    UnboundArrayToBytesCodecTraits,
+    InvalidBytesLengthError, RecommendedConcurrency, UnboundArrayToBytesCodecTraits,
 };
 use zarrs_metadata::Configuration;
 
@@ -272,15 +271,8 @@ impl CodecTraits for OptionalCodec {
         });
         Some(configuration.into())
     }
-
-    fn partial_encoder_capability(&self) -> PartialEncoderCapability {
-        PartialEncoderCapability {
-            partial_encode: false,
-        }
-    }
 }
 
-#[cfg_attr(feature = "async", maybe_send_sync::async_trait)]
 impl UnboundArrayToBytesCodecTraits for OptionalCodec {
     fn into_dyn(self: Arc<Self>) -> Arc<dyn UnboundArrayToBytesCodecTraits> {
         self as Arc<dyn UnboundArrayToBytesCodecTraits>

@@ -11,7 +11,7 @@ use crate::array::{BytesRepresentation, CowBytes};
 use zarrs_codec::{
     BytesToBytesCodecDecodeInto, BytesToBytesCodecTraits, CodecCreateError, CodecError,
     CodecMetadataOptions, CodecOptions, CodecSpecificOptions, CodecTraits, ComputeResources,
-    PartialEncoderCapability, RecommendedConcurrency,
+    RecommendedConcurrency,
 };
 use zarrs_metadata::Configuration;
 
@@ -180,15 +180,8 @@ impl CodecTraits for ZstdCodec {
         });
         Some(configuration.into())
     }
-
-    fn partial_encoder_capability(&self) -> PartialEncoderCapability {
-        PartialEncoderCapability {
-            partial_encode: false,
-        }
-    }
 }
 
-#[cfg_attr(feature = "async", maybe_send_sync::async_trait)]
 impl BytesToBytesCodecTraits for ZstdCodec {
     fn into_dyn(self: Arc<Self>) -> Arc<dyn BytesToBytesCodecTraits> {
         self as Arc<dyn BytesToBytesCodecTraits>

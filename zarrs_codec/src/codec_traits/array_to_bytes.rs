@@ -4,13 +4,11 @@ use std::sync::Arc;
 use zarrs_chunk_grid::ChunkGridCreateError;
 use zarrs_data_type::{DataType, FillValue};
 
-use crate::codec_partial_default::ArrayToBytesCodecPartialDefault;
 use crate::stream::{IncrementalEncoder, StreamCapabilities};
 use crate::{
     ArrayBytes, ArrayBytesTarget, ArrayCodecTraits, BytesDecodeInput, BytesRepresentation,
     ChunkGridDecoded, ChunkGridDecodedRef, CodecCreateError, CodecError, CodecOptions,
-    CodecSpecificOptions, CodecTraits, ComputeResources, CowBytes, Resources,
-    SyncArrayPartialEncoderTraits, SyncBytesPartialEncoderTraits, decode_into_array_bytes_target,
+    CodecSpecificOptions, CodecTraits, ComputeResources, CowBytes, decode_into_array_bytes_target,
 };
 
 /// Subchunking traits for an array-to-bytes codec bound to a data type and fill value.
@@ -105,11 +103,7 @@ pub trait ArrayToBytesCodecSubchunkingTraits: ArrayToBytesCodecTraits {
     }
 }
 
-#[cfg(feature = "async")]
-use crate::{AsyncArrayPartialEncoderTraits, AsyncBytesPartialEncoderTraits};
-
 /// Traits for array to bytes codecs.
-#[cfg_attr(feature = "async", maybe_send_sync::async_trait)]
 pub trait UnboundArrayToBytesCodecTraits: CodecTraits + core::fmt::Debug {
     /// Return a dynamic version of the codec.
     fn into_dyn(self: Arc<Self>) -> Arc<dyn UnboundArrayToBytesCodecTraits>;
@@ -133,7 +127,6 @@ pub trait UnboundArrayToBytesCodecTraits: CodecTraits + core::fmt::Debug {
 }
 
 /// Runtime traits for an array-to-bytes codec bound to a data type and fill value.
-#[cfg_attr(feature = "async", maybe_send_sync::async_trait)]
 pub trait ArrayToBytesCodecTraits: ArrayCodecTraits + core::fmt::Debug {
     /// Return a dynamic version of the bound codec.
     fn into_dyn(self: Arc<Self>) -> Arc<dyn ArrayToBytesCodecTraits>;
@@ -316,50 +309,5 @@ pub trait ArrayToBytesCodecTraits: ArrayCodecTraits + core::fmt::Debug {
     /// Defaults to `false`.
     fn supports_partial_encode(&self) -> bool {
         false
-    }
-
-    /// Initialise a partial encoder.
-    ///
-    /// # Errors
-    /// Returns a [`CodecError`] if initialisation fails.
-    fn partial_encoder(
-        self: Arc<Self>,
-        input_output_handle: Arc<dyn SyncBytesPartialEncoderTraits>,
-        shape: &[NonZeroU64],
-        options: &CodecOptions,
-        resources: &Resources,
-    ) -> Result<Arc<dyn SyncArrayPartialEncoderTraits>, CodecError> {
-        _ = options;
-        _ = resources;
-        Ok(Arc::new(ArrayToBytesCodecPartialDefault::new(
-            input_output_handle,
-            shape.to_vec(),
-            self.data_type().clone(),
-            self.fill_value().cloned(),
-            self.into_dyn(),
-        )))
-    }
-
-    #[cfg(feature = "async")]
-    /// Initialise an asynchronous partial encoder.
-    ///
-    /// # Errors
-    /// Returns a [`CodecError`] if initialisation fails.
-    async fn async_partial_encoder(
-        self: Arc<Self>,
-        input_output_handle: Arc<dyn AsyncBytesPartialEncoderTraits>,
-        shape: &[NonZeroU64],
-        options: &CodecOptions,
-        resources: &Resources,
-    ) -> Result<Arc<dyn AsyncArrayPartialEncoderTraits>, CodecError> {
-        _ = options;
-        _ = resources;
-        Ok(Arc::new(ArrayToBytesCodecPartialDefault::new(
-            input_output_handle,
-            shape.to_vec(),
-            self.data_type().clone(),
-            self.fill_value().cloned(),
-            self.into_dyn(),
-        )))
     }
 }

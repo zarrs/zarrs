@@ -11,7 +11,7 @@ use unsafe_cell_slice::UnsafeCellSlice;
 use zarrs_codec::AsyncBytesPartialDecoderTraits;
 use zarrs_codec::{
     ArrayBytesTarget, CodecCreateError, CodecMetadataOptions, CodecSpecificOptions, CodecTraits,
-    ComputeResources, PartialEncoderCapability, UnboundArrayToBytesCodecTraits,
+    ComputeResources, Resources, SyncBytesPartialDecoderTraits, UnboundArrayToBytesCodecTraits,
 };
 use zarrs_metadata::Configuration;
 use zarrs_plugin::ZarrVersion;
@@ -58,12 +58,6 @@ impl CodecTraits for CountingCodec<dyn UnboundArrayToBytesCodecTraits> {
     ) -> Option<Configuration> {
         None
     }
-
-    fn partial_encoder_capability(&self) -> PartialEncoderCapability {
-        PartialEncoderCapability {
-            partial_encode: false,
-        }
-    }
 }
 
 impl UnboundArrayToBytesCodecTraits for CountingCodec<dyn UnboundArrayToBytesCodecTraits> {
@@ -104,7 +98,6 @@ impl ArrayCodecTraits for CountingCodec<dyn ArrayToBytesCodecTraits> {
     }
 }
 
-#[cfg_attr(feature = "async", maybe_send_sync::async_trait)]
 impl ArrayToBytesCodecTraits for CountingCodec<dyn ArrayToBytesCodecTraits> {
     fn into_dyn(self: Arc<Self>) -> Arc<dyn ArrayToBytesCodecTraits> {
         self

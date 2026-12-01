@@ -2,14 +2,11 @@ use std::collections::HashMap;
 use std::num::NonZeroU64;
 use std::sync::Arc;
 
-#[cfg(feature = "async")]
-use zarrs_codec::AsyncArrayPartialEncoderTraits;
 use zarrs_codec::{
     ArrayBytes, ArrayBytesTarget, ArrayCodecTraits, ArrayToArrayCodecGeometryIdentityTraits,
     ArrayToArrayCodecTraits, CodecCreateError, CodecError, CodecMetadataOptions, CodecOptions,
     CodecSpecificOptions, CodecTraits, ComputeResources, InvalidBytesLengthError,
-    PartialEncoderCapability, RecommendedConcurrency, Resources, SyncArrayPartialEncoderTraits,
-    UnboundArrayToArrayCodecTraits, decode_into_array_bytes_target,
+    RecommendedConcurrency, UnboundArrayToArrayCodecTraits, decode_into_array_bytes_target,
 };
 use zarrs_data_type::codec_traits::cast_value::{
     CastValueDataTypeExt, CastValueDataTypeTraits, CastValueDataTypeTraitsArc, CastValueKernel,
@@ -93,15 +90,8 @@ impl CodecTraits for CastValueCodec {
     ) -> Option<Configuration> {
         Some(CastValueCodecConfiguration::V1(self.configuration.clone()).into())
     }
-
-    fn partial_encoder_capability(&self) -> PartialEncoderCapability {
-        PartialEncoderCapability {
-            partial_encode: true,
-        }
-    }
 }
 
-#[cfg_attr(feature = "async", maybe_send_sync::async_trait)]
 impl UnboundArrayToArrayCodecTraits for CastValueCodec {
     fn into_dyn(self: Arc<Self>) -> Arc<dyn UnboundArrayToArrayCodecTraits> {
         self as Arc<dyn UnboundArrayToArrayCodecTraits>
@@ -234,7 +224,6 @@ impl ArrayCodecTraits for CastValueCodecBound {
 
 impl ArrayToArrayCodecGeometryIdentityTraits for CastValueCodecBound {}
 
-#[cfg_attr(feature = "async", maybe_send_sync::async_trait)]
 impl ArrayToArrayCodecTraits for CastValueCodecBound {
     fn into_dyn(self: Arc<Self>) -> Arc<dyn ArrayToArrayCodecTraits> {
         self as Arc<dyn ArrayToArrayCodecTraits>
@@ -437,60 +426,6 @@ impl ArrayToArrayCodecTraits for CastValueCodecBound {
             let decoded = self.decode(bytes, shape, options, resources)?;
             decode_into_array_bytes_target(&decoded, target)
         }
-    }
-
-    fn partial_encoder(
-        self: Arc<Self>,
-        input_output_handle: Arc<dyn SyncArrayPartialEncoderTraits>,
-        _shape: &[NonZeroU64],
-        _options: &CodecOptions,
-        _resources: &Resources,
-    ) -> Result<Arc<dyn SyncArrayPartialEncoderTraits>, CodecError> {
-        self.validate_partial_handle_data_type(input_output_handle.data_type())?;
-        Ok(Arc::new(self.partial(input_output_handle)?))
-    }
-
-    #[cfg(feature = "async")]
-    async fn async_partial_encoder(
-        self: Arc<Self>,
-        input_output_handle: Arc<dyn AsyncArrayPartialEncoderTraits>,
-        _shape: &[NonZeroU64],
-        _options: &CodecOptions,
-        _resources: &Resources,
-    ) -> Result<Arc<dyn AsyncArrayPartialEncoderTraits>, CodecError> {
-        self.validate_partial_handle_data_type(input_output_handle.data_type())?;
-        Ok(Arc::new(self.partial(input_output_handle)?))
-    }
-}
-
-impl CastValueCodecBound {
-    fn validate_partial_handle_data_type(&self, data_type: &DataType) -> Result<(), CodecError> {
-        if data_type != &self.encoded_data_type {
-            return Err(CodecError::Other(format!(
-                "cast_value partial handle data type {data_type} does not match encoded data type {}",
-                self.encoded_data_type
-            )));
-        }
-        Ok(())
-    }
-
-    fn partial<T: ?Sized>(
-        &self,
-        input_output_handle: Arc<T>,
-    ) -> Result<super::cast_value_codec_partial::CastValueCodecPartial<T>, CodecError> {
-        super::cast_value_codec_partial::CastValueCodecPartial::new(
-            input_output_handle,
-            &self.data_type,
-            self.cast_value.clone(),
-            &self.encoded_data_type,
-            self.encoded_cast_value.clone(),
-            self.encode_scalar_map.clone(),
-            self.decode_scalar_map.clone(),
-            self.rounding,
-            self.out_of_range,
-            self.encode_kernel,
-            self.decode_kernel,
-        )
     }
 }
 

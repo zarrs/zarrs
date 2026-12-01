@@ -13,22 +13,19 @@ use zarrs_codec::{
     ArrayBytesFixedDisjointView, ArrayBytesTarget, ArrayCodecTraits, ArrayToBytesCodecTraits,
     BytesDecodeInput, CodecCreateError, CodecError, CodecMetadataOptions, CodecOptions,
     CodecSpecificOptions, CodecTraits, ComputeResources, ExpectedFixedLengthBytesError,
-    InvalidBytesLengthError, InvalidNumberOfElementsError, PartialEncoderCapability,
-    RecommendedConcurrency, Resources, SyncArrayPartialEncoderTraits,
-    SyncBytesPartialEncoderTraits, UnboundArrayToBytesCodecTraits, decode_into_array_bytes_target,
+    InvalidBytesLengthError, InvalidNumberOfElementsError, RecommendedConcurrency,
+    UnboundArrayToBytesCodecTraits, decode_into_array_bytes_target,
 };
 use zarrs_plugin::{ExtensionAliasesV3, ZarrVersion};
 use zarrs_storage::byte_range::ByteRange;
 
 use super::{
     BytesCodecConfiguration, BytesCodecConfigurationV1, BytesDataTypeExt, BytesDataTypeTraitsArc,
-    Endianness, bytes_codec_partial,
+    Endianness,
 };
 use crate::array::{ArrayBytes, BytesRepresentation, CowBytes, DataType, FillValue};
 use std::num::NonZeroU64;
 
-#[cfg(feature = "async")]
-use zarrs_codec::{AsyncArrayPartialEncoderTraits, AsyncBytesPartialEncoderTraits};
 use zarrs_metadata::Configuration;
 
 /// A `bytes` codec implementation.
@@ -103,15 +100,8 @@ impl CodecTraits for BytesCodec {
         });
         Some(configuration.into())
     }
-
-    fn partial_encoder_capability(&self) -> PartialEncoderCapability {
-        PartialEncoderCapability {
-            partial_encode: true,
-        }
-    }
 }
 
-#[cfg_attr(feature = "async", maybe_send_sync::async_trait)]
 impl UnboundArrayToBytesCodecTraits for BytesCodec {
     fn into_dyn(self: Arc<Self>) -> Arc<dyn UnboundArrayToBytesCodecTraits> {
         self as Arc<dyn UnboundArrayToBytesCodecTraits>
@@ -466,7 +456,6 @@ impl ArrayCodecTraits for BytesCodecBound {
     }
 }
 
-#[cfg_attr(feature = "async", maybe_send_sync::async_trait)]
 impl ArrayToBytesCodecTraits for BytesCodecBound {
     fn into_dyn(self: Arc<Self>) -> Arc<dyn ArrayToBytesCodecTraits> {
         self as Arc<dyn ArrayToBytesCodecTraits>
@@ -508,43 +497,6 @@ impl ArrayToBytesCodecTraits for BytesCodecBound {
         bytes_decoded.validate(num_elements, &self.data_type)?;
 
         Ok(bytes_decoded)
-    }
-
-    fn partial_encoder(
-        self: Arc<Self>,
-        input_output_handle: Arc<dyn SyncBytesPartialEncoderTraits>,
-        shape: &[NonZeroU64],
-        _options: &CodecOptions,
-        _resources: &Resources,
-    ) -> Result<Arc<dyn SyncArrayPartialEncoderTraits>, CodecError> {
-        Ok(Arc::new(bytes_codec_partial::BytesCodecPartial::new(
-            input_output_handle,
-            shape,
-            &self.data_type,
-            self.data_type_size,
-            self.bytes.clone(),
-            self.fill_value.as_ref(),
-            self.endian,
-        )))
-    }
-
-    #[cfg(feature = "async")]
-    async fn async_partial_encoder(
-        self: Arc<Self>,
-        input_output_handle: Arc<dyn AsyncBytesPartialEncoderTraits>,
-        shape: &[NonZeroU64],
-        _options: &CodecOptions,
-        _resources: &Resources,
-    ) -> Result<Arc<dyn AsyncArrayPartialEncoderTraits>, CodecError> {
-        Ok(Arc::new(bytes_codec_partial::BytesCodecPartial::new(
-            input_output_handle,
-            shape,
-            &self.data_type,
-            self.data_type_size,
-            self.bytes.clone(),
-            self.fill_value.as_ref(),
-            self.endian,
-        )))
     }
 
     fn decode_into(
@@ -1001,7 +953,7 @@ impl ArrayToBytesCodecTraits for BytesCodecBound {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::array::{ArrayBytesFixedDisjointView, ArraySubset, data_type};
+    use crate::array::{ArrayBytesFixedDisjointView, ArraySubset, Resources, data_type};
     use unsafe_cell_slice::UnsafeCellSlice;
     fn decode_into_view(
         codec: &Arc<dyn ArrayToBytesCodecTraits>,

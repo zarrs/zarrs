@@ -351,7 +351,7 @@ fn indexer_partial_encode_impl<T: ElementOwned>(
         .unwrap();
     assert_eq!(
         partial_encoder.supports_partial_encode(),
-        codec.partial_encoder_capability().partial_encode && output.supports_partial_encode()
+        bound_codec.supports_partial_encode() && output.supports_partial_encode()
     );
 
     partial_encoder

@@ -14,8 +14,8 @@ use zarrs_codec::{
     ArrayBytes, ArrayBytesFixedDisjointView, ArrayBytesTarget, ArrayCodecTraits,
     ArrayToArrayCodecGeometryIdentityTraits, ArrayToArrayCodecTraits, CodecCreateError, CodecError,
     CodecMetadataOptions, CodecOptions, CodecSpecificOptions, CodecTraits, ComputeResources,
-    ExpectedOptionalBytesError, InvalidBytesLengthError, PartialEncoderCapability,
-    RecommendedConcurrency, UnboundArrayToArrayCodecTraits, decode_into_array_bytes_target,
+    ExpectedOptionalBytesError, InvalidBytesLengthError, RecommendedConcurrency,
+    UnboundArrayToArrayCodecTraits, decode_into_array_bytes_target,
 };
 use zarrs_metadata::Configuration;
 use zarrs_metadata::v2::DataTypeMetadataV2;
@@ -143,12 +143,6 @@ impl CodecTraits for FixedScaleOffsetCodec {
             },
         );
         Some(configuration.into())
-    }
-
-    fn partial_encoder_capability(&self) -> PartialEncoderCapability {
-        PartialEncoderCapability {
-            partial_encode: true,
-        }
     }
 }
 
@@ -446,7 +440,6 @@ fn encode_fill_value(
     ))
 }
 
-#[cfg_attr(feature = "async", maybe_send_sync::async_trait)]
 impl UnboundArrayToArrayCodecTraits for FixedScaleOffsetCodec {
     fn into_dyn(self: Arc<Self>) -> Arc<dyn UnboundArrayToArrayCodecTraits> {
         self as Arc<dyn UnboundArrayToArrayCodecTraits>
@@ -516,7 +509,6 @@ impl ArrayCodecTraits for FixedScaleOffsetCodecBound {
 
 impl ArrayToArrayCodecGeometryIdentityTraits for FixedScaleOffsetCodecBound {}
 
-#[cfg_attr(feature = "async", maybe_send_sync::async_trait)]
 impl ArrayToArrayCodecTraits for FixedScaleOffsetCodecBound {
     fn into_dyn(self: Arc<Self>) -> Arc<dyn ArrayToArrayCodecTraits> {
         self as Arc<dyn ArrayToArrayCodecTraits>

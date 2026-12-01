@@ -13,8 +13,7 @@ use super::super::{
 use crate::array::{BytesRepresentation, CowBytes};
 use zarrs_codec::{
     BytesToBytesCodecDecodeInto, BytesToBytesCodecTraits, CodecCreateError, CodecError,
-    CodecMetadataOptions, CodecOptions, CodecTraits, ComputeResources, PartialEncoderCapability,
-    RecommendedConcurrency,
+    CodecMetadataOptions, CodecOptions, CodecTraits, ComputeResources, RecommendedConcurrency,
 };
 
 /// A `blosc` codec implementation.
@@ -171,15 +170,8 @@ impl CodecTraits for BloscCodec {
             }
         }
     }
-
-    fn partial_encoder_capability(&self) -> PartialEncoderCapability {
-        PartialEncoderCapability {
-            partial_encode: false,
-        }
-    }
 }
 
-#[cfg_attr(feature = "async", maybe_send_sync::async_trait)]
 impl BytesToBytesCodecTraits for BloscCodec {
     fn into_dyn(self: Arc<Self>) -> Arc<dyn BytesToBytesCodecTraits> {
         self as Arc<dyn BytesToBytesCodecTraits>

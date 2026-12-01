@@ -8,7 +8,7 @@ use crate::array::codec::bytes_to_bytes::into_owned_with_spare_capacity;
 use crate::array::{BytesRepresentation, CowBytes};
 use zarrs_codec::{
     BytesToBytesCodecTraits, CodecError, CodecMetadataOptions, CodecOptions, CodecTraits,
-    ComputeResources, PartialEncoderCapability, RecommendedConcurrency,
+    ComputeResources, RecommendedConcurrency,
 };
 use zarrs_metadata::Configuration;
 
@@ -38,12 +38,6 @@ impl CodecTraits for Fletcher32Codec {
     ) -> Option<Configuration> {
         let configuration = Fletcher32CodecConfiguration::V1(Fletcher32CodecConfigurationV1 {});
         Some(configuration.into())
-    }
-
-    fn partial_encoder_capability(&self) -> PartialEncoderCapability {
-        PartialEncoderCapability {
-            partial_encode: false,
-        }
     }
 }
 
@@ -84,7 +78,6 @@ pub(super) fn h5_checksum_fletcher32(data: &[u8]) -> u32 {
     (sum2 << 16) | sum1
 }
 
-#[cfg_attr(feature = "async", maybe_send_sync::async_trait)]
 impl BytesToBytesCodecTraits for Fletcher32Codec {
     fn into_dyn(self: Arc<Self>) -> Arc<dyn BytesToBytesCodecTraits> {
         self as Arc<dyn BytesToBytesCodecTraits>

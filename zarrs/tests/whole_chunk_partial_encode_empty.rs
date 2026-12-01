@@ -12,7 +12,7 @@ use zarrs::array::{
 use zarrs::metadata::v3::MetadataV3;
 use zarrs::storage::store::MemoryStore;
 use zarrs::storage::{StoreKey, SyncReadableStorageTraits};
-use zarrs_codec::{ArrayToBytesCodecTraits, CodecOptions, CodecSpecificOptions};
+use zarrs_codec::{CodecOptions, CodecSpecificOptions};
 
 struct Case {
     name: &'static str,

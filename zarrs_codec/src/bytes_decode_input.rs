@@ -158,12 +158,6 @@ mod tests {
     }
 
     impl CodecTraits for Producer {
-        fn partial_encoder_capability(&self) -> PartialEncoderCapability {
-            PartialEncoderCapability {
-                partial_encode: false,
-            }
-        }
-
         fn configuration(
             &self,
             _: ZarrVersion,

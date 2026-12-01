@@ -9,14 +9,11 @@ use crate::array::{
     ArrayIndices, ArraySubset, ChunkGrid, ChunkShape, DataType, FillValue, ravel_indices,
     unravel_index,
 };
-#[cfg(feature = "async")]
-use zarrs_codec::AsyncArrayPartialEncoderTraits;
 use zarrs_codec::{
     ArrayBytes, ArrayBytesTarget, ArrayCodecTraits, ArrayToArrayCodecTraits, ChunkGridDecoded,
     ChunkGridDecodedRef, ChunkGridEncoded, ChunkGridEncodedRef, CodecCreateError, CodecError,
     CodecMetadataOptions, CodecOptions, CodecSpecificOptions, CodecTraits, ComputeResources,
-    PartialEncoderCapability, RecommendedConcurrency, Resources, SyncArrayPartialEncoderTraits,
-    UnboundArrayToArrayCodecTraits,
+    RecommendedConcurrency, UnboundArrayToArrayCodecTraits,
 };
 use zarrs_metadata::Configuration;
 use zarrs_metadata_ext::codec::reshape::{
@@ -64,22 +61,6 @@ impl ReshapeCodec {
     }
 }
 
-impl ReshapeCodecBound {
-    fn new_partial<T: ?Sized>(
-        &self,
-        input_handle: Arc<T>,
-        decoded_shape: &[NonZeroU64],
-    ) -> Result<super::reshape_codec_partial::ReshapeCodecPartial<T>, CodecError> {
-        let encoded_shape = super::get_encoded_shape(&self.shape, decoded_shape)?;
-        Ok(super::reshape_codec_partial::ReshapeCodecPartial::new(
-            input_handle,
-            decoded_shape,
-            &self.data_type,
-            encoded_shape,
-        ))
-    }
-}
-
 impl CodecTraits for ReshapeCodec {
     fn configuration(
         &self,
@@ -91,15 +72,8 @@ impl CodecTraits for ReshapeCodec {
         });
         Some(configuration.into())
     }
-
-    fn partial_encoder_capability(&self) -> PartialEncoderCapability {
-        PartialEncoderCapability {
-            partial_encode: true,
-        }
-    }
 }
 
-#[cfg_attr(feature = "async", maybe_send_sync::async_trait)]
 impl UnboundArrayToArrayCodecTraits for ReshapeCodec {
     fn into_dyn(self: Arc<Self>) -> Arc<dyn UnboundArrayToArrayCodecTraits> {
         self as Arc<dyn UnboundArrayToArrayCodecTraits>
@@ -257,7 +231,6 @@ impl zarrs_codec::ArrayToArrayCodecGeometryTraits for ReshapeCodecBound {
     }
 }
 
-#[cfg_attr(feature = "async", maybe_send_sync::async_trait)]
 impl ArrayToArrayCodecTraits for ReshapeCodecBound {
     fn into_dyn(self: Arc<Self>) -> Arc<dyn ArrayToArrayCodecTraits> {
         self as Arc<dyn ArrayToArrayCodecTraits>
@@ -334,27 +307,6 @@ impl ArrayToArrayCodecTraits for ReshapeCodecBound {
         Ok(zarrs_codec::plan::ArrayToArrayEncodePlan::PassThrough(
             encoded_indexer,
         ))
-    }
-
-    fn partial_encoder(
-        self: Arc<Self>,
-        input_output_handle: Arc<dyn SyncArrayPartialEncoderTraits>,
-        shape: &[NonZeroU64],
-        _options: &CodecOptions,
-        _resources: &Resources,
-    ) -> Result<Arc<dyn SyncArrayPartialEncoderTraits>, CodecError> {
-        Ok(Arc::new(self.new_partial(input_output_handle, shape)?))
-    }
-
-    #[cfg(feature = "async")]
-    async fn async_partial_encoder(
-        self: Arc<Self>,
-        input_output_handle: Arc<dyn AsyncArrayPartialEncoderTraits>,
-        shape: &[NonZeroU64],
-        _options: &CodecOptions,
-        _resources: &Resources,
-    ) -> Result<Arc<dyn AsyncArrayPartialEncoderTraits>, CodecError> {
-        Ok(Arc::new(self.new_partial(input_output_handle, shape)?))
     }
 }
 

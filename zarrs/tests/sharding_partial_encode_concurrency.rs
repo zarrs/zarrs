@@ -11,7 +11,7 @@ use zarrs::metadata::Configuration;
 use zarrs::storage::store::MemoryStore;
 use zarrs_codec::{
     BytesToBytesCodecTraits, CodecError, CodecMetadataOptions, CodecOptions, CodecTraits,
-    PartialEncoderCapability, RecommendedConcurrency,
+    RecommendedConcurrency,
 };
 use zarrs_plugin::ZarrVersion;
 
@@ -31,11 +31,6 @@ impl CodecTraits for RecordingCodec {
         _options: &CodecMetadataOptions,
     ) -> Option<Configuration> {
         Some(Configuration::default())
-    }
-    fn partial_encoder_capability(&self) -> PartialEncoderCapability {
-        PartialEncoderCapability {
-            partial_encode: false,
-        }
     }
 }
 impl RecordingCodec {

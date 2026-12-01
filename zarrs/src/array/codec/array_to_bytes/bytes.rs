@@ -30,7 +30,6 @@
 //! ```
 
 mod bytes_codec;
-mod bytes_codec_partial;
 
 use std::sync::Arc;
 

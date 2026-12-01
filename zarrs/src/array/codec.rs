@@ -138,11 +138,15 @@ pub(crate) mod test_helpers {
     use zarrs_codec::{
         ArrayToBytesCodecTraits, BytesToBytesCodecTraits, CodecError, CodecOptions,
         CodecSpecificOptions, Resources, SyncArrayPartialDecoderTraits,
-        SyncBytesPartialDecoderTraits, UnboundArrayToArrayCodecTraits,
+        SyncArrayPartialEncoderTraits, SyncBytesPartialDecoderTraits,
+        SyncBytesPartialEncoderTraits, UnboundArrayToArrayCodecTraits,
         UnboundArrayToBytesCodecTraits,
     };
     #[cfg(feature = "async")]
-    use zarrs_codec::{AsyncArrayPartialDecoderTraits, AsyncBytesPartialDecoderTraits};
+    use zarrs_codec::{
+        AsyncArrayPartialDecoderTraits, AsyncArrayPartialEncoderTraits,
+        AsyncBytesPartialDecoderTraits, AsyncBytesPartialEncoderTraits,
+    };
     use zarrs_data_type::{DataType, FillValue};
 
     use super::{BytesCodec, CodecChain, CodecChainBound};
@@ -160,6 +164,34 @@ pub(crate) mod test_helpers {
             options,
             resources,
         )
+    }
+
+    pub(crate) fn bound_a2b_partial_encoder(
+        codec: Arc<dyn ArrayToBytesCodecTraits>,
+        input_output_handle: Arc<dyn SyncBytesPartialEncoderTraits>,
+        shape: &[NonZeroU64],
+        options: &CodecOptions,
+        resources: &Resources,
+    ) -> Result<Arc<dyn SyncArrayPartialEncoderTraits>, CodecError> {
+        CodecChainBound::from_bound_for_test(vec![], codec, vec![]).partial_encoder(
+            input_output_handle,
+            shape,
+            options,
+            resources,
+        )
+    }
+
+    #[cfg(feature = "async")]
+    pub(crate) async fn bound_a2b_async_partial_encoder(
+        codec: Arc<dyn ArrayToBytesCodecTraits>,
+        input_output_handle: Arc<dyn AsyncBytesPartialEncoderTraits>,
+        shape: &[NonZeroU64],
+        options: &CodecOptions,
+        resources: &Resources,
+    ) -> Result<Arc<dyn AsyncArrayPartialEncoderTraits>, CodecError> {
+        CodecChainBound::from_bound_for_test(vec![], codec, vec![])
+            .async_partial_encoder(input_output_handle, shape, options, resources)
+            .await
     }
 
     #[cfg(feature = "async")]

@@ -43,12 +43,6 @@ impl ExtensionName for Producer {
 }
 
 impl CodecTraits for Producer {
-    fn partial_encoder_capability(&self) -> zarrs_codec::PartialEncoderCapability {
-        zarrs_codec::PartialEncoderCapability {
-            partial_encode: false,
-        }
-    }
-
     fn configuration(&self, _: ZarrVersion, _: &CodecMetadataOptions) -> Option<Configuration> {
         None
     }
@@ -312,11 +306,6 @@ impl ExtensionName for PlacingReceiver {
 }
 
 impl CodecTraits for PlacingReceiver {
-    fn partial_encoder_capability(&self) -> zarrs_codec::PartialEncoderCapability {
-        zarrs_codec::PartialEncoderCapability {
-            partial_encode: false,
-        }
-    }
     fn configuration(&self, _: ZarrVersion, _: &CodecMetadataOptions) -> Option<Configuration> {
         None
     }

@@ -12,7 +12,7 @@ use zarrs::array::{
 use zarrs::metadata::v3::MetadataV3;
 use zarrs::storage::store::MemoryStore;
 use zarrs::storage::{StoreKey, SyncWritableStorageTraits};
-use zarrs_codec::{ArrayToBytesCodecTraits, CodecOptions, CodecSpecificOptions};
+use zarrs_codec::{CodecOptions, CodecSpecificOptions};
 
 /// Bytes that no case can decode.
 const UNDECODABLE: &[u8] = b"garbage";

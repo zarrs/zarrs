@@ -16,10 +16,6 @@ pub mod stream;
 pub use codec_specific_options::CodecSpecificOptions;
 pub use resources::{ComputeResources, Resources};
 
-mod codec_partial_default;
-use codec_partial_default::BytesToBytesCodecPartialDefault;
-pub use codec_partial_default::CodecPartialDefault;
-
 mod array_bytes_fixed_disjoint_view;
 pub use array_bytes_fixed_disjoint_view::{
     ArrayBytesFixedDisjointView, ArrayBytesFixedDisjointViewCreateError,
@@ -81,7 +77,7 @@ pub use array_bytes::{
 use derive_more::derive::Display;
 pub use options::{CodecMetadataOptions, CodecOptions};
 use thiserror::Error;
-use zarrs_metadata::{ArrayShape, ChunkShape, Configuration};
+use zarrs_metadata::{ArrayShape, Configuration};
 use zarrs_storage::StorageError;
 use zarrs_storage::byte_range::InvalidByteRangeError;
 
@@ -455,16 +451,6 @@ impl<'a> From<ArrayBytesFixedDisjointView<'a>> for ArrayBytesTarget<'a> {
     fn from(view: ArrayBytesFixedDisjointView<'a>) -> Self {
         Self::Fixed(view)
     }
-}
-
-/// Describes the partial encoding capabilities of a codec.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PartialEncoderCapability {
-    /// Whether the codec supports partial encoding operations.
-    ///
-    /// If this returns `true`, the codec can efficiently handle partial encoding operations if supported by the parent codec or storage handle.
-    /// If this returns `false`, partial encoding will fall back to a full decode and encode operation.
-    pub partial_encode: bool,
 }
 
 mod chunk_grid_mapped {

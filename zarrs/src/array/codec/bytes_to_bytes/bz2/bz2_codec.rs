@@ -9,7 +9,7 @@ use super::{Bz2CodecConfiguration, Bz2CodecConfigurationV1, Bz2CompressionLevel}
 use crate::array::{BytesRepresentation, CowBytes};
 use zarrs_codec::{
     BytesToBytesCodecDecodeInto, BytesToBytesCodecTraits, CodecError, CodecMetadataOptions,
-    CodecOptions, CodecTraits, ComputeResources, PartialEncoderCapability, RecommendedConcurrency,
+    CodecOptions, CodecTraits, ComputeResources, RecommendedConcurrency,
 };
 use zarrs_metadata::Configuration;
 
@@ -55,15 +55,8 @@ impl CodecTraits for Bz2Codec {
         });
         Some(configuration.into())
     }
-
-    fn partial_encoder_capability(&self) -> PartialEncoderCapability {
-        PartialEncoderCapability {
-            partial_encode: false,
-        }
-    }
 }
 
-#[cfg_attr(feature = "async", maybe_send_sync::async_trait)]
 impl BytesToBytesCodecTraits for Bz2Codec {
     fn into_dyn(self: Arc<Self>) -> Arc<dyn BytesToBytesCodecTraits> {
         self as Arc<dyn BytesToBytesCodecTraits>

@@ -34,7 +34,6 @@
 //! ```
 
 mod bitround_codec;
-mod bitround_codec_partial;
 
 use std::sync::Arc;
 

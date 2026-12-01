@@ -240,19 +240,6 @@ impl<'a> ArrayBytes<'a> {
         }
     }
 
-    pub(crate) fn new_empty(data_type: &DataType) -> Result<Self, CodecError> {
-        match data_type {
-            DataType::Fixed(_) => Ok(Self::new_flen(vec![])),
-            DataType::Variable(_) => {
-                Ok(Self::new_vlen(vec![], ArrayBytesOffsets::new(vec![0u32])?)?)
-            }
-            DataType::Optional(optional) => {
-                Ok(Self::new_empty(optional.data_type())?.with_optional_mask(Vec::<bool>::new()))
-            }
-            _ => Err("unsupported data type layout".into()),
-        }
-    }
-
     /// Convert the array bytes into fixed length bytes.
     ///
     /// # Errors
@@ -1525,21 +1512,6 @@ mod tests {
             ArrayBytes::new_fill_value(&data_type, count, &FillValue::new_optional_null()),
             Err(DataTypeFillValueError)
         ));
-    }
-
-    #[test]
-    fn empty_bytes_preserve_optional_layers() {
-        let data_type = DataType::new(FixedTestDataType(0))
-            .to_optional()
-            .to_optional();
-        let bytes = ArrayBytes::new_empty(&data_type).unwrap();
-        bytes.validate(0, &data_type).unwrap();
-        let outer = bytes.into_optional().unwrap();
-        assert!(outer.mask().is_empty());
-        let (inner, _) = outer.into_parts();
-        let inner = inner.into_optional().unwrap();
-        assert!(inner.mask().is_empty());
-        assert!(inner.data().clone().into_fixed().unwrap().is_empty());
     }
 
     #[test]

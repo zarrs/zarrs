@@ -33,12 +33,9 @@ use zarrs_codec::{
     ArrayBytesTarget, ArrayCodecTraits, ArrayToBytesCodecSubchunkingTraits,
     ArrayToBytesCodecTraits, BytesDecodeInput, ChunkGridDecoded, ChunkGridDecodedRef,
     CodecCreateError, CodecError, CodecMetadataOptions, CodecOptions, CodecSpecificOptions,
-    CodecTraits, ComputeResources, PartialEncoderCapability, RecommendedConcurrency, Resources,
-    SyncArrayPartialEncoderTraits, SyncBytesPartialEncoderTraits, UnboundArrayToBytesCodecTraits,
+    CodecTraits, ComputeResources, RecommendedConcurrency, UnboundArrayToBytesCodecTraits,
     copy_fill_value_into, decode_into_array_bytes_target,
 };
-#[cfg(feature = "async")]
-use zarrs_codec::{AsyncArrayPartialEncoderTraits, AsyncBytesPartialEncoderTraits};
 use zarrs_metadata::Configuration;
 use zarrs_plugin::{ExtensionAliasesV3, ZarrVersion};
 
@@ -304,15 +301,8 @@ impl CodecTraits for ShardingCodec {
         });
         Some(configuration.into())
     }
-
-    fn partial_encoder_capability(&self) -> PartialEncoderCapability {
-        PartialEncoderCapability {
-            partial_encode: true,
-        }
-    }
 }
 
-#[cfg_attr(feature = "async", maybe_send_sync::async_trait)]
 impl UnboundArrayToBytesCodecTraits for ShardingCodec {
     fn into_dyn(self: Arc<Self>) -> Arc<dyn UnboundArrayToBytesCodecTraits> {
         self as Arc<dyn UnboundArrayToBytesCodecTraits>
@@ -414,7 +404,6 @@ impl ArrayToBytesCodecSubchunkingTraits for ShardingCodecBound {
     }
 }
 
-#[cfg_attr(feature = "async", maybe_send_sync::async_trait)]
 impl ArrayToBytesCodecTraits for ShardingCodecBound {
     fn into_dyn(self: Arc<Self>) -> Arc<dyn ArrayToBytesCodecTraits> {
         self as Arc<dyn ArrayToBytesCodecTraits>
@@ -704,39 +693,6 @@ impl ArrayToBytesCodecTraits for ShardingCodecBound {
         // Subchunks are placed by their position in the shard, which needs a target with the shard shape
         let decoded = self.decode(encoded_shard, shape, options, resources)?;
         decode_into_array_bytes_target(&decoded, output_target)
-    }
-
-    fn partial_encoder(
-        self: Arc<Self>,
-        input_output_handle: Arc<dyn SyncBytesPartialEncoderTraits>,
-        shape: &[NonZeroU64],
-        _options: &CodecOptions,
-        _resources: &Resources,
-    ) -> Result<Arc<dyn SyncArrayPartialEncoderTraits>, CodecError> {
-        Ok(Arc::new(
-            crate::array::codec::planned_partial_encoder::SyncPlannedArrayPartialEncoder::new(
-                self,
-                input_output_handle,
-                shape,
-            ),
-        ))
-    }
-
-    #[cfg(feature = "async")]
-    async fn async_partial_encoder(
-        self: Arc<Self>,
-        input_output_handle: Arc<dyn AsyncBytesPartialEncoderTraits>,
-        shape: &[NonZeroU64],
-        _options: &CodecOptions,
-        _resources: &Resources,
-    ) -> Result<Arc<dyn AsyncArrayPartialEncoderTraits>, CodecError> {
-        Ok(Arc::new(
-            crate::array::codec::planned_partial_encoder::AsyncPlannedArrayPartialEncoder::new(
-                self,
-                input_output_handle,
-                shape,
-            ),
-        ))
     }
 
     fn encoded_representation(
