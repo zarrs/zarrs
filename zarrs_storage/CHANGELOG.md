@@ -19,6 +19,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking**: Add `{Sync,Async}WritableStorageTraits::flush`, a durability barrier for the writes that have returned, forwarded by `StorageHandle` and all storage adapters
   - It has no default implementation, so that a store wrapping another cannot silently skip forwarding it; stores whose completed writes are already durable (e.g. object stores, `MemoryStore`) return `Ok(())`
   - The trait docs say which stores must make writes durable, forward, or return `Ok(())`
+- Add `DeferredWriteStorageAdapter`, which stages writes in one store (e.g. `MemoryStore`) and applies them to another (e.g. an object store) on `flush`
+  - Reads see staged writes immediately, and a failed `flush` keeps them for a retry
+  - An asynchronous `flush` copies up to `with_flush_concurrency` keys at once (default 16)
 
 ### Changed
 - **Breaking**: Re-export `MaybeSend` and `MaybeSync` from the `maybe_send_sync` crate

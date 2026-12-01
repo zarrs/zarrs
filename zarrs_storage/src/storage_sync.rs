@@ -162,7 +162,9 @@ pub trait SyncAtomicRenameStorageTraits: MaybeSend + MaybeSync {
 /// **Make writes durable:**
 /// - Stores that acknowledge a write before it is durable, e.g. `zarrs_filesystem`'s
 ///   `FilesystemStore` with `WriteDurability::None` or `WriteDurability::Ordered`.
-/// - Stores that buffer or defer writes, e.g. a write-back cache or a zip writer.
+/// - Stores that buffer or defer writes, e.g.
+///   [`DeferredWriteStorageAdapter`](crate::storage_adapter::deferred_write::DeferredWriteStorageAdapter),
+///   a write-back cache, or a zip writer.
 ///
 /// **Forward:**
 /// - Every adapter or storage transformer that wraps another store.
