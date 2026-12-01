@@ -2,7 +2,7 @@
 
 use std::fs::{File, OpenOptions};
 use std::io::{ErrorKind, IoSlice, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
@@ -154,6 +154,11 @@ impl StagingFile {
                 Err(err) => return Err(err.into()),
             }
         }
+    }
+
+    /// The path of the destination file.
+    pub(crate) fn key_path(&self) -> &Path {
+        &self.key_path
     }
 
     /// Mutable access to the open staging file.

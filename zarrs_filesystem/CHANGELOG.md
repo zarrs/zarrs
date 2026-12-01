@@ -13,7 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Write whole values (`set`, `set_payload`) atomically by default via unique sibling temporary files (`.<name>.<pid>.<counter>.zarrs.tmp`) and `rename`, configured with `FilesystemStoreOptions::write_atomicity`
   - `set_payload` uses vectored I/O (`write_vectored`) without concatenating parts
   - `list`, `list_prefix`, `list_dir`, and `size` exclude `.zarrs.tmp` temporary files, and `size` no longer panics if a file disappears concurrently
-  - `set_partial_many` remains in-place and non-atomic
+  - `set_partial_many` stays in place and non-atomic with the default `WriteAtomicity::WholeValues`; the opt-in `WriteAtomicity::All` stages it too, copying the value (`copy_file_range` on Linux, a reflink on btrfs/XFS), patching the copy and renaming it into place
+    - Every partial write then copies the whole value: appending 64 KiB to a 64 MiB value took 28–99 ms on ext4, against 0.01–1.4 ms in place
 - Implement `SyncWritableStorageTraits::write_hints` on `SyncFilesystemStore`
 - Implement `SyncWritableStorageTraits::set_multipart` on `SyncFilesystemStore` (when `direct_io` is disabled), staging parts into `.zarrs.tmp` files with vectored writes, arbitrary offset `patch` (`MultipartPatch::Anywhere`), configured durability, and atomic `rename` on `finish`
 
