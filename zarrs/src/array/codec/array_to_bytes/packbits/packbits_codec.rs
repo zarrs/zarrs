@@ -728,7 +728,7 @@ impl ArrayToBytesCodecTraits for PackBitsCodecBound {
         let expected_slices = byte_ranges.len();
 
         Ok(Task::read(source, byte_ranges, move |reads, _ctx| {
-            let Reads::Present { slices } = reads else {
+            let Reads::Present { slices, .. } = reads else {
                 let fill_value = self
                     .fill_value
                     .as_ref()

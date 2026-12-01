@@ -6,8 +6,10 @@ use maybe_send_sync::{MaybeSend, MaybeSync};
 use smallvec::SmallVec;
 use zarrs_storage::byte_range::ByteRange;
 
+use super::encode::{PartialEncodeState, WriteOp};
 use super::prepare::PreparedDecoder;
 use super::source::ByteSource;
+use crate::stream::BytePayload;
 use crate::{ArrayBytes, CodecError, ComputeResources, CowBytes, RecommendedConcurrency};
 
 /// Execution context passed into pure compute steps by drivers.
@@ -45,6 +47,11 @@ pub enum ReadIntent {
     None,
     /// Fetch these byte ranges from the step's [`ByteSource`].
     Ranges(SmallVec<[ByteRange; 1]>),
+    /// Fetch these byte ranges and report the source window's total byte length in
+    /// [`Reads::Present::total_size`].
+    RangesWithSize(SmallVec<[ByteRange; 1]>),
+    /// Query only whether the source exists and its total byte length.
+    SizeOnly,
 }
 
 /// Result supplied by a driver to [`DeferredStep::run`].
@@ -52,19 +59,35 @@ pub enum ReadIntent {
 pub enum Reads<'a> {
     /// Stored value does not exist, or the step had [`ReadIntent::None`].
     Missing,
-    /// Stored value exists; `slices` is 1-to-1 with the requested [`ByteRange`]s.
+    /// Stored value exists; `slices` is 1-to-1 with the requested [`ByteRange`]s (empty for
+    /// [`ReadIntent::SizeOnly`]).
     Present {
         /// The fetched and validated byte slices.
         slices: SmallVec<[CowBytes<'a>; 1]>,
+        /// Total logical byte length of the source window, when requested or known.
+        total_size: Option<u64>,
     },
 }
 
 impl<'a> Reads<'a> {
-    /// Construct [`Reads::Present`] from `slices`.
+    /// Construct [`Reads::Present`] from `slices` with no reported total size.
     #[must_use]
     pub fn present(slices: impl Into<SmallVec<[CowBytes<'a>; 1]>>) -> Self {
         Self::Present {
             slices: slices.into(),
+            total_size: None,
+        }
+    }
+
+    /// Construct [`Reads::Present`] from `slices` and an optional logical `total_size`.
+    #[must_use]
+    pub fn present_with_size(
+        slices: impl Into<SmallVec<[CowBytes<'a>; 1]>>,
+        total_size: Option<u64>,
+    ) -> Self {
+        Self::Present {
+            slices: slices.into(),
+            total_size,
         }
     }
 }
@@ -80,8 +103,12 @@ pub enum TaskValue<'a> {
     Array(ArrayBytes<'a>),
     /// Raw bytes.
     Bytes(CowBytes<'a>),
+    /// Contiguous or vectored encoded byte payload.
+    Payload(BytePayload<'a>),
     /// A reusable prepared partial decoder.
     Prepared(Arc<dyn PreparedDecoder>),
+    /// Codec-private state persisted across sequential partial encodes.
+    EncodeState(PartialEncodeState),
 }
 
 /// I/O and scheduling description for one child of an [`IndexedTasks`] implementation.
@@ -316,13 +343,45 @@ pub enum Outcome<'a> {
         /// Optional barrier or reduction run after all children complete.
         join: Option<Join<'a>>,
     },
+    /// Ordered storage mutations applied by a write driver, then yielding `then` (or
+    /// [`TaskValue::None`] when `then` is [`None`]).
+    Write {
+        /// Ordered write operations to apply to storage.
+        ops: SmallVec<[WriteOp<'a>; 1]>,
+        /// Optional terminal value returned by the write driver once all operations succeed.
+        ///
+        /// [`None`] yields [`TaskValue::None`] with zero heap allocation.
+        then: Option<Box<TaskValue<'a>>>,
+    },
 }
 
-impl Outcome<'_> {
+impl<'a> Outcome<'a> {
     /// Construct a terminal [`Outcome::Value`] carrying [`TaskValue::None`].
     #[must_use]
     pub const fn done() -> Self {
         Self::Value(TaskValue::None)
+    }
+
+    /// Construct [`Outcome::Write`] with `ops` and terminal value `then`.
+    #[must_use]
+    pub fn write(ops: impl Into<SmallVec<[WriteOp<'a>; 1]>>, then: TaskValue<'a>) -> Self {
+        let then = match then {
+            TaskValue::None => None,
+            other => Some(Box::new(other)),
+        };
+        Self::Write {
+            ops: ops.into(),
+            then,
+        }
+    }
+
+    /// Construct [`Outcome::Write`] for a single [`WriteOp`] yielding [`TaskValue::None`].
+    #[must_use]
+    pub fn write_op(op: WriteOp<'a>) -> Self {
+        Self::Write {
+            ops: SmallVec::from_buf([op]),
+            then: None,
+        }
     }
 }
 
@@ -344,6 +403,10 @@ fn apply_map_outcome<'a>(outcome: Outcome<'a>, f: MapFn<'a>) -> Outcome<'a> {
             children,
             join: Some(compose_join_map(join, f)),
         },
+        Outcome::Write { ops, then } => {
+            let mapped = f.call(then.map_or(TaskValue::None, |b| *b));
+            Outcome::write(ops, mapped)
+        }
     }
 }
 
@@ -369,6 +432,10 @@ fn apply_and_then_outcome<'a>(
             children,
             join: Some(compose_join_and_then(join, f)),
         }),
+        Outcome::Write { ops, then } => {
+            let mapped = f.call(then.map_or(TaskValue::None, |b| *b), ctx)?;
+            Ok(Outcome::write(ops, mapped))
+        }
     }
 }
 
@@ -475,7 +542,9 @@ impl<'a> DeferredStep<'a> {
     pub fn needs_external_io(&self) -> bool {
         match &self.intent {
             ReadIntent::None => false,
-            ReadIntent::Ranges(_) => self.source.as_ref().is_some_and(ByteSource::is_external),
+            ReadIntent::Ranges(_) | ReadIntent::RangesWithSize(_) | ReadIntent::SizeOnly => {
+                self.source.as_ref().is_some_and(ByteSource::is_external)
+            }
         }
     }
 
@@ -529,6 +598,35 @@ impl<'a> Task<'a> {
         Self(TaskStep::Deferred(DeferredStep {
             source: Some(source),
             intent: ReadIntent::Ranges(ranges.into()),
+            hint: StepHint::default(),
+            compute: Box::new(compute),
+        }))
+    }
+
+    /// Construct a task that fetches `ranges` from `source` along with the source window's total
+    /// logical byte length, then runs `compute`.
+    pub fn read_with_size(
+        source: ByteSource<'a>,
+        ranges: impl Into<SmallVec<[ByteRange; 1]>>,
+        compute: impl FnOnce(Reads<'a>, &ComputeCtx) -> Result<Outcome<'a>, CodecError> + MaybeSend + 'a,
+    ) -> Self {
+        Self(TaskStep::Deferred(DeferredStep {
+            source: Some(source),
+            intent: ReadIntent::RangesWithSize(ranges.into()),
+            hint: StepHint::default(),
+            compute: Box::new(compute),
+        }))
+    }
+
+    /// Construct a task that queries only whether `source` exists and its total logical byte
+    /// length, then runs `compute`.
+    pub fn size(
+        source: ByteSource<'a>,
+        compute: impl FnOnce(Reads<'a>, &ComputeCtx) -> Result<Outcome<'a>, CodecError> + MaybeSend + 'a,
+    ) -> Self {
+        Self(TaskStep::Deferred(DeferredStep {
+            source: Some(source),
+            intent: ReadIntent::SizeOnly,
             hint: StepHint::default(),
             compute: Box::new(compute),
         }))
@@ -614,6 +712,10 @@ impl<'a> Task<'a> {
                 children,
                 join: Some(compose_join_and_then(join, f)),
             }),
+            TaskStep::Ready(Outcome::Write { ops, then }) => Self::compute(move |ctx| {
+                let mapped = f.call(then.map_or(TaskValue::None, |b| *b), ctx)?;
+                Ok(Outcome::write(ops, mapped))
+            }),
             TaskStep::Deferred(step) => {
                 let DeferredStep {
                     source,
@@ -673,14 +775,19 @@ mod tests {
             size_of::<ByteSource<'_>>()
         );
         assert!(
-            size_of::<ReadIntent>() <= 40,
+            size_of::<ReadIntent>() <= 48,
             "ReadIntent size {}",
             size_of::<ReadIntent>()
         );
         assert!(
-            size_of::<Reads<'_>>() <= 48,
+            size_of::<Reads<'_>>() <= 64,
             "Reads size {}",
             size_of::<Reads<'_>>()
+        );
+        assert!(
+            size_of::<WriteOp<'_>>() <= 48,
+            "WriteOp size {}",
+            size_of::<WriteOp<'_>>()
         );
         assert!(
             size_of::<TaskValue<'_>>() <= 96,
@@ -759,7 +866,7 @@ mod tests {
             match outcome {
                 Outcome::Value(v) => break v,
                 Outcome::Next(next) => task = *next,
-                Outcome::Fork { .. } => panic!("unexpected Fork"),
+                Outcome::Fork { .. } | Outcome::Write { .. } => panic!("unexpected outcome"),
             }
         };
         let TaskValue::Bytes(b) = result else {

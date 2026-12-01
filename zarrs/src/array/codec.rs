@@ -69,6 +69,7 @@ pub use bytes_to_bytes::zstd::*;
 
 pub(crate) mod driver;
 pub(crate) mod planned_partial_decoder;
+pub(crate) mod planned_partial_encoder;
 
 /// Re-export the `zarrs_codec` API.
 ///

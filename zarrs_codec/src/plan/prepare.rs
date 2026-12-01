@@ -281,7 +281,7 @@ pub fn prepare_decode_default(
         source,
         [ByteRange::FromStart(0, None)],
         move |reads, ctx| {
-            let Reads::Present { mut slices } = reads else {
+            let Reads::Present { mut slices, .. } = reads else {
                 let prepared: Arc<dyn PreparedDecoder> = Arc::new(MissingDecoder::new(
                     codec.data_type().clone(),
                     codec.fill_value().cloned(),

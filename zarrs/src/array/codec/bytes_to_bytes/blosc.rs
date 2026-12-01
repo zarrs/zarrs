@@ -268,8 +268,9 @@ mod tests {
             ByteRange::FromStart(0, Some(0)),
             ByteRange::FromStart(8, Some(0)),
         ];
-        let zarrs_codec::plan::Reads::Present { slices: decoded } =
-            source.read_inline(&decoded_regions).unwrap()
+        let zarrs_codec::plan::Reads::Present {
+            slices: decoded, ..
+        } = source.read_inline(&decoded_regions, false).unwrap()
         else {
             panic!("expected Present");
         };
@@ -289,7 +290,7 @@ mod tests {
             ByteRange::FromStart(1, Some(u64::MAX)),
         ] {
             assert!(matches!(
-                source.read_inline(&[byte_range]),
+                source.read_inline(&[byte_range], false),
                 Err(CodecError::InvalidByteRangeError(_))
             ));
         }

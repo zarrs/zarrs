@@ -4,9 +4,11 @@ use std::sync::Arc;
 
 use smallvec::SmallVec;
 use zarrs_codec::plan::{
-    ByteSource, DecodeRequest, Outcome, Reads, StepHint, Task, TaskTarget, TaskValue,
-    place_fill_value, plan_decode_whole,
+    ByteSource, DecodeRequest, Outcome, PartialEncodeRequest, PartialWriteMode, Reads, StepHint,
+    Task, TaskTarget, TaskValue, WriteOp, place_fill_value, plan_decode_whole,
+    plan_partial_encode_whole,
 };
+use zarrs_codec::stream::BytePayload;
 use zarrs_codec::{
     ArrayBytesFixedDisjointView, ArrayBytesTarget, ArrayCodecTraits, ArrayToBytesCodecTraits,
     BytesDecodeInput, CodecCreateError, CodecError, CodecMetadataOptions, CodecOptions,
@@ -777,7 +779,7 @@ impl ArrayToBytesCodecTraits for BytesCodecBound {
                         source,
                         [ByteRange::FromStart(min_start, Some(span))],
                         move |reads, ctx| {
-                            let Reads::Present { mut slices } = reads else {
+                            let Reads::Present { mut slices, .. } = reads else {
                                 let fill_value = self
                                     .fill_value
                                     .as_ref()
@@ -848,7 +850,7 @@ impl ArrayToBytesCodecTraits for BytesCodecBound {
             };
         let options = *options;
         Ok(Task::read(source, ranges, move |reads, ctx| {
-            let Reads::Present { mut slices } = reads else {
+            let Reads::Present { mut slices, .. } = reads else {
                 let fill_value = self
                     .fill_value
                     .as_ref()
@@ -897,6 +899,106 @@ impl ArrayToBytesCodecTraits for BytesCodecBound {
         .with_hint(StepHint {
             compute_bytes: num_bytes,
         }))
+    }
+
+    fn supports_partial_encode(&self) -> bool {
+        true
+    }
+
+    fn plans_partial_encode(&self) -> bool {
+        true
+    }
+
+    fn plan_partial_encode<'a>(
+        self: Arc<Self>,
+        source: ByteSource<'a>,
+        shape: &[NonZeroU64],
+        request: PartialEncodeRequest<'a>,
+        options: &CodecOptions,
+    ) -> Result<Task<'a>, CodecError> {
+        if request.mode == PartialWriteMode::FullOnly {
+            return plan_partial_encode_whole(self, source, shape, request, options);
+        }
+
+        request.indexer.validate(shape)?;
+        let num_elements = request.indexer.as_indexer().len();
+        request.bytes.validate(num_elements, &self.data_type)?;
+
+        if request.indexer.is_whole(shape) {
+            if !options.store_empty_chunks()
+                && self
+                    .fill_value
+                    .as_ref()
+                    .is_some_and(|fv| request.bytes.is_fill_value(fv))
+            {
+                return Ok(Task::ready(Outcome::write_op(WriteOp::Erase)));
+            }
+            let encoded = self
+                .bytes
+                .encode(request.bytes.into_fixed()?, self.endian)?;
+            return Ok(Task::ready(Outcome::write_op(WriteOp::Set(
+                BytePayload::Single(encoded),
+            ))));
+        }
+
+        let shape_small: SmallVec<[NonZeroU64; 4]> = shape.into();
+        let PartialEncodeRequest { indexer, bytes, .. } = request;
+        let hint = StepHint {
+            compute_bytes: bytes.size() as u64,
+        };
+        Ok(Task::size(source, move |reads, _ctx| match reads {
+            Reads::Present { .. } => {
+                if indexer.as_indexer().is_empty() {
+                    return Ok(Outcome::done());
+                }
+                let encoded = self.bytes.encode(bytes.into_fixed()?, self.endian)?;
+                let shape_u64 = bytemuck::must_cast_slice(&shape_small);
+                let byte_ranges = indexer
+                    .as_indexer()
+                    .iter_contiguous_byte_ranges(shape_u64, self.data_type_size)?;
+                let mut offset_in = 0usize;
+                let mut offset_bytes = Vec::new();
+                for range_out in byte_ranges {
+                    let len = usize::try_from(range_out.end - range_out.start).map_err(|_| {
+                        CodecError::Other("byte range length overflows usize".to_string())
+                    })?;
+                    let slice = match &encoded {
+                        CowBytes::Borrowed(b) => CowBytes::Borrowed(&b[offset_in..offset_in + len]),
+                        CowBytes::Shared(b) => {
+                            CowBytes::Shared(b.slice(offset_in..offset_in + len))
+                        }
+                    };
+                    offset_in += len;
+                    offset_bytes.push((range_out.start, slice));
+                }
+                Ok(Outcome::write_op(WriteOp::SetPartial(offset_bytes)))
+            }
+            Reads::Missing => {
+                if indexer.as_indexer().is_empty() {
+                    return Ok(Outcome::done());
+                }
+                let fill_value = self
+                    .fill_value
+                    .as_ref()
+                    .ok_or(CodecError::UndefinedFillValue)?;
+                let (chunk_elements, _) = decoded_len(self.data_type_size, &shape_small)?;
+                let chunk_bytes =
+                    ArrayBytes::new_fill_value(&self.data_type, chunk_elements, fill_value)?;
+                let shape_u64 = bytemuck::must_cast_slice(&shape_small);
+                let updated = zarrs_codec::update_array_bytes(
+                    chunk_bytes,
+                    shape_u64,
+                    indexer.as_indexer(),
+                    &bytes,
+                    &self.data_type,
+                )?;
+                let encoded = self.bytes.encode(updated.into_fixed()?, self.endian)?;
+                Ok(Outcome::write_op(WriteOp::Set(BytePayload::Single(
+                    encoded,
+                ))))
+            }
+        })
+        .with_hint(hint))
     }
 }
 

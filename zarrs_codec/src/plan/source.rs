@@ -488,13 +488,58 @@ impl<'a> ByteSource<'a> {
         }
     }
 
+    /// Translate the root external object's `root_size` into this window's logical byte length.
+    ///
+    /// # Errors
+    /// Returns [`CodecError::InvalidByteRangeError`] if `root_size` is smaller than required by
+    /// this window's stripped framing or interval bounds.
+    pub fn resolve_total_size(&self, root_size: u64) -> Result<u64, CodecError> {
+        match &self.0 {
+            SourceInner::ExternalOpen { prefix, suffix } => {
+                let strip = prefix.checked_add(*suffix).ok_or_else(|| {
+                    CodecError::InvalidByteRangeError(InvalidByteRangeError::new(
+                        ByteRange::FromStart(*prefix, None),
+                        root_size,
+                    ))
+                })?;
+                root_size.checked_sub(strip).ok_or_else(|| {
+                    CodecError::InvalidByteRangeError(InvalidByteRangeError::new(
+                        ByteRange::FromStart(*prefix, None),
+                        root_size,
+                    ))
+                })
+            }
+            SourceInner::ExternalKnown { offset, len, tail } => {
+                // Invariant: `offset + len + tail` does not overflow u64.
+                let min_root = offset + len + tail;
+                if root_size < min_root {
+                    return Err(CodecError::InvalidByteRangeError(
+                        InvalidByteRangeError::new(
+                            ByteRange::FromStart(*offset, Some(*len + *tail)),
+                            root_size,
+                        ),
+                    ));
+                }
+                Ok(*len)
+            }
+            SourceInner::Memory(bytes) => Ok(bytes.len() as u64),
+            SourceInner::RangeDecoded { len, .. } => Ok(*len),
+        }
+    }
+
     /// Service `ranges` completely in memory without external I/O.
     ///
-    /// Valid when [`kind`](Self::kind) is not [`ByteSourceKind::External`].
+    /// Valid when [`kind`](Self::kind) is not [`ByteSourceKind::External`]. When
+    /// `need_total_size` is `true`, populates [`Reads::Present::total_size`] with this window's
+    /// logical byte length.
     ///
     /// # Errors
     /// Returns a [`CodecError`] if this source is external or any range is out of bounds.
-    pub fn read_inline(&self, ranges: &[ByteRange]) -> Result<Reads<'a>, CodecError> {
+    pub fn read_inline(
+        &self,
+        ranges: &[ByteRange],
+        need_total_size: bool,
+    ) -> Result<Reads<'a>, CodecError> {
         match &self.0 {
             SourceInner::ExternalOpen { .. } | SourceInner::ExternalKnown { .. } => Err(
                 CodecError::Other("cannot read an external byte source inline".to_string()),
@@ -514,9 +559,18 @@ impl<'a> ByteSource<'a> {
                     };
                     slices.push(slice);
                 }
-                Ok(Reads::present(slices))
+                Ok(Reads::present_with_size(
+                    slices,
+                    need_total_size.then_some(len),
+                ))
             }
             SourceInner::RangeDecoded { root, offset, len } => {
+                if ranges.is_empty() {
+                    return Ok(Reads::present_with_size(
+                        SmallVec::new(),
+                        need_total_size.then_some(*len),
+                    ));
+                }
                 let mut root_ranges: SmallVec<[ByteRange; 1]> =
                     SmallVec::with_capacity(ranges.len());
                 let mut expected_lens: SmallVec<[u64; 1]> = SmallVec::with_capacity(ranges.len());
@@ -551,7 +605,10 @@ impl<'a> ByteSource<'a> {
                         CowBytes::Shared(s) => CowBytes::Shared(s),
                     })
                     .collect();
-                Ok(Reads::present(slices))
+                Ok(Reads::present_with_size(
+                    slices,
+                    need_total_size.then_some(*len),
+                ))
             }
         }
     }
@@ -568,7 +625,10 @@ mod tests {
         assert!(src.is_external());
         assert_eq!(src.known_len(), None);
         assert_eq!(src.size_held(), 0);
-        assert!(src.read_inline(&[ByteRange::FromStart(0, None)]).is_err());
+        assert!(
+            src.read_inline(&[ByteRange::FromStart(0, None)], false)
+                .is_err()
+        );
 
         let r = src.resolve_range(ByteRange::FromStart(4, Some(8))).unwrap();
         assert_eq!(r.external_range(), ByteRange::FromStart(4, Some(8)));
@@ -601,16 +661,20 @@ mod tests {
         assert_eq!(borrowed.known_len(), Some(16));
         assert_eq!(borrowed.size_held(), 16);
 
-        let Reads::Present { slices } = borrowed
-            .read_inline(&[
-                ByteRange::FromStart(2, Some(4)),
-                ByteRange::Suffix(3),
-                ByteRange::FromStart(12, None),
-            ])
+        let Reads::Present { slices, total_size } = borrowed
+            .read_inline(
+                &[
+                    ByteRange::FromStart(2, Some(4)),
+                    ByteRange::Suffix(3),
+                    ByteRange::FromStart(12, None),
+                ],
+                true,
+            )
             .unwrap()
         else {
             panic!("expected Present");
         };
+        assert_eq!(total_size, Some(16));
         assert_eq!(slices.len(), 3);
         assert!(matches!(slices[0], CowBytes::Borrowed(_)));
         assert_eq!(slices[0].as_ptr(), raw[2..].as_ptr());
@@ -621,20 +685,25 @@ mod tests {
         // Out-of-bounds reads fail cleanly.
         assert!(
             borrowed
-                .read_inline(&[ByteRange::FromStart(15, Some(2))])
+                .read_inline(&[ByteRange::FromStart(15, Some(2))], false)
                 .is_err()
         );
-        assert!(borrowed.read_inline(&[ByteRange::Suffix(17)]).is_err());
+        assert!(
+            borrowed
+                .read_inline(&[ByteRange::Suffix(17)], false)
+                .is_err()
+        );
 
         // Shared `bytes::Bytes` stays zero-copy sliced.
         let shared = bytes::Bytes::from(raw.clone());
         let src = ByteSource::memory(CowBytes::Shared(shared.clone()));
-        let Reads::Present { slices } = src
-            .read_inline(&[ByteRange::FromStart(5, Some(3))])
+        let Reads::Present { slices, total_size } = src
+            .read_inline(&[ByteRange::FromStart(5, Some(3))], false)
             .unwrap()
         else {
             panic!("expected Present");
         };
+        assert_eq!(total_size, None);
         assert!(matches!(slices[0], CowBytes::Shared(_)));
         assert_eq!(slices[0].as_ptr(), shared[5..].as_ptr());
         assert_eq!(slices[0].as_ref(), &[5, 6, 7]);
@@ -685,12 +754,13 @@ mod tests {
         let stripped = mem.strip(2, 3).unwrap();
         assert_eq!(stripped.known_len(), Some(5));
         assert_eq!(stripped.size_held(), 5);
-        let Reads::Present { slices } = stripped
-            .read_inline(&[ByteRange::FromStart(0, None), ByteRange::Suffix(2)])
+        let Reads::Present { slices, total_size } = stripped
+            .read_inline(&[ByteRange::FromStart(0, None), ByteRange::Suffix(2)], true)
             .unwrap()
         else {
             panic!("expected Present");
         };
+        assert_eq!(total_size, Some(5));
         assert_eq!(slices[0].as_ref(), &[2, 3, 4, 5, 6]);
         assert_eq!(slices[0].as_ptr(), raw[2..].as_ptr());
         assert_eq!(slices[1].as_ref(), &[5, 6]);
@@ -827,17 +897,21 @@ mod tests {
         let stripped = src.strip(2, 4).unwrap();
         assert_eq!(stripped.known_len(), Some(10));
         assert_eq!(stripped.size_held(), 5);
-        let Reads::Present { slices } = stripped
-            .read_inline(&[ByteRange::FromStart(1, Some(3)), ByteRange::Suffix(2)])
+        let Reads::Present { slices, total_size } = stripped
+            .read_inline(
+                &[ByteRange::FromStart(1, Some(3)), ByteRange::Suffix(2)],
+                true,
+            )
             .unwrap()
         else {
             panic!("expected Present");
         };
+        assert_eq!(total_size, Some(10));
         assert_eq!(slices[0].as_ref(), &[3, 4, 5]);
         assert_eq!(slices[1].as_ref(), &[10, 11]);
         assert!(
             stripped
-                .read_inline(&[ByteRange::FromStart(9, Some(2))])
+                .read_inline(&[ByteRange::FromStart(9, Some(2))], false)
                 .is_err()
         );
         assert!(src.strip(10, 7).is_err());
@@ -849,7 +923,7 @@ mod tests {
         )
         .unwrap();
         assert!(
-            bad.read_inline(&[ByteRange::FromStart(0, Some(3))])
+            bad.read_inline(&[ByteRange::FromStart(0, Some(3))], false)
                 .is_err()
         );
     }
@@ -942,8 +1016,8 @@ mod tests {
         let rd_sub = rd.interval(6, 10).unwrap().interval(2, 4).unwrap();
         assert_eq!(rd_sub.known_len(), Some(4));
         assert!(rd_sub.as_memory().is_none());
-        let Reads::Present { slices } = rd_sub
-            .read_inline(&[ByteRange::FromStart(0, None)])
+        let Reads::Present { slices, .. } = rd_sub
+            .read_inline(&[ByteRange::FromStart(0, None)], false)
             .unwrap()
         else {
             panic!("expected Present");
@@ -951,11 +1025,22 @@ mod tests {
         assert_eq!(slices[0].as_ref(), &[8, 9, 10, 11]);
         assert!(rd_sub.interval(3, 2).is_err());
 
-        // 4. Untransformed external classification
+        // 4. Untransformed external classification and total-size resolution
         assert!(ByteSource::external().is_untransformed_external());
         assert!(!ext.is_untransformed_external());
         assert!(!win.is_untransformed_external());
         assert!(!mem_b.is_untransformed_external());
         assert!(!rd.is_untransformed_external());
+
+        assert_eq!(ByteSource::external().resolve_total_size(100).unwrap(), 100);
+        assert_eq!(ext.resolve_total_size(100).unwrap(), 94);
+        assert_eq!(ext.resolve_total_size(6).unwrap(), 0);
+        assert!(ext.resolve_total_size(5).is_err());
+        // `win` is `ext.interval(10, 20)` -> offset=12, len=20, tail=4 -> min_root=36.
+        assert_eq!(win.resolve_total_size(36).unwrap(), 20);
+        assert_eq!(win.resolve_total_size(100).unwrap(), 20);
+        assert!(win.resolve_total_size(35).is_err());
+        assert_eq!(mem_sub.resolve_total_size(0).unwrap(), 4);
+        assert_eq!(rd_sub.resolve_total_size(0).unwrap(), 4);
     }
 }

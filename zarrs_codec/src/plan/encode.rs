@@ -1,0 +1,318 @@
+//! Planned partial encoding protocol types and whole-chunk read-modify-write helpers.
+
+use std::any::Any;
+use std::num::NonZeroU64;
+use std::sync::Arc;
+
+use maybe_send_sync::{MaybeSend, MaybeSync};
+use smallvec::SmallVec;
+use zarrs_chunk_grid::Indexer;
+use zarrs_storage::byte_range::ByteRange;
+
+use super::decode::{PlanIndexer, whole_chunk_hint};
+use super::prepare::PreparedDecoder;
+use super::source::ByteSource;
+use super::task::{Outcome, Reads, StepHint, Task};
+use crate::stream::BytePayload;
+use crate::{
+    ArrayBytes, ArrayToBytesCodecTraits, CodecError, CodecOptions, ComputeResources, CowBytes,
+    update_array_bytes,
+};
+
+/// A storage mutation emitted by a planned write task.
+#[non_exhaustive]
+#[derive(Clone, Debug)]
+pub enum WriteOp<'a> {
+    /// Replace the entire stored value (supports zero-copy vectored payloads).
+    Set(BytePayload<'a>),
+    /// Apply in-place partial updates `(offset, bytes)`.
+    SetPartial(Vec<(u64, CowBytes<'a>)>),
+    /// Erase the stored value.
+    Erase,
+}
+
+/// Whether the target storage handle supports in-place partial byte updates.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum PartialWriteMode {
+    /// Store does not support in-place `set_partial`; the codec must emit [`WriteOp::Set`] or
+    /// [`WriteOp::Erase`].
+    FullOnly,
+    /// Store supports in-place [`WriteOp::SetPartial`].
+    PartialAllowed,
+}
+
+/// Codec-private state persisted across sequential partial encodes on a single handle
+/// (e.g. a cached shard index and known stored byte length).
+pub trait PartialEncodeStateTraits: core::fmt::Debug + MaybeSend + MaybeSync + 'static {
+    /// Approximate bytes retained in memory by this state.
+    fn size_held(&self) -> usize {
+        0
+    }
+
+    /// Return a reusable [`PreparedDecoder`] view over this state, if available.
+    ///
+    /// When provided, reads and `local_subchunk_grids` through a partial encoder reuse cached
+    /// metadata without re-reading it from storage.
+    fn prepared_decoder(&self) -> Option<Arc<dyn PreparedDecoder>> {
+        None
+    }
+}
+
+trait ErasedEncodeState: core::fmt::Debug + MaybeSend + MaybeSync {
+    fn as_any(&self) -> &dyn Any;
+    fn as_any_mut(&mut self) -> &mut dyn Any;
+    fn into_any(self: Box<Self>) -> Box<dyn Any>;
+    fn size_held(&self) -> usize;
+    fn prepared_decoder(&self) -> Option<Arc<dyn PreparedDecoder>>;
+}
+
+impl<T: PartialEncodeStateTraits> ErasedEncodeState for T {
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
+
+    fn into_any(self: Box<Self>) -> Box<dyn Any> {
+        self
+    }
+
+    fn size_held(&self) -> usize {
+        PartialEncodeStateTraits::size_held(self)
+    }
+
+    fn prepared_decoder(&self) -> Option<Arc<dyn PreparedDecoder>> {
+        PartialEncodeStateTraits::prepared_decoder(self)
+    }
+}
+
+/// Opaque reusable state persisted across sequential partial encodes on a single handle.
+#[derive(Debug)]
+pub struct PartialEncodeState(Box<dyn ErasedEncodeState>);
+
+impl PartialEncodeState {
+    /// Wrap codec-specific state into a [`PartialEncodeState`].
+    #[must_use]
+    pub fn new<T: PartialEncodeStateTraits>(state: T) -> Self {
+        Self(Box::new(state))
+    }
+
+    /// Return whether the underlying concrete state has type `T`.
+    #[must_use]
+    pub fn is<T: 'static>(&self) -> bool {
+        self.0.as_any().is::<T>()
+    }
+
+    /// Borrow the underlying concrete state if it has type `T`.
+    #[must_use]
+    pub fn downcast_ref<T: 'static>(&self) -> Option<&T> {
+        self.0.as_any().downcast_ref()
+    }
+
+    /// Mutably borrow the underlying concrete state if it has type `T`.
+    #[must_use]
+    pub fn downcast_mut<T: 'static>(&mut self) -> Option<&mut T> {
+        self.0.as_any_mut().downcast_mut()
+    }
+
+    /// Take ownership of the underlying concrete state if it has type `T`.
+    #[must_use]
+    pub fn downcast<T: 'static>(self) -> Option<Box<T>> {
+        self.0.into_any().downcast::<T>().ok()
+    }
+
+    /// Return the approximate number of bytes retained in memory by this state.
+    #[must_use]
+    pub fn size_held(&self) -> usize {
+        self.0.size_held()
+    }
+
+    /// Return a reusable [`PreparedDecoder`] view over this state, if available.
+    #[must_use]
+    pub fn prepared_decoder(&self) -> Option<Arc<dyn PreparedDecoder>> {
+        self.0.prepared_decoder()
+    }
+}
+
+/// A planned request to partially encode elements of a chunk.
+#[derive(Debug)]
+pub struct PartialEncodeRequest<'a> {
+    /// Which elements of the chunk to update.
+    pub indexer: PlanIndexer<'a>,
+    /// Replacement element values ordered according to `indexer`.
+    pub bytes: ArrayBytes<'a>,
+    /// Optional state persisted from a previous partial encode on the same handle.
+    pub state: Option<PartialEncodeState>,
+    /// Whether the target storage handle supports in-place partial writes.
+    pub mode: PartialWriteMode,
+}
+
+/// Decode the `encoded` chunk of `shape` with `codec` (or construct the fill value if [`None`]),
+/// and update the elements selected by `indexer` to `bytes`.
+///
+/// # Errors
+/// Returns a [`CodecError`] if decoding fails or `indexer`/`bytes` are incompatible with `shape`
+/// and `codec`.
+pub fn decode_and_update<'a>(
+    codec: &dyn ArrayToBytesCodecTraits,
+    encoded: Option<CowBytes<'_>>,
+    shape: &[NonZeroU64],
+    indexer: &dyn Indexer,
+    bytes: &ArrayBytes<'_>,
+    options: &CodecOptions,
+    resources: &ComputeResources,
+) -> Result<ArrayBytes<'a>, CodecError> {
+    let num_elements = shape
+        .iter()
+        .try_fold(1u64, |acc, d| acc.checked_mul(d.get()))
+        .ok_or("chunk element count overflows u64")?;
+    let chunk = match encoded {
+        Some(encoded) => {
+            let decoded = codec.decode(encoded, shape, options, resources)?;
+            decoded.validate(num_elements, codec.data_type())?;
+            decoded
+        }
+        None => {
+            let fill_value = codec.fill_value().ok_or(CodecError::UndefinedFillValue)?;
+            ArrayBytes::new_fill_value(codec.data_type(), num_elements, fill_value)?
+        }
+    };
+    let updated = update_array_bytes(
+        chunk,
+        bytemuck::must_cast_slice(shape),
+        indexer,
+        bytes,
+        codec.data_type(),
+    )?;
+    Ok(updated.into_owned())
+}
+
+/// Encode `bytes` for a chunk of `shape` and emit [`WriteOp::Set`], or emit [`WriteOp::Erase`] if
+/// `bytes` consists solely of the fill value and empty chunks are not stored.
+///
+/// # Errors
+/// Returns a [`CodecError`] if encoding fails.
+pub fn encode_or_erase<'a>(
+    codec: &dyn ArrayToBytesCodecTraits,
+    bytes: ArrayBytes<'a>,
+    shape: &[NonZeroU64],
+    options: &CodecOptions,
+    resources: &ComputeResources,
+) -> Result<Outcome<'a>, CodecError> {
+    if !options.store_empty_chunks()
+        && codec
+            .fill_value()
+            .is_some_and(|fill| bytes.is_fill_value(fill))
+    {
+        return Ok(Outcome::write_op(WriteOp::Erase));
+    }
+    let encoded = codec.encode(bytes, shape, options, resources)?;
+    Ok(Outcome::write_op(WriteOp::Set(BytePayload::Single(
+        encoded,
+    ))))
+}
+
+/// Default partial encode plan: whole-chunk read-modify-write, skipping the read when
+/// `request.indexer` covers the entire chunk.
+///
+/// Erases the chunk when the resulting chunk consists solely of the fill value and
+/// `!options.store_empty_chunks()`.
+///
+/// # Errors
+/// Returns a [`CodecError`] if `request.indexer` or `request.bytes` is invalid for `shape` and
+/// `codec`.
+pub fn plan_partial_encode_whole<'a>(
+    codec: Arc<dyn ArrayToBytesCodecTraits>,
+    source: ByteSource<'a>,
+    shape: &[NonZeroU64],
+    request: PartialEncodeRequest<'a>,
+    options: &CodecOptions,
+) -> Result<Task<'a>, CodecError> {
+    request.indexer.validate(shape)?;
+    request
+        .bytes
+        .validate(request.indexer.as_indexer().len(), codec.data_type())?;
+
+    let whole = request.indexer.is_whole(shape);
+    let shape_small: SmallVec<[NonZeroU64; 4]> = shape.into();
+    let options = *options;
+    if whole {
+        let hint = StepHint {
+            compute_bytes: request.bytes.size() as u64,
+        };
+        let bytes = request.bytes;
+        return Ok(Task::compute(move |ctx| {
+            encode_or_erase(&*codec, bytes, &shape_small, &options, ctx.resources())
+        })
+        .with_hint(hint));
+    }
+
+    let hint = whole_chunk_hint(&*codec, shape);
+    let PartialEncodeRequest { indexer, bytes, .. } = request;
+    Ok(Task::read(
+        source,
+        [ByteRange::FromStart(0, None)],
+        move |reads, ctx| {
+            let encoded = match reads {
+                Reads::Missing => None,
+                Reads::Present { mut slices, .. } => {
+                    let raw = slices.pop().ok_or_else(|| {
+                        CodecError::Other(
+                            "driver supplied empty reads for whole-chunk partial encode"
+                                .to_string(),
+                        )
+                    })?;
+                    Some(raw)
+                }
+            };
+            let updated = decode_and_update(
+                &*codec,
+                encoded,
+                &shape_small,
+                indexer.as_indexer(),
+                &bytes,
+                &options,
+                ctx.resources(),
+            )?;
+            encode_or_erase(&*codec, updated, &shape_small, &options, ctx.resources())
+        },
+    )
+    .with_hint(hint))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Debug, Eq, PartialEq)]
+    struct DummyState(u64);
+
+    impl PartialEncodeStateTraits for DummyState {
+        fn size_held(&self) -> usize {
+            size_of::<u64>()
+        }
+    }
+
+    #[test]
+    fn partial_encode_state_downcast_and_size() {
+        let mut state = PartialEncodeState::new(DummyState(42));
+        assert_eq!(state.size_held(), size_of::<u64>());
+        assert!(state.prepared_decoder().is_none());
+        assert!(state.is::<DummyState>());
+        assert!(!state.is::<u32>());
+        assert_eq!(state.downcast_ref::<DummyState>(), Some(&DummyState(42)));
+        assert_eq!(state.downcast_ref::<u32>(), None);
+
+        state.downcast_mut::<DummyState>().unwrap().0 = 99;
+        let boxed = state.downcast::<DummyState>().unwrap();
+        assert_eq!(*boxed, DummyState(99));
+
+        assert!(
+            PartialEncodeState::new(DummyState(1))
+                .downcast::<u32>()
+                .is_none()
+        );
+    }
+}

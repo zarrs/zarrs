@@ -31,6 +31,10 @@ impl SyncBytesPartialDecoderTraits for NoExternalHandle {
         Ok(false)
     }
 
+    fn size(&self) -> Result<Option<u64>, StorageError> {
+        Ok(None)
+    }
+
     fn size_held(&self) -> usize {
         0
     }
@@ -56,6 +60,10 @@ impl SyncBytesPartialDecoderTraits for NoExternalHandle {
 impl AsyncBytesPartialDecoderTraits for NoExternalHandle {
     async fn exists(&self) -> Result<bool, StorageError> {
         Ok(false)
+    }
+
+    async fn size(&self) -> Result<Option<u64>, StorageError> {
+        Ok(None)
     }
 
     fn size_held(&self) -> usize {
@@ -84,6 +92,10 @@ struct MissingExternalHandle;
 impl SyncBytesPartialDecoderTraits for MissingExternalHandle {
     fn exists(&self) -> Result<bool, StorageError> {
         Ok(false)
+    }
+
+    fn size(&self) -> Result<Option<u64>, StorageError> {
+        Ok(None)
     }
 
     fn size_held(&self) -> usize {

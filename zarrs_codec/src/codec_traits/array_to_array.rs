@@ -360,6 +360,20 @@ pub trait ArrayToArrayCodecTraits: ArrayToArrayCodecGeometryTraits + core::fmt::
         Ok(crate::plan::ArrayToArrayDecodePlan::Whole(request))
     }
 
+    /// Returns whether this codec can map partial encodes without reading and rewriting the entire
+    /// chunk.
+    ///
+    /// Defaults to `false`.
+    fn supports_partial_encode(&self) -> bool {
+        false
+    }
+
+    /// Returns `true` if this codec supports planned partial encoding.
+    #[doc(hidden)]
+    fn plans_partial_encode(&self) -> bool {
+        false
+    }
+
     /// Initialise a partial encoder.
     ///
     /// # Errors

@@ -438,7 +438,7 @@ pub fn plan_decode_whole<'a>(
         move |reads, ctx| {
             let encoded = match reads {
                 Reads::Missing => None,
-                Reads::Present { mut slices } => {
+                Reads::Present { mut slices, .. } => {
                     let bytes = slices.pop().ok_or_else(|| {
                         CodecError::Other(
                             "driver supplied empty reads for whole-chunk decode".to_string(),

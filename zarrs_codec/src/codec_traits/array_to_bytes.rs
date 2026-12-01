@@ -292,6 +292,38 @@ pub trait ArrayToBytesCodecTraits: ArrayCodecTraits + core::fmt::Debug {
         crate::plan::prepare_decode_default(self.into_dyn(), source, shape, options)
     }
 
+    /// Plan a partial encode of `request` against `source` for a chunk of `shape`.
+    ///
+    /// The default implementation performs a whole-chunk read-modify-write via
+    /// [`plan_partial_encode_whole`](crate::plan::plan_partial_encode_whole), skipping the read
+    /// when `request.indexer` covers the entire chunk.
+    ///
+    /// # Errors
+    /// Returns a [`CodecError`] if `request` is incompatible with `shape` or planning fails.
+    fn plan_partial_encode<'a>(
+        self: Arc<Self>,
+        source: crate::plan::ByteSource<'a>,
+        shape: &[NonZeroU64],
+        request: crate::plan::PartialEncodeRequest<'a>,
+        options: &CodecOptions,
+    ) -> Result<crate::plan::Task<'a>, CodecError> {
+        crate::plan::plan_partial_encode_whole(self.into_dyn(), source, shape, request, options)
+    }
+
+    /// Returns whether this codec can partially encode a chunk without reading and rewriting the
+    /// entire chunk.
+    ///
+    /// Defaults to `false`.
+    fn supports_partial_encode(&self) -> bool {
+        false
+    }
+
+    /// Returns `true` if this codec supports planned partial encoding.
+    #[doc(hidden)]
+    fn plans_partial_encode(&self) -> bool {
+        false
+    }
+
     /// Initialise a partial encoder.
     ///
     /// # Errors

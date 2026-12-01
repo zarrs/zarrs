@@ -419,7 +419,7 @@ impl<'a, 't: 'a> IndexedTasks<'a> for ShardingSubsetIntoTasks<'a, 't> {
             } else {
                 match reads {
                     Reads::Missing => None,
-                    Reads::Present { mut slices } => Some(slices.pop().ok_or_else(|| {
+                    Reads::Present { mut slices, .. } => Some(slices.pop().ok_or_else(|| {
                         CodecError::Other(
                             "driver supplied empty reads for sharding subchunk".to_string(),
                         )
@@ -551,7 +551,7 @@ impl<'a> IndexedTasks<'a> for ShardingSubsetValueTasks<'a> {
             } else {
                 match reads {
                     Reads::Missing => None,
-                    Reads::Present { mut slices } => {
+                    Reads::Present { mut slices, .. } => {
                         let bytes = slices.pop().ok_or_else(|| {
                             CodecError::Other(
                                 "driver supplied empty reads for sharding subchunk".to_string(),
@@ -742,7 +742,7 @@ impl PreparedDecoder for ShardDecoder {
                     Reads::Missing => {
                         place_fill_value(self.codec.data_type(), &self.codec.fill_value, request)
                     }
-                    Reads::Present { mut slices } => {
+                    Reads::Present { mut slices, .. } => {
                         let shard = slices.pop().ok_or_else(|| {
                             CodecError::Other(
                                 "driver supplied empty reads for whole shard".to_string(),
@@ -847,7 +847,7 @@ impl ShardingCodecBound {
         let task = Task::read(index_source, [index_byte_range], move |reads, ctx| {
             let shard_index = match reads {
                 Reads::Missing => None,
-                Reads::Present { mut slices } => {
+                Reads::Present { mut slices, .. } => {
                     let encoded_index = slices.pop().ok_or_else(|| {
                         CodecError::Other("driver supplied empty reads for shard index".to_string())
                     })?;
@@ -914,15 +914,15 @@ impl ShardingCodecBound {
                 source,
                 [ByteRange::FromStart(0, None)],
                 move |reads, ctx| {
-                    let Reads::Present { mut slices } = reads else {
+                    let Reads::Present { mut slices, .. } = reads else {
                         return place_fill_value(self.data_type(), &self.fill_value, request);
                     };
                     let shard = slices.pop().ok_or_else(|| {
                         CodecError::Other("driver supplied empty reads for whole shard".to_string())
                     })?;
                     let mem_source = ByteSource::memory(shard);
-                    let Reads::Present { mut slices } =
-                        mem_source.read_inline(&[index_byte_range])?
+                    let Reads::Present { mut slices, .. } =
+                        mem_source.read_inline(&[index_byte_range], false)?
                     else {
                         return Err(shard_index_out_of_bounds());
                     };
@@ -956,7 +956,7 @@ impl ShardingCodecBound {
             index_source,
             [index_byte_range],
             move |reads, ctx| {
-                let Reads::Present { mut slices } = reads else {
+                let Reads::Present { mut slices, .. } = reads else {
                     return place_fill_value(self.data_type(), &self.fill_value, request);
                 };
                 let encoded_index = slices.pop().ok_or_else(|| {

@@ -11,8 +11,9 @@ use crate::array::{
 };
 use zarrs_codec::plan::{
     ArrayToArrayDecodePlan, ByteSource, DecodeRequest, MappedDecodeFn, MissingDecoder, Outcome,
-    PlanIndexer, PrepareDecode, PreparedDecoder, Reads, SourceStep, Task, TaskTarget, TaskValue,
-    place_fill_value, plan_decode_whole, whole_chunk_hint,
+    PartialEncodeRequest, PlanIndexer, PrepareDecode, PreparedDecoder, Reads, SourceStep, Task,
+    TaskTarget, TaskValue, place_fill_value, plan_decode_whole, plan_partial_encode_whole,
+    whole_chunk_hint,
 };
 use zarrs_codec::{
     ArrayBytesTarget, ArrayCodecTraits, ArrayToArrayCodecTraits,
@@ -791,8 +792,8 @@ impl CodecChainBound {
             if let SourceStep::Strip { prefix, suffix } = step {
                 source = source.strip(prefix, suffix)?;
             } else if let SourceStep::RangeDecode(decoder) = step {
-                let Reads::Present { mut slices } =
-                    source.read_inline(&[ByteRange::FromStart(0, None)])?
+                let Reads::Present { mut slices, .. } =
+                    source.read_inline(&[ByteRange::FromStart(0, None)], false)?
                 else {
                     return Err(CodecError::Other(
                         "expected in-memory bytes for range decoder".to_string(),
@@ -835,7 +836,7 @@ impl CodecChainBound {
                     source,
                     [ByteRange::FromStart(0, None)],
                     move |reads, ctx| {
-                        let Reads::Present { mut slices } = reads else {
+                        let Reads::Present { mut slices, .. } = reads else {
                             let fill_value = self
                                 .array_to_bytes
                                 .fill_value()
@@ -1246,6 +1247,16 @@ impl ArrayToBytesCodecTraits for CodecChainBound {
         options: &CodecOptions,
         resources: &Resources,
     ) -> Result<Arc<dyn SyncArrayPartialEncoderTraits>, CodecError> {
+        if self.plans_partial_encode() {
+            return Ok(Arc::new(
+                crate::array::codec::planned_partial_encoder::SyncPlannedArrayPartialEncoder::new(
+                    self,
+                    input_output_handle,
+                    shape,
+                ),
+            ));
+        }
+
         let (array_representations, bytes_representations) = self.get_representations(shape)?;
 
         for (codec, bytes_representation) in std::iter::zip(
@@ -1288,6 +1299,16 @@ impl ArrayToBytesCodecTraits for CodecChainBound {
         options: &CodecOptions,
         resources: &Resources,
     ) -> Result<Arc<dyn AsyncArrayPartialEncoderTraits>, CodecError> {
+        if self.plans_partial_encode() {
+            return Ok(Arc::new(
+                crate::array::codec::planned_partial_encoder::AsyncPlannedArrayPartialEncoder::new(
+                    self,
+                    input_output_handle,
+                    shape,
+                ),
+            ));
+        }
+
         let (array_representations, bytes_representations) = self.get_representations(shape)?;
 
         for (codec, bytes_representation) in std::iter::zip(
@@ -1461,7 +1482,7 @@ impl ArrayToBytesCodecTraits for CodecChainBound {
                     source,
                     [ByteRange::FromStart(0, None)],
                     move |reads, ctx| {
-                        let Reads::Present { mut slices } = reads else {
+                        let Reads::Present { mut slices, .. } = reads else {
                             let prepared: Arc<dyn PreparedDecoder> = Arc::new(MissingDecoder::new(
                                 self.data_type().clone(),
                                 self.fill_value().cloned(),
@@ -1517,6 +1538,37 @@ impl ArrayToBytesCodecTraits for CodecChainBound {
                 Ok(PrepareDecode::Plan(task))
             }
         }
+    }
+
+    fn supports_partial_encode(&self) -> bool {
+        self.bytes_to_bytes.is_empty()
+            && self.array_to_bytes.supports_partial_encode()
+            && self
+                .array_to_array
+                .iter()
+                .all(|codec| codec.supports_partial_encode())
+    }
+
+    fn plans_partial_encode(&self) -> bool {
+        self.array_to_array.is_empty()
+            && self.bytes_to_bytes.is_empty()
+            && self.array_to_bytes.plans_partial_encode()
+    }
+
+    fn plan_partial_encode<'a>(
+        self: Arc<Self>,
+        source: ByteSource<'a>,
+        shape: &[NonZeroU64],
+        request: PartialEncodeRequest<'a>,
+        options: &CodecOptions,
+    ) -> Result<Task<'a>, CodecError> {
+        if self.array_to_array.is_empty() && self.bytes_to_bytes.is_empty() {
+            return self
+                .array_to_bytes
+                .clone()
+                .plan_partial_encode(source, shape, request, options);
+        }
+        plan_partial_encode_whole(self, source, shape, request, options)
     }
 }
 

@@ -13,8 +13,8 @@ use unsafe_cell_slice::UnsafeCellSlice;
 use zarrs_chunk_grid::{ArraySubset, Indexer};
 use zarrs_codec::plan::{
     ByteSource, ChildStep, Children, ComputeCtx, DecodeRequest, IndexedTasks, Join, Outcome,
-    PlanIndexer, ReadIntent, Reads, ResolvedRange, StepHint, SubdividedTarget, Task, TaskStep,
-    TaskTarget, TaskValue,
+    PartialEncodeRequest, PartialWriteMode, PlanIndexer, ReadIntent, Reads, ResolvedRange,
+    StepHint, SubdividedTarget, Task, TaskStep, TaskTarget, TaskValue, WriteOp,
 };
 use zarrs_codec::{
     ArrayBytes, ArrayBytesFixedDisjointView, ArrayBytesTarget, ArrayCodecTraits,
@@ -71,9 +71,24 @@ fn read_in_memory<'a>(
 ) -> Result<Reads<'a>, CodecError> {
     match intent {
         ReadIntent::None => Ok(Reads::Missing),
-        ReadIntent::Ranges(ranges) => {
+        ReadIntent::SizeOnly => {
             if !src.is_external() {
-                src.read_inline(ranges)
+                src.read_inline(&[], true)
+            } else {
+                *external_reads += 1;
+                match object {
+                    None => Ok(Reads::Missing),
+                    Some(data) => Ok(Reads::present_with_size(
+                        SmallVec::new(),
+                        Some(src.resolve_total_size(data.len() as u64)?),
+                    )),
+                }
+            }
+        }
+        ReadIntent::Ranges(ranges) | ReadIntent::RangesWithSize(ranges) => {
+            let need_size = matches!(intent, ReadIntent::RangesWithSize(_));
+            if !src.is_external() {
+                src.read_inline(ranges, need_size)
             } else {
                 *external_reads += 1;
                 let resolved: SmallVec<[ResolvedRange; 1]> = ranges
@@ -94,7 +109,12 @@ fn read_in_memory<'a>(
                             })?;
                             slices.push(r.finish(CowBytes::from(data[bounds].to_vec()))?);
                         }
-                        Ok(Reads::present(slices))
+                        let total_size = if need_size {
+                            Some(src.resolve_total_size(data.len() as u64)?)
+                        } else {
+                            None
+                        };
+                        Ok(Reads::present_with_size(slices, total_size))
                     }
                 }
             }
@@ -116,11 +136,21 @@ fn drive_in_memory<'a>(
             TaskStep::Deferred(step) => {
                 let reads = match (step.source(), step.intent()) {
                     (_, ReadIntent::None) => Reads::Missing,
-                    (Some(src), intent @ ReadIntent::Ranges(_)) => {
+                    (
+                        Some(src),
+                        intent @ (ReadIntent::Ranges(_)
+                        | ReadIntent::RangesWithSize(_)
+                        | ReadIntent::SizeOnly),
+                    ) => {
                         assert_eq!(step.needs_external_io(), src.is_external());
                         read_in_memory(src, intent, object, &mut external_reads)?
                     }
-                    (None, ReadIntent::Ranges(_)) => {
+                    (
+                        None,
+                        ReadIntent::Ranges(_)
+                        | ReadIntent::RangesWithSize(_)
+                        | ReadIntent::SizeOnly,
+                    ) => {
                         return Err(CodecError::Other(
                             "deferred range step missing byte source".to_string(),
                         ));
@@ -245,7 +275,7 @@ fn external_driver_steps_reads_compute_and_deep_trampoline() {
         ByteSource::external(),
         &[ByteRange::FromStart(2, Some(3)), ByteRange::Suffix(2)][..],
         |reads, _| {
-            let Reads::Present { slices } = reads else {
+            let Reads::Present { slices, .. } = reads else {
                 panic!("expected present");
             };
             let mut out = Vec::new();
@@ -624,7 +654,7 @@ fn external_driver_drives_indexed_fork_into_subdivided_target() {
             reads: Reads<'a>,
             _ctx: &ComputeCtx,
         ) -> Result<Outcome<'a>, CodecError> {
-            let Reads::Present { mut slices } = reads else {
+            let Reads::Present { mut slices, .. } = reads else {
                 return Err(CodecError::Other("missing".to_string()));
             };
             let bytes = slices.pop().unwrap();
@@ -675,4 +705,142 @@ fn external_driver_drives_indexed_fork_into_subdivided_target() {
         assert_eq!(reads, 2);
     }
     assert_eq!(out, [11, 12, 15, 16, 17, 18]);
+}
+
+/// Minimal external in-memory write driver exercising `Outcome::Write` and size intents.
+fn drive_write_in_memory<'a>(
+    mut task: Task<'a>,
+    object: &mut Option<Vec<u8>>,
+    ctx: &ComputeCtx,
+) -> Result<(TaskValue<'a>, usize), CodecError> {
+    let mut external_reads = 0usize;
+    loop {
+        let outcome = match task.into_step() {
+            TaskStep::Ready(outcome) => outcome,
+            TaskStep::Deferred(step) => {
+                let reads = match (step.source(), step.intent()) {
+                    (_, ReadIntent::None) => Reads::Missing,
+                    (Some(src), intent) => {
+                        read_in_memory(src, intent, object.as_deref(), &mut external_reads)?
+                    }
+                    (None, _) => {
+                        return Err(CodecError::Other("missing source".to_string()));
+                    }
+                };
+                step.run(reads, ctx)?
+            }
+        };
+        match outcome {
+            Outcome::Value(v) => return Ok((v, external_reads)),
+            Outcome::Next(next) => task = *next,
+            Outcome::Write { ops, then } => {
+                for op in ops {
+                    match op {
+                        WriteOp::Set(payload) => {
+                            *object = Some(payload.into_contiguous().into_vec());
+                        }
+                        WriteOp::SetPartial(parts) => {
+                            let buf = object.get_or_insert_with(Vec::new);
+                            for (offset, bytes) in parts {
+                                let off = usize::try_from(offset).unwrap();
+                                if buf.len() < off + bytes.len() {
+                                    buf.resize(off + bytes.len(), 0);
+                                }
+                                buf[off..off + bytes.len()].copy_from_slice(&bytes);
+                            }
+                        }
+                        WriteOp::Erase => {
+                            *object = None;
+                        }
+                        _ => return Err(CodecError::Other("unsupported write op".to_string())),
+                    }
+                }
+                return Ok((then.map_or(TaskValue::None, |b| *b), external_reads));
+            }
+            _ => return Err(CodecError::Other("unsupported outcome".to_string())),
+        }
+    }
+}
+
+#[test]
+fn default_plan_partial_encode_whole_works_through_external_driver() {
+    let codec = Arc::new(RawU16Codec {
+        data_type: DataType::Fixed(Arc::new(FixedTestDataType(2))),
+        fill_value: FillValue::from(5u16),
+    });
+    let shape = [NonZeroU64::new(4).unwrap()];
+    let ctx = ComputeCtx::new(ComputeResources::default());
+    let options = CodecOptions::default();
+
+    let mut object = Some(b"garbage".to_vec());
+
+    // Whole-chunk update skips reading the existing corrupt object.
+    let whole = ArraySubset::new_with_ranges(&[0..4]);
+    let data: Vec<u8> = [10u16, 20, 30, 40]
+        .into_iter()
+        .flat_map(u16::to_ne_bytes)
+        .collect();
+    let task = codec
+        .clone()
+        .plan_partial_encode(
+            ByteSource::external(),
+            &shape,
+            PartialEncodeRequest {
+                indexer: PlanIndexer::Subset(whole.clone()),
+                bytes: ArrayBytes::new_flen(data),
+                state: None,
+                mode: PartialWriteMode::FullOnly,
+            },
+            &options,
+        )
+        .unwrap();
+    let (val, reads) = drive_write_in_memory(task, &mut object, &ctx).unwrap();
+    assert!(matches!(val, TaskValue::None));
+    assert_eq!(reads, 0);
+    assert_eq!(
+        bytemuck::cast_slice::<u8, u16>(object.as_deref().unwrap()),
+        &[10u16, 20, 30, 40]
+    );
+
+    // Partial update reads once, modifies, and writes back.
+    let part: Vec<u8> = [99u16, 88].into_iter().flat_map(u16::to_ne_bytes).collect();
+    let task = codec
+        .clone()
+        .plan_partial_encode(
+            ByteSource::external(),
+            &shape,
+            PartialEncodeRequest {
+                indexer: PlanIndexer::Subset(ArraySubset::new_with_ranges(&[1..3])),
+                bytes: ArrayBytes::new_flen(part),
+                state: None,
+                mode: PartialWriteMode::FullOnly,
+            },
+            &options,
+        )
+        .unwrap();
+    let (_, reads) = drive_write_in_memory(task, &mut object, &ctx).unwrap();
+    assert_eq!(reads, 1);
+    assert_eq!(
+        bytemuck::cast_slice::<u8, u16>(object.as_deref().unwrap()),
+        &[10u16, 99, 88, 40]
+    );
+
+    // Replacing whole chunk with fill value erases without reading.
+    let fill: Vec<u8> = [5u16; 4].into_iter().flat_map(u16::to_ne_bytes).collect();
+    let task = codec
+        .plan_partial_encode(
+            ByteSource::external(),
+            &shape,
+            PartialEncodeRequest {
+                indexer: PlanIndexer::Subset(whole),
+                bytes: ArrayBytes::new_flen(fill),
+                state: None,
+                mode: PartialWriteMode::FullOnly,
+            },
+            &options,
+        )
+        .unwrap();
+    let (_, reads) = drive_write_in_memory(task, &mut object, &ctx).unwrap();
+    assert_eq!(reads, 0);
+    assert!(object.is_none());
 }

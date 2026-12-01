@@ -7,25 +7,25 @@ use futures::stream::{FuturesOrdered, FuturesUnordered, StreamExt};
 #[cfg(not(target_arch = "wasm32"))]
 use rayon::prelude::*;
 use smallvec::SmallVec;
-#[cfg(feature = "async")]
-use zarrs_codec::AsyncBytesPartialDecoderTraits;
 use zarrs_codec::plan::{
     ByteSource, ChildStep, Children, ComputeCtx, DeferredStep, IndexedTasks, Join, Outcome,
-    ReadIntent, Reads, ResolvedRange, Task, TaskStep, TaskValue,
+    ReadIntent, Reads, ResolvedRange, Task, TaskStep, TaskValue, WriteOp,
 };
+use zarrs_codec::stream::BytePayload;
+#[cfg(feature = "async")]
+use zarrs_codec::{AsyncBytesPartialDecoderTraits, AsyncBytesPartialEncoderTraits};
 use zarrs_codec::{
     CodecError, CodecOptions, CowBytes, RecommendedConcurrency, Resources,
-    SyncBytesPartialDecoderTraits,
+    SyncBytesPartialDecoderTraits, SyncBytesPartialEncoderTraits,
 };
 use zarrs_storage::byte_range::ByteRange;
+use zarrs_storage::{PartialReadOptions, WritePayload};
 
 use crate::IntoConcurrentLimitIterator;
 use crate::array::concurrency::split_resources;
 
-/// External fetch work extracted from a read step before any I/O or `.await`.
-enum PreparedFetch<'a, 's> {
-    /// No external I/O needed; pass these reads directly to the compute continuation.
-    Immediate(Reads<'a>),
+/// External range/size fetch description extracted before any I/O or `.await`.
+enum ExternalFetch<'s> {
     /// Fetch a single resolved range without allocating a range vector.
     Single(ResolvedRange),
     /// Fetch multiple ranges directly from an untransformed external source without allocating
@@ -36,22 +36,54 @@ enum PreparedFetch<'a, 's> {
         resolved: Vec<ResolvedRange>,
         ext_ranges: Vec<ByteRange>,
     },
+    /// Query only existence and total size.
+    SizeOnly,
+}
+
+/// External fetch work extracted from a read step before any I/O or `.await`.
+enum PreparedFetch<'a, 's> {
+    /// No external I/O needed; pass these reads directly to the compute continuation.
+    Immediate(Reads<'a>),
+    /// Fetch from external storage, optionally also resolving the window's logical total size.
+    External {
+        fetch: ExternalFetch<'s>,
+        size_source: Option<&'s ByteSource<'a>>,
+    },
 }
 
 /// Resolve a `(source, intent)` pair synchronously so no temporary `SmallVec` lives across `.await`.
 fn prepare_read_intent<'a, 's>(
-    source: Option<&ByteSource<'a>>,
+    source: Option<&'s ByteSource<'a>>,
     intent: &'s ReadIntent,
 ) -> Result<PreparedFetch<'a, 's>, CodecError> {
     match (source, intent) {
         (_, ReadIntent::None) => Ok(PreparedFetch::Immediate(Reads::Missing)),
-        (Some(source), ReadIntent::Ranges(ranges)) => {
+        (Some(source), ReadIntent::SizeOnly) => {
             if !source.is_external() {
-                return Ok(PreparedFetch::Immediate(source.read_inline(ranges)?));
+                return Ok(PreparedFetch::Immediate(source.read_inline(&[], true)?));
             }
-            match ranges.as_slice() {
-                [single] => Ok(PreparedFetch::Single(source.resolve_range(*single)?)),
-                many if source.is_untransformed_external() => Ok(PreparedFetch::ManyPlain(many)),
+            Ok(PreparedFetch::External {
+                fetch: ExternalFetch::SizeOnly,
+                size_source: Some(source),
+            })
+        }
+        (Some(source), ReadIntent::Ranges(ranges) | ReadIntent::RangesWithSize(ranges)) => {
+            let need_size = matches!(intent, ReadIntent::RangesWithSize(_));
+            if !source.is_external() {
+                return Ok(PreparedFetch::Immediate(
+                    source.read_inline(ranges, need_size)?,
+                ));
+            }
+            let size_source = need_size.then_some(source);
+            if ranges.is_empty() && need_size {
+                return Ok(PreparedFetch::External {
+                    fetch: ExternalFetch::SizeOnly,
+                    size_source,
+                });
+            }
+            let fetch = match ranges.as_slice() {
+                [single] => ExternalFetch::Single(source.resolve_range(*single)?),
+                many if source.is_untransformed_external() => ExternalFetch::ManyPlain(many),
                 many => {
                     let mut resolved = Vec::with_capacity(many.len());
                     let mut ext_ranges = Vec::with_capacity(many.len());
@@ -60,16 +92,19 @@ fn prepare_read_intent<'a, 's>(
                         ext_ranges.push(r.external_range());
                         resolved.push(r);
                     }
-                    Ok(PreparedFetch::Many {
+                    ExternalFetch::Many {
                         resolved,
                         ext_ranges,
-                    })
+                    }
                 }
-            }
+            };
+            Ok(PreparedFetch::External { fetch, size_source })
         }
-        (None, ReadIntent::Ranges(_)) => Err(CodecError::Other(
-            "deferred range step has no byte source".to_string(),
-        )),
+        (None, ReadIntent::Ranges(_) | ReadIntent::RangesWithSize(_) | ReadIntent::SizeOnly) => {
+            Err(CodecError::Other(
+                "deferred range step has no byte source".to_string(),
+            ))
+        }
         (_, _) => Err(CodecError::Other("unsupported read intent".to_string())),
     }
 }
@@ -145,6 +180,100 @@ fn finish_many<'a>(
     Ok(Reads::present(slices))
 }
 
+/// Attach a resolved logical `total_size` to `reads` if present.
+fn attach_total_size<'a>(
+    reads: Reads<'a>,
+    source: &ByteSource<'_>,
+    root_size: Option<u64>,
+) -> Result<Reads<'a>, CodecError> {
+    match reads {
+        Reads::Missing => Ok(Reads::Missing),
+        Reads::Present { slices, .. } => {
+            let total_size = match root_size {
+                Some(sz) => Some(source.resolve_total_size(sz)?),
+                None => None,
+            };
+            Ok(Reads::present_with_size(slices, total_size))
+        }
+    }
+}
+
+/// Infer the root object's total size if any requested external range read the entire object.
+fn inferred_full_read_size(ranges: &[ByteRange], raw: &[CowBytes<'_>]) -> Option<u64> {
+    std::iter::zip(ranges, raw)
+        .find(|(range, _)| **range == ByteRange::FromStart(0, None))
+        .map(|(_, bytes)| bytes.len() as u64)
+}
+
+/// Convert a codec [`BytePayload`] into a storage [`WritePayload`] without copying.
+fn byte_payload_to_write_payload(payload: BytePayload<'_>) -> WritePayload<'_> {
+    match payload {
+        BytePayload::Single(bytes) => WritePayload::Single(bytes),
+        BytePayload::Vectored(parts) => WritePayload::Vectored(parts),
+    }
+}
+
+/// Apply ordered [`WriteOp`]s synchronously against `handle`.
+fn sync_apply_write_ops<H: SyncBytesPartialEncoderTraits + ?Sized>(
+    ops: SmallVec<[WriteOp<'_>; 1]>,
+    handle: &H,
+    options: &CodecOptions,
+    resources: &Resources,
+) -> Result<(), CodecError> {
+    for op in ops {
+        match op {
+            WriteOp::Set(payload) => {
+                handle.encode_payload(byte_payload_to_write_payload(payload), options, resources)?
+            }
+            WriteOp::SetPartial(offset_values) => {
+                if !offset_values.is_empty() {
+                    handle.partial_encode_many(
+                        Box::new(offset_values.into_iter()),
+                        options,
+                        resources,
+                    )?;
+                }
+            }
+            WriteOp::Erase => handle.erase()?,
+            _ => return Err(CodecError::Other("unsupported write operation".to_string())),
+        }
+    }
+    Ok(())
+}
+
+/// Apply ordered [`WriteOp`]s asynchronously against `handle`.
+#[cfg(feature = "async")]
+async fn async_apply_write_ops<H: AsyncBytesPartialEncoderTraits + ?Sized>(
+    ops: SmallVec<[WriteOp<'_>; 1]>,
+    handle: &H,
+    options: &CodecOptions,
+    resources: &Resources,
+) -> Result<(), CodecError> {
+    for op in ops {
+        match op {
+            WriteOp::Set(payload) => {
+                handle
+                    .encode_payload(byte_payload_to_write_payload(payload), options, resources)
+                    .await?;
+            }
+            WriteOp::SetPartial(offset_values) => {
+                if !offset_values.is_empty() {
+                    handle
+                        .partial_encode_many(
+                            Box::new(offset_values.into_iter()),
+                            options,
+                            resources,
+                        )
+                        .await?;
+                }
+            }
+            WriteOp::Erase => handle.erase().await?,
+            _ => return Err(CodecError::Other("unsupported write operation".to_string())),
+        }
+    }
+    Ok(())
+}
+
 /// Split concurrency resources between a fork of `len` children and each child's inner compute.
 fn split_fork_resources(
     len: usize,
@@ -170,6 +299,10 @@ fn outcome_step<'a>(
             children,
             join,
         }))),
+        Outcome::Write { ops, then } => Ok(ControlFlow::Continue(Task::ready(Outcome::Write {
+            ops,
+            then,
+        }))),
         _ => Err(CodecError::Other("unsupported task outcome".to_string())),
     }
 }
@@ -187,6 +320,98 @@ fn apply_join<'a>(
     }
 }
 
+/// Execute a size-aware [`ExternalFetch`] synchronously against `input`, using
+/// `partial_decode_many_with_meta` with a single `size` fallback if the store does not report size.
+fn sync_fetch_with_size<'a, H: SyncBytesPartialDecoderTraits + ?Sized>(
+    fetch: ExternalFetch<'_>,
+    size_source: &ByteSource<'a>,
+    input: &H,
+    options: &CodecOptions,
+    resources: &Resources,
+) -> Result<Reads<'a>, CodecError> {
+    let read_options = PartialReadOptions::default();
+    match fetch {
+        ExternalFetch::SizeOnly => match input.size()? {
+            None => Ok(Reads::Missing),
+            Some(root_size) => Ok(Reads::present_with_size(
+                SmallVec::new(),
+                Some(size_source.resolve_total_size(root_size)?),
+            )),
+        },
+        ExternalFetch::Single(resolved) => {
+            let ext_range = resolved.external_range();
+            let Some((mut raw, meta)) = input.partial_decode_many_with_meta(
+                Box::new([ext_range].into_iter()),
+                options,
+                resources,
+                &read_options,
+            )?
+            else {
+                return Ok(Reads::Missing);
+            };
+            let bytes = match raw.pop() {
+                Some(bytes) if raw.is_empty() => bytes,
+                other => {
+                    let count = raw.len() + usize::from(other.is_some());
+                    return Err(CodecError::Other(format!(
+                        "storage returned {count} byte ranges, expected 1"
+                    )));
+                }
+            };
+            let root_size = match meta.total_size {
+                Some(sz) => Some(sz),
+                None if ext_range == ByteRange::FromStart(0, None) => Some(bytes.len() as u64),
+                None => input.size()?,
+            };
+            let reads = finish_single(resolved, Some(bytes))?;
+            attach_total_size(reads, size_source, root_size)
+        }
+        ExternalFetch::ManyPlain(ranges) => {
+            let Some((raw, meta)) = input.partial_decode_many_with_meta(
+                Box::new(ranges.iter().copied()),
+                options,
+                resources,
+                &read_options,
+            )?
+            else {
+                return Ok(Reads::Missing);
+            };
+            let root_size = match meta.total_size {
+                Some(sz) => Some(sz),
+                None => match inferred_full_read_size(ranges, &raw) {
+                    Some(sz) => Some(sz),
+                    None => input.size()?,
+                },
+            };
+            let reads = finish_many_plain(ranges, Some(raw))?;
+            attach_total_size(reads, size_source, root_size)
+        }
+        ExternalFetch::Many {
+            resolved,
+            ext_ranges,
+        } => {
+            let Some((raw, meta)) = input.partial_decode_many_with_meta(
+                Box::new(ext_ranges.iter().copied()),
+                options,
+                resources,
+                &read_options,
+            )?
+            else {
+                return Ok(Reads::Missing);
+            };
+            let root_size = match meta.total_size {
+                Some(sz) => Some(sz),
+                None => match inferred_full_read_size(&ext_ranges, &raw) {
+                    Some(sz) => Some(sz),
+                    None => input.size()?,
+                },
+            };
+            let reads = finish_many(&resolved, Some(raw))?;
+            attach_total_size(reads, size_source, root_size)
+        }
+    }
+}
+
 /// Execute a [`PreparedFetch`] synchronously against `input`.
 fn sync_fetch<'a, H: SyncBytesPartialDecoderTraits + ?Sized>(
     prepared: PreparedFetch<'a, '_>,
@@ -196,23 +421,41 @@ fn sync_fetch<'a, H: SyncBytesPartialDecoderTraits + ?Sized>(
 ) -> Result<Reads<'a>, CodecError> {
     match prepared {
         PreparedFetch::Immediate(reads) => Ok(reads),
-        PreparedFetch::Single(resolved) => {
-            let raw = input.partial_decode(resolved.external_range(), options, resources)?;
-            finish_single(resolved, raw)
-        }
-        PreparedFetch::ManyPlain(ranges) => {
-            let raw =
-                input.partial_decode_many(Box::new(ranges.iter().copied()), options, resources)?;
-            finish_many_plain(ranges, raw)
-        }
-        PreparedFetch::Many {
-            resolved,
-            ext_ranges,
-        } => {
-            let raw =
-                input.partial_decode_many(Box::new(ext_ranges.into_iter()), options, resources)?;
-            finish_many(&resolved, raw)
-        }
+        PreparedFetch::External {
+            fetch,
+            size_source: None,
+        } => match fetch {
+            ExternalFetch::Single(resolved) => {
+                let raw = input.partial_decode(resolved.external_range(), options, resources)?;
+                finish_single(resolved, raw)
+            }
+            ExternalFetch::ManyPlain(ranges) => {
+                let raw = input.partial_decode_many(
+                    Box::new(ranges.iter().copied()),
+                    options,
+                    resources,
+                )?;
+                finish_many_plain(ranges, raw)
+            }
+            ExternalFetch::Many {
+                resolved,
+                ext_ranges,
+            } => {
+                let raw = input.partial_decode_many(
+                    Box::new(ext_ranges.into_iter()),
+                    options,
+                    resources,
+                )?;
+                finish_many(&resolved, raw)
+            }
+            ExternalFetch::SizeOnly => Err(CodecError::Other(
+                "size-only fetch missing byte source".to_string(),
+            )),
+        },
+        PreparedFetch::External {
+            fetch,
+            size_source: Some(size_source),
+        } => sync_fetch_with_size(fetch, size_source, input, options, resources),
     }
 }
 
@@ -385,6 +628,47 @@ pub(crate) fn drive<'a, H: SyncBytesPartialDecoderTraits + ?Sized>(
                     ControlFlow::Continue(next) => task = next,
                 }
             }
+            Outcome::Write { .. } => {
+                return Err(CodecError::Other(
+                    "read driver encountered a write outcome".to_string(),
+                ));
+            }
+            _ => return Err(CodecError::Other("unsupported task outcome".to_string())),
+        }
+    }
+}
+
+/// Drive a sans-I/O write [`Task`] to completion against a synchronous byte partial encoder.
+pub(crate) fn drive_write<'a, H: SyncBytesPartialEncoderTraits + ?Sized>(
+    mut task: Task<'a>,
+    handle: &H,
+    options: &CodecOptions,
+    resources: &Resources,
+) -> Result<TaskValue<'a>, CodecError> {
+    let ctx = ComputeCtx::new(resources.compute().clone());
+    loop {
+        let outcome = match task.into_step() {
+            TaskStep::Ready(outcome) => outcome,
+            TaskStep::Deferred(step) => {
+                let reads = sync_fetch(prepare_step(&step)?, handle, options, resources)?;
+                step.run(reads, &ctx)?
+            }
+        };
+        match outcome {
+            Outcome::Value(value) => return Ok(value),
+            Outcome::Next(next) => task = *next,
+            Outcome::Fork { children, join } => {
+                match outcome_step(drive_fork_sync(
+                    children, join, handle, options, resources, &ctx,
+                )?)? {
+                    ControlFlow::Break(value) => return Ok(value),
+                    ControlFlow::Continue(next) => task = next,
+                }
+            }
+            Outcome::Write { ops, then } => {
+                sync_apply_write_ops(ops, handle, options, resources)?;
+                return Ok(then.map_or(TaskValue::None, |b| *b));
+            }
             _ => return Err(CodecError::Other("unsupported task outcome".to_string())),
         }
     }
@@ -400,6 +684,105 @@ maybe_send_sync::cfg_not_send! {
     type BoxForkFuture<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + 'a>>;
 }
 
+/// Execute a size-aware [`ExternalFetch`] asynchronously against `input`, using
+/// `partial_decode_many_with_meta` with a single `size` fallback if the store does not report size.
+#[cfg(feature = "async")]
+async fn async_fetch_with_size<'a, H: AsyncBytesPartialDecoderTraits + ?Sized>(
+    fetch: ExternalFetch<'_>,
+    size_source: &ByteSource<'a>,
+    input: &H,
+    options: &CodecOptions,
+    resources: &Resources,
+) -> Result<Reads<'a>, CodecError> {
+    let read_options = PartialReadOptions::default();
+    match fetch {
+        ExternalFetch::SizeOnly => match input.size().await? {
+            None => Ok(Reads::Missing),
+            Some(root_size) => Ok(Reads::present_with_size(
+                SmallVec::new(),
+                Some(size_source.resolve_total_size(root_size)?),
+            )),
+        },
+        ExternalFetch::Single(resolved) => {
+            let ext_range = resolved.external_range();
+            let Some((mut raw, meta)) = input
+                .partial_decode_many_with_meta(
+                    Box::new([ext_range].into_iter()),
+                    options,
+                    resources,
+                    &read_options,
+                )
+                .await?
+            else {
+                return Ok(Reads::Missing);
+            };
+            let bytes = match raw.pop() {
+                Some(bytes) if raw.is_empty() => bytes,
+                other => {
+                    let count = raw.len() + usize::from(other.is_some());
+                    return Err(CodecError::Other(format!(
+                        "storage returned {count} byte ranges, expected 1"
+                    )));
+                }
+            };
+            let root_size = match meta.total_size {
+                Some(sz) => Some(sz),
+                None if ext_range == ByteRange::FromStart(0, None) => Some(bytes.len() as u64),
+                None => input.size().await?,
+            };
+            let reads = finish_single(resolved, Some(bytes))?;
+            attach_total_size(reads, size_source, root_size)
+        }
+        ExternalFetch::ManyPlain(ranges) => {
+            let Some((raw, meta)) = input
+                .partial_decode_many_with_meta(
+                    Box::new(ranges.iter().copied()),
+                    options,
+                    resources,
+                    &read_options,
+                )
+                .await?
+            else {
+                return Ok(Reads::Missing);
+            };
+            let root_size = match meta.total_size {
+                Some(sz) => Some(sz),
+                None => match inferred_full_read_size(ranges, &raw) {
+                    Some(sz) => Some(sz),
+                    None => input.size().await?,
+                },
+            };
+            let reads = finish_many_plain(ranges, Some(raw))?;
+            attach_total_size(reads, size_source, root_size)
+        }
+        ExternalFetch::Many {
+            resolved,
+            ext_ranges,
+        } => {
+            let Some((raw, meta)) = input
+                .partial_decode_many_with_meta(
+                    Box::new(ext_ranges.iter().copied()),
+                    options,
+                    resources,
+                    &read_options,
+                )
+                .await?
+            else {
+                return Ok(Reads::Missing);
+            };
+            let root_size = match meta.total_size {
+                Some(sz) => Some(sz),
+                None => match inferred_full_read_size(&ext_ranges, &raw) {
+                    Some(sz) => Some(sz),
+                    None => input.size().await?,
+                },
+            };
+            let reads = finish_many(&resolved, Some(raw))?;
+            attach_total_size(reads, size_source, root_size)
+        }
+    }
+}
+
 /// Execute a [`PreparedFetch`] asynchronously against `input`.
 #[cfg(feature = "async")]
 async fn async_fetch<'a, H: AsyncBytesPartialDecoderTraits + ?Sized>(
@@ -410,26 +793,47 @@ async fn async_fetch<'a, H: AsyncBytesPartialDecoderTraits + ?Sized>(
 ) -> Result<Reads<'a>, CodecError> {
     match prepared {
         PreparedFetch::Immediate(reads) => Ok(reads),
-        PreparedFetch::Single(resolved) => {
-            let raw = input
-                .partial_decode(resolved.external_range(), options, resources)
-                .await?;
-            finish_single(resolved, raw)
-        }
-        PreparedFetch::ManyPlain(ranges) => {
-            let raw = input
-                .partial_decode_many(Box::new(ranges.iter().copied()), options, resources)
-                .await?;
-            finish_many_plain(ranges, raw)
-        }
-        PreparedFetch::Many {
-            resolved,
-            ext_ranges,
+        PreparedFetch::External {
+            fetch,
+            size_source: None,
+        } => match fetch {
+            ExternalFetch::Single(resolved) => {
+                let raw = input
+                    .partial_decode(resolved.external_range(), options, resources)
+                    .await?;
+                finish_single(resolved, raw)
+            }
+            ExternalFetch::ManyPlain(ranges) => {
+                let raw = input
+                    .partial_decode_many(Box::new(ranges.iter().copied()), options, resources)
+                    .await?;
+                finish_many_plain(ranges, raw)
+            }
+            ExternalFetch::Many {
+                resolved,
+                ext_ranges,
+            } => {
+                let raw = input
+                    .partial_decode_many(Box::new(ext_ranges.into_iter()), options, resources)
+                    .await?;
+                finish_many(&resolved, raw)
+            }
+            ExternalFetch::SizeOnly => Err(CodecError::Other(
+                "size-only fetch missing byte source".to_string(),
+            )),
+        },
+        PreparedFetch::External {
+            fetch,
+            size_source: Some(size_source),
         } => {
-            let raw = input
-                .partial_decode_many(Box::new(ext_ranges.into_iter()), options, resources)
-                .await?;
-            finish_many(&resolved, raw)
+            Box::pin(async_fetch_with_size(
+                fetch,
+                size_source,
+                input,
+                options,
+                resources,
+            ))
+            .await
         }
     }
 }
@@ -452,6 +856,20 @@ fn indexed_read_to_task<'a>(
         })
         .with_hint(hint)),
         ReadIntent::Ranges(ranges) => Ok(Task::read(source, ranges, move |reads, ctx| {
+            let out = indexed.compute(index, reads, ctx)?;
+            drop(indexed);
+            Ok(out)
+        })
+        .with_hint(hint)),
+        ReadIntent::RangesWithSize(ranges) => {
+            Ok(Task::read_with_size(source, ranges, move |reads, ctx| {
+                let out = indexed.compute(index, reads, ctx)?;
+                drop(indexed);
+                Ok(out)
+            })
+            .with_hint(hint))
+        }
+        ReadIntent::SizeOnly => Ok(Task::size(source, move |reads, ctx| {
             let out = indexed.compute(index, reads, ctx)?;
             drop(indexed);
             Ok(out)
@@ -726,6 +1144,53 @@ pub(crate) async fn async_drive<'a, H: AsyncBytesPartialDecoderTraits + ?Sized>(
                     ControlFlow::Continue(next) => task = next,
                 }
             }
+            Outcome::Write { .. } => {
+                return Err(CodecError::Other(
+                    "read driver encountered a write outcome".to_string(),
+                ));
+            }
+            _ => return Err(CodecError::Other("unsupported task outcome".to_string())),
+        }
+    }
+}
+
+/// Drive a sans-I/O write [`Task`] to completion against an asynchronous byte partial encoder.
+#[cfg(feature = "async")]
+pub(crate) async fn async_drive_write<'a, H: AsyncBytesPartialEncoderTraits + ?Sized>(
+    mut task: Task<'a>,
+    handle: &H,
+    options: &CodecOptions,
+    resources: &Resources,
+) -> Result<TaskValue<'a>, CodecError> {
+    let ctx = ComputeCtx::new(resources.compute().clone());
+    loop {
+        let outcome = match task.into_step() {
+            TaskStep::Ready(outcome) => outcome,
+            TaskStep::Deferred(step) => {
+                let prepared = prepare_step(&step)?;
+                let reads = async_fetch(prepared, handle, options, resources).await?;
+                step.run(reads, &ctx)?
+            }
+        };
+        match outcome {
+            Outcome::Value(value) => return Ok(value),
+            Outcome::Next(next) => task = *next,
+            Outcome::Fork { children, join } => {
+                let next_outcome = if children.is_empty() {
+                    drop(children);
+                    apply_join(join, Some(Vec::new()), &ctx)?
+                } else {
+                    drive_fork_async_boxed(children, join, handle, options, resources).await?
+                };
+                match outcome_step(next_outcome)? {
+                    ControlFlow::Break(value) => return Ok(value),
+                    ControlFlow::Continue(next) => task = next,
+                }
+            }
+            Outcome::Write { ops, then } => {
+                async_apply_write_ops(ops, handle, options, resources).await?;
+                return Ok(then.map_or(TaskValue::None, |b| *b));
+            }
             _ => return Err(CodecError::Other("unsupported task outcome".to_string())),
         }
     }
@@ -752,15 +1217,15 @@ mod tests {
     use zarrs_storage::{StoreKey, SyncWritableStorageTraits};
 
     #[cfg(feature = "async")]
-    use super::async_drive;
-    use super::drive;
+    use super::{async_drive, async_drive_write};
+    use super::{drive, drive_write};
 
     fn synthetic_present_task() -> Task<'static> {
         Task::read(
             ByteSource::external(),
             &[ByteRange::FromStart(1, Some(2)), ByteRange::Suffix(2)][..],
             |reads, _| {
-                let Reads::Present { slices } = reads else {
+                let Reads::Present { slices, .. } = reads else {
                     panic!("expected present");
                 };
                 assert_eq!(slices.len(), 2);
@@ -771,7 +1236,7 @@ mod tests {
                     ByteSource::external(),
                     [ByteRange::FromStart(4, Some(2))],
                     move |reads2, _| {
-                        let Reads::Present { mut slices } = reads2 else {
+                        let Reads::Present { mut slices, .. } = reads2 else {
                             panic!("expected present");
                         };
                         combined.extend_from_slice(&slices.pop().unwrap());
@@ -847,7 +1312,7 @@ mod tests {
                     })),
                 });
             }
-            let Reads::Present { mut slices } = reads else {
+            let Reads::Present { mut slices, .. } = reads else {
                 return Ok(Outcome::Value(TaskValue::Bytes(CowBytes::from(Vec::new()))));
             };
             Ok(Outcome::Value(TaskValue::Bytes(slices.pop().unwrap())))
@@ -879,7 +1344,7 @@ mod tests {
             reads: Reads<'static>,
             _ctx: &ComputeCtx,
         ) -> Result<Outcome<'static>, CodecError> {
-            let Reads::Present { mut slices } = reads else {
+            let Reads::Present { mut slices, .. } = reads else {
                 return Err(CodecError::Other("missing".to_string()));
             };
             let bytes = slices.pop().unwrap();
@@ -973,7 +1438,7 @@ mod tests {
         // Empty range slice succeeds on present key
         let val = drive(
             Task::read(ByteSource::external(), &[][..], |reads, _| {
-                let Reads::Present { slices } = reads else {
+                let Reads::Present { slices, .. } = reads else {
                     panic!("expected present");
                 };
                 assert!(slices.is_empty());
@@ -1190,7 +1655,7 @@ mod tests {
                 mem,
                 vec![ByteRange::FromStart(1, Some(2)), ByteRange::Suffix(1)],
                 |reads, _| {
-                    let Reads::Present { slices } = reads else {
+                    let Reads::Present { slices, .. } = reads else {
                         panic!("expected Present");
                     };
                     Ok(Outcome::Value(TaskValue::Bytes(CowBytes::from(
@@ -1351,5 +1816,302 @@ mod tests {
             .unwrap_err();
             assert!(err.to_string().contains("async-boom"));
         }
+    }
+
+    #[test]
+    fn sync_drive_size_intents_and_write_ops() {
+        use zarrs_codec::plan::WriteOp;
+        use zarrs_codec::stream::BytePayload;
+        use zarrs_storage::byte_range::ByteRangeIterator;
+        use zarrs_storage::{
+            PartialReadMeta, PartialReadOptions, StorageError, SyncReadableStorageTraits,
+        };
+
+        /// Handle that intentionally omits `total_size` from `partial_decode_many_with_meta` to
+        /// exercise the single `size()` fallback.
+        struct NoMetaSizeHandle {
+            data: Option<Vec<u8>>,
+            size_calls: AtomicUsize,
+        }
+
+        impl zarrs_codec::SyncBytesPartialDecoderTraits for NoMetaSizeHandle {
+            fn exists(&self) -> Result<bool, StorageError> {
+                Ok(self.data.is_some())
+            }
+
+            fn size(&self) -> Result<Option<u64>, StorageError> {
+                self.size_calls.fetch_add(1, Ordering::Relaxed);
+                Ok(self.data.as_ref().map(|d| d.len() as u64))
+            }
+
+            fn size_held(&self) -> usize {
+                self.data.as_ref().map_or(0, Vec::len)
+            }
+
+            fn partial_decode_many(
+                &self,
+                decoded_regions: ByteRangeIterator,
+                _options: &CodecOptions,
+                _resources: &Resources,
+            ) -> Result<Option<Vec<CowBytes<'_>>>, CodecError> {
+                let Some(data) = &self.data else {
+                    return Ok(None);
+                };
+                Ok(Some(
+                    zarrs_storage::byte_range::extract_byte_ranges(data, decoded_regions)?
+                        .into_iter()
+                        .map(CowBytes::from)
+                        .collect(),
+                ))
+            }
+
+            fn partial_decode_many_with_meta(
+                &self,
+                decoded_regions: ByteRangeIterator,
+                options: &CodecOptions,
+                resources: &Resources,
+                _read_options: &PartialReadOptions<'_>,
+            ) -> Result<Option<(Vec<CowBytes<'_>>, PartialReadMeta)>, CodecError> {
+                Ok(self
+                    .partial_decode_many(decoded_regions, options, resources)?
+                    .map(|slices| (slices, PartialReadMeta::default())))
+            }
+
+            fn supports_partial_decode(&self) -> bool {
+                true
+            }
+        }
+
+        let options = CodecOptions::default();
+        let resources = Resources::default();
+
+        // 1. MemoryStore reports total_size in partial_decode_many_with_meta with 0 size_key calls.
+        let store = Arc::new(
+            zarrs_storage::storage_adapter::performance_metrics::PerformanceMetricsStorageAdapter::new(
+                Arc::new(MemoryStore::new()),
+            ),
+        );
+        let key = StoreKey::new("size-test").unwrap();
+        store
+            .set(&key, CowBytes::from((0u8..12).collect::<Vec<_>>()))
+            .unwrap();
+        let handle = (store.clone(), key.clone());
+        store.reset();
+
+        let task = Task::read_with_size(
+            ByteSource::external().strip(1, 2).unwrap(),
+            [ByteRange::Suffix(3)],
+            |reads, _| {
+                let Reads::Present { slices, total_size } = reads else {
+                    panic!("expected present");
+                };
+                assert_eq!(total_size, Some(9));
+                assert_eq!(slices[0].as_ref(), &[7, 8, 9]);
+                Ok(Outcome::done())
+            },
+        );
+        drive(task, &handle, &options, &resources).unwrap();
+        assert_eq!(store.reads(), 1);
+        assert_eq!(store.size_queries(), 0);
+
+        // 2. Fallback to single size() call when meta.total_size is None.
+        let no_meta = NoMetaSizeHandle {
+            data: Some((0u8..12).collect()),
+            size_calls: AtomicUsize::new(0),
+        };
+        let task = Task::read_with_size(
+            ByteSource::external(),
+            [ByteRange::Suffix(3)],
+            |reads, _| {
+                let Reads::Present { slices, total_size } = reads else {
+                    panic!("expected present");
+                };
+                assert_eq!(total_size, Some(12));
+                assert_eq!(slices[0].as_ref(), &[9, 10, 11]);
+                Ok(Outcome::done())
+            },
+        );
+        drive(task, &no_meta, &options, &resources).unwrap();
+        assert_eq!(no_meta.size_calls.load(Ordering::Relaxed), 1);
+
+        // 3. SizeOnly on present and missing objects.
+        let task = Task::size(ByteSource::external(), |reads, _| {
+            let Reads::Present { slices, total_size } = reads else {
+                panic!("expected present");
+            };
+            assert!(slices.is_empty());
+            assert_eq!(total_size, Some(12));
+            Ok(Outcome::done())
+        });
+        drive(task, &handle, &options, &resources).unwrap();
+
+        let missing_handle = (store.clone(), StoreKey::new("missing").unwrap());
+        let task = Task::size(ByteSource::external(), |reads, _| {
+            assert!(matches!(reads, Reads::Missing));
+            Ok(Outcome::done())
+        });
+        drive(task, &missing_handle, &options, &resources).unwrap();
+
+        // 4. Read driver rejects Outcome::Write.
+        let err = drive(
+            Task::ready(Outcome::write_op(WriteOp::Erase)),
+            &handle,
+            &options,
+            &resources,
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("write outcome"));
+
+        // 5. drive_write handles Set (vectored), SetPartial, Fork -> Write, and Erase.
+        let write_val = drive_write(
+            Task::ready(Outcome::write(
+                [WriteOp::Set(BytePayload::Vectored(vec![
+                    CowBytes::from(vec![1u8, 2]),
+                    CowBytes::from(vec![3u8, 4, 5]),
+                ]))],
+                TaskValue::Bytes(CowBytes::from(vec![42u8])),
+            )),
+            &handle,
+            &options,
+            &resources,
+        )
+        .unwrap();
+        let TaskValue::Bytes(marker) = write_val else {
+            panic!("expected Bytes");
+        };
+        assert_eq!(marker.as_ref(), &[42u8]);
+        assert_eq!(store.get(&key).unwrap().unwrap().as_ref(), &[1, 2, 3, 4, 5]);
+
+        // Fork -> Join::Collect -> Outcome::Write(SetPartial)
+        let fork_write = Task::ready(Outcome::Fork {
+            children: Children::Tasks(vec![
+                Task::value(TaskValue::Bytes(CowBytes::from(vec![9u8]))),
+                Task::value(TaskValue::Bytes(CowBytes::from(vec![8u8]))),
+            ]),
+            join: Some(Join::collect(|mut vals, _| {
+                let TaskValue::Bytes(b1) = vals.pop().unwrap() else {
+                    panic!("expected Bytes");
+                };
+                let TaskValue::Bytes(b0) = vals.pop().unwrap() else {
+                    panic!("expected Bytes");
+                };
+                Ok(Outcome::write_op(WriteOp::SetPartial(vec![
+                    (1, b0),
+                    (3, b1),
+                ])))
+            })),
+        });
+        drive_write(fork_write, &handle, &options, &resources).unwrap();
+        assert_eq!(store.get(&key).unwrap().unwrap().as_ref(), &[1, 9, 3, 8, 5]);
+
+        // Erase
+        drive_write(
+            Task::ready(Outcome::write_op(WriteOp::Erase)),
+            &handle,
+            &options,
+            &resources,
+        )
+        .unwrap();
+        assert!(store.get(&key).unwrap().is_none());
+    }
+
+    #[cfg(feature = "async")]
+    #[tokio::test]
+    async fn async_drive_size_intents_and_write_ops() {
+        use zarrs_codec::plan::WriteOp;
+        use zarrs_codec::stream::BytePayload;
+        use zarrs_storage::{AsyncReadableStorageTraits, AsyncWritableStorageTraits};
+
+        let options = CodecOptions::default();
+        let resources = Resources::default();
+        let store = Arc::new(
+            zarrs_storage::storage_adapter::performance_metrics::PerformanceMetricsStorageAdapter::new(
+                Arc::new(MemoryStore::new()),
+            ),
+        );
+        let key = StoreKey::new("async-size-write").unwrap();
+        AsyncWritableStorageTraits::set(
+            &store,
+            &key,
+            CowBytes::from((0u8..10).collect::<Vec<_>>()),
+        )
+        .await
+        .unwrap();
+        let handle = (store.clone(), key.clone());
+        store.reset();
+
+        // RangesWithSize on MemoryStore reports total_size with 0 size_queries.
+        let task = Task::read_with_size(
+            ByteSource::external(),
+            [ByteRange::Suffix(2)],
+            |reads, _| {
+                let Reads::Present { slices, total_size } = reads else {
+                    panic!("expected present");
+                };
+                assert_eq!(total_size, Some(10));
+                assert_eq!(slices[0].as_ref(), &[8, 9]);
+                Ok(Outcome::done())
+            },
+        );
+        async_drive(task, &handle, &options, &resources)
+            .await
+            .unwrap();
+        assert_eq!(store.reads(), 1);
+        assert_eq!(store.size_queries(), 0);
+
+        // async_drive_write Set (vectored) -> SetPartial -> Erase
+        async_drive_write(
+            Task::ready(Outcome::write_op(WriteOp::Set(BytePayload::Vectored(
+                vec![CowBytes::from(vec![10u8, 20]), CowBytes::from(vec![30u8])],
+            )))),
+            &handle,
+            &options,
+            &resources,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            AsyncReadableStorageTraits::get(&store, &key)
+                .await
+                .unwrap()
+                .unwrap()
+                .as_ref(),
+            &[10, 20, 30]
+        );
+
+        async_drive_write(
+            Task::ready(Outcome::write_op(WriteOp::SetPartial(vec![(
+                1,
+                CowBytes::from(vec![99u8]),
+            )]))),
+            &handle,
+            &options,
+            &resources,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            AsyncReadableStorageTraits::get(&store, &key)
+                .await
+                .unwrap()
+                .unwrap()
+                .as_ref(),
+            &[10, 99, 30]
+        );
+
+        async_drive_write(
+            Task::ready(Outcome::write_op(WriteOp::Erase)),
+            &handle,
+            &options,
+            &resources,
+        )
+        .await
+        .unwrap();
+        assert!(
+            AsyncReadableStorageTraits::get(&store, &key)
+                .await
+                .unwrap()
+                .is_none()
+        );
     }
 }

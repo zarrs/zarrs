@@ -249,7 +249,7 @@ impl ArrayToBytesCodecTraits for DynamicLocalSubchunkCodecBound {
             move |reads, _ctx| {
                 let local_grid = match reads {
                     Reads::Missing => None,
-                    Reads::Present { mut slices } => {
+                    Reads::Present { mut slices, .. } => {
                         let header = slices
                             .pop()
                             .ok_or_else(|| CodecError::Other("missing header slice".to_string()))?;
