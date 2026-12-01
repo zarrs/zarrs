@@ -158,6 +158,10 @@ impl ArrayToBytesCodecTraits for ZfpyCodecBound {
         self as Arc<dyn ArrayToBytesCodecTraits>
     }
 
+    fn plans_partial_encode(&self) -> bool {
+        self.inner.plans_partial_encode()
+    }
+
     fn encode<'a>(
         &self,
         bytes: ArrayBytes<'a>,

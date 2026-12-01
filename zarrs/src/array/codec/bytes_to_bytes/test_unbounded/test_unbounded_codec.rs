@@ -54,6 +54,10 @@ impl BytesToBytesCodecTraits for TestUnboundedCodec {
         self as Arc<dyn BytesToBytesCodecTraits>
     }
 
+    fn plans_partial_encode(&self) -> bool {
+        true
+    }
+
     /// Return the maximum internal concurrency supported for the requested decoded representation.
     fn recommended_concurrency(
         &self,

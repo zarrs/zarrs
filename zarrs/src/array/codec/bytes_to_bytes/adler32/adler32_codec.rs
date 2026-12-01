@@ -69,6 +69,10 @@ impl BytesToBytesCodecTraits for Adler32Codec {
         self as Arc<dyn BytesToBytesCodecTraits>
     }
 
+    fn plans_partial_encode(&self) -> bool {
+        true
+    }
+
     fn source_step(&self) -> zarrs_codec::SourceStep {
         match self.location {
             Adler32CodecConfigurationChecksumLocation::Start => zarrs_codec::SourceStep::Strip {

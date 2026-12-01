@@ -90,6 +90,10 @@ impl BytesToBytesCodecTraits for Fletcher32Codec {
         self as Arc<dyn BytesToBytesCodecTraits>
     }
 
+    fn plans_partial_encode(&self) -> bool {
+        true
+    }
+
     fn source_step(&self) -> zarrs_codec::SourceStep {
         zarrs_codec::SourceStep::Strip {
             prefix: 0,

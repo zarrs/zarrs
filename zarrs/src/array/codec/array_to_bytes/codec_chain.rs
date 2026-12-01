@@ -1774,12 +1774,14 @@ impl ArrayToBytesCodecTraits for CodecChainBound {
     }
 
     fn plans_partial_encode(&self) -> bool {
-        self.bytes_to_bytes.is_empty()
+        self.array_to_array
+            .iter()
+            .all(|codec| codec.plans_partial_encode())
+            && self.array_to_bytes.plans_partial_encode()
             && self
-                .array_to_array
+                .bytes_to_bytes
                 .iter()
                 .all(|codec| codec.plans_partial_encode())
-            && self.array_to_bytes.plans_partial_encode()
     }
 
     fn plan_partial_encode<'a>(
