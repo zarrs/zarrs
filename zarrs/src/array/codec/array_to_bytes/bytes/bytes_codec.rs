@@ -905,10 +905,6 @@ impl ArrayToBytesCodecTraits for BytesCodecBound {
         true
     }
 
-    fn plans_partial_encode(&self) -> bool {
-        true
-    }
-
     fn plan_partial_encode<'a>(
         self: Arc<Self>,
         source: ByteSource<'a>,

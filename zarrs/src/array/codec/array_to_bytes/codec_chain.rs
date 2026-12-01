@@ -1483,112 +1483,35 @@ impl ArrayToBytesCodecTraits for CodecChainBound {
 
     fn partial_encoder(
         self: Arc<Self>,
-        mut input_output_handle: Arc<dyn SyncBytesPartialEncoderTraits>,
+        input_output_handle: Arc<dyn SyncBytesPartialEncoderTraits>,
         shape: &[NonZeroU64],
-        options: &CodecOptions,
-        resources: &Resources,
+        _options: &CodecOptions,
+        _resources: &Resources,
     ) -> Result<Arc<dyn SyncArrayPartialEncoderTraits>, CodecError> {
-        if self.plans_partial_encode() {
-            return Ok(Arc::new(
-                crate::array::codec::planned_partial_encoder::SyncPlannedArrayPartialEncoder::new(
-                    self,
-                    input_output_handle,
-                    shape,
-                ),
-            ));
-        }
-
-        let (array_representations, bytes_representations) = self.get_representations(shape)?;
-
-        for (codec, bytes_representation) in std::iter::zip(
-            self.bytes_to_bytes.iter().rev(),
-            bytes_representations.iter().rev().skip(1),
-        ) {
-            input_output_handle = Arc::clone(codec).partial_encoder(
+        Ok(Arc::new(
+            crate::array::codec::planned_partial_encoder::SyncPlannedArrayPartialEncoder::new(
+                self,
                 input_output_handle,
-                bytes_representation,
-                options,
-                resources,
-            )?;
-        }
-
-        let mut input_output_handle = self.array_to_bytes.clone().partial_encoder(
-            input_output_handle,
-            &array_representations.last().unwrap().0,
-            options,
-            resources,
-        )?;
-
-        for (codec, (shape, _data_type)) in std::iter::zip(
-            self.array_to_array.iter().rev(),
-            array_representations.iter().rev().skip(1),
-        ) {
-            input_output_handle =
-                codec
-                    .clone()
-                    .partial_encoder(input_output_handle, shape, options, resources)?;
-        }
-
-        Ok(input_output_handle)
+                shape,
+            ),
+        ))
     }
 
     #[cfg(feature = "async")]
     async fn async_partial_encoder(
         self: Arc<Self>,
-        mut input_output_handle: Arc<dyn AsyncBytesPartialEncoderTraits>,
+        input_output_handle: Arc<dyn AsyncBytesPartialEncoderTraits>,
         shape: &[NonZeroU64],
-        options: &CodecOptions,
-        resources: &Resources,
+        _options: &CodecOptions,
+        _resources: &Resources,
     ) -> Result<Arc<dyn AsyncArrayPartialEncoderTraits>, CodecError> {
-        if self.plans_partial_encode() {
-            return Ok(Arc::new(
-                crate::array::codec::planned_partial_encoder::AsyncPlannedArrayPartialEncoder::new(
-                    self,
-                    input_output_handle,
-                    shape,
-                ),
-            ));
-        }
-
-        let (array_representations, bytes_representations) = self.get_representations(shape)?;
-
-        for (codec, bytes_representation) in std::iter::zip(
-            self.bytes_to_bytes.iter().rev(),
-            bytes_representations.iter().rev().skip(1),
-        ) {
-            input_output_handle = codec
-                .clone()
-                .async_partial_encoder(
-                    input_output_handle,
-                    bytes_representation,
-                    options,
-                    resources,
-                )
-                .await?;
-        }
-
-        let mut input_output_handle = self
-            .array_to_bytes
-            .clone()
-            .async_partial_encoder(
+        Ok(Arc::new(
+            crate::array::codec::planned_partial_encoder::AsyncPlannedArrayPartialEncoder::new(
+                self,
                 input_output_handle,
-                &array_representations.last().unwrap().0,
-                options,
-                resources,
-            )
-            .await?;
-
-        for (codec, (shape, _data_type)) in std::iter::zip(
-            self.array_to_array.iter().rev(),
-            array_representations.iter().rev().skip(1),
-        ) {
-            input_output_handle = codec
-                .clone()
-                .async_partial_encoder(input_output_handle, shape, options, resources)
-                .await?;
-        }
-
-        Ok(input_output_handle)
+                shape,
+            ),
+        ))
     }
     fn encoded_representation(
         &self,
@@ -1788,17 +1711,6 @@ impl ArrayToBytesCodecTraits for CodecChainBound {
                 .array_to_array
                 .iter()
                 .all(|codec| codec.supports_partial_encode())
-    }
-
-    fn plans_partial_encode(&self) -> bool {
-        self.array_to_array
-            .iter()
-            .all(|codec| codec.plans_partial_encode())
-            && self.array_to_bytes.plans_partial_encode()
-            && self
-                .bytes_to_bytes
-                .iter()
-                .all(|codec| codec.plans_partial_encode())
     }
 
     fn plan_partial_encode<'a>(

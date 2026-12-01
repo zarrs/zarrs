@@ -384,12 +384,6 @@ pub trait ArrayToArrayCodecTraits: ArrayToArrayCodecGeometryTraits + core::fmt::
         false
     }
 
-    /// Returns `true` if this codec supports planned partial encoding.
-    #[doc(hidden)]
-    fn plans_partial_encode(&self) -> bool {
-        false
-    }
-
     /// Initialise a partial encoder.
     ///
     /// # Errors

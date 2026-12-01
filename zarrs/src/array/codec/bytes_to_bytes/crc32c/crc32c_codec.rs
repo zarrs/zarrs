@@ -58,10 +58,6 @@ impl BytesToBytesCodecTraits for Crc32cCodec {
         self as Arc<dyn BytesToBytesCodecTraits>
     }
 
-    fn plans_partial_encode(&self) -> bool {
-        true
-    }
-
     fn source_step(&self) -> zarrs_codec::SourceStep {
         match self.0 {
             Crc32cCodecConfigurationLocation::Start => zarrs_codec::SourceStep::Strip {

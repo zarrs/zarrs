@@ -16,7 +16,7 @@ use super::{
     CodecChain, RequireDivisibleSubchunks, ShardingCodecConfiguration,
     ShardingCodecConfigurationV1, ShardingCodecOptions, ShardingIndexLocation, SubchunkWriteOrder,
     calculate_chunks_per_shard, compute_index_encoded_size, decode_shard_index,
-    sharding_index_shape, sharding_partial_encoder, subchunk_grid,
+    sharding_index_shape, subchunk_grid,
 };
 use crate::IntoConcurrentLimitIterator;
 use crate::array::array_bytes_internal::{FixedDecodeBuffers, merge_chunks};
@@ -710,36 +710,15 @@ impl ArrayToBytesCodecTraits for ShardingCodecBound {
         self: Arc<Self>,
         input_output_handle: Arc<dyn SyncBytesPartialEncoderTraits>,
         shape: &[NonZeroU64],
-        options: &CodecOptions,
-        resources: &Resources,
+        _options: &CodecOptions,
+        _resources: &Resources,
     ) -> Result<Arc<dyn SyncArrayPartialEncoderTraits>, CodecError> {
-        if self.plans_partial_encode() {
-            return Ok(Arc::new(
-                crate::array::codec::planned_partial_encoder::SyncPlannedArrayPartialEncoder::new(
-                    self,
-                    input_output_handle,
-                    shape,
-                ),
-            ));
-        }
-        let subchunk_shape = self.subchunk_shape.clone();
-        let inner_codecs = self.inner_codecs.clone();
-        let index_codecs = self.index_codecs.clone();
-        let index_location = self.index_location;
-        let sharding_options = self.options.clone();
         Ok(Arc::new(
-            sharding_partial_encoder::SyncShardingPartialEncoder::new(
+            crate::array::codec::planned_partial_encoder::SyncPlannedArrayPartialEncoder::new(
                 self,
                 input_output_handle,
                 shape,
-                subchunk_shape,
-                inner_codecs,
-                index_codecs,
-                index_location,
-                options,
-                resources,
-                sharding_options,
-            )?,
+            ),
         ))
     }
 
@@ -748,37 +727,15 @@ impl ArrayToBytesCodecTraits for ShardingCodecBound {
         self: Arc<Self>,
         input_output_handle: Arc<dyn AsyncBytesPartialEncoderTraits>,
         shape: &[NonZeroU64],
-        options: &CodecOptions,
-        resources: &Resources,
+        _options: &CodecOptions,
+        _resources: &Resources,
     ) -> Result<Arc<dyn AsyncArrayPartialEncoderTraits>, CodecError> {
-        if self.plans_partial_encode() {
-            return Ok(Arc::new(
-                crate::array::codec::planned_partial_encoder::AsyncPlannedArrayPartialEncoder::new(
-                    self,
-                    input_output_handle,
-                    shape,
-                ),
-            ));
-        }
-        let subchunk_shape = self.subchunk_shape.clone();
-        let inner_codecs = self.inner_codecs.clone();
-        let index_codecs = self.index_codecs.clone();
-        let index_location = self.index_location;
-        let sharding_options = self.options.clone();
         Ok(Arc::new(
-            super::sharding_partial_encoder_async::AsyncShardingPartialEncoder::new(
+            crate::array::codec::planned_partial_encoder::AsyncPlannedArrayPartialEncoder::new(
                 self,
                 input_output_handle,
                 shape,
-                subchunk_shape,
-                inner_codecs,
-                index_codecs,
-                index_location,
-                options,
-                resources,
-                sharding_options,
-            )
-            .await?,
+            ),
         ))
     }
 
@@ -829,10 +786,6 @@ impl ArrayToBytesCodecTraits for ShardingCodecBound {
 
     fn supports_partial_encode(&self) -> bool {
         true
-    }
-
-    fn plans_partial_encode(&self) -> bool {
-        self.inner_codecs.plans_partial_encode() && self.index_codecs.plans_partial_encode()
     }
 
     fn plan_partial_encode<'a>(

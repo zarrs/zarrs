@@ -25,13 +25,17 @@ use super::sharding_planner::{
 };
 use super::{
     ShardingCodecBound, ShardingIndexLocation, SubchunkUpdate, SubchunkWriteOrder,
-    compacted_shard_too_large, compute_index_encoded_size, decode_shard_index,
+    compute_index_encoded_size, decode_shard_index,
     get_concurrent_target_and_resources, invalid_shard_index, missing_retained_subchunks,
     shard_index_out_of_bounds, sharding_codec, subchunk_grid, subchunk_updates,
 };
 use crate::IntoConcurrentLimitIterator;
 use crate::array::chunk_grid::RegularBoundedChunkGrid;
 use crate::array::{ArrayBytes, ChunkShapeTraits, ravel_indices, transmute_to_bytes};
+
+fn compacted_shard_too_large() -> CodecError {
+    CodecError::from("the compacted shard is too large to allocate")
+}
 
 /// Cached shard metadata persisted across sequential partial encodes on a single handle.
 #[derive(Debug)]

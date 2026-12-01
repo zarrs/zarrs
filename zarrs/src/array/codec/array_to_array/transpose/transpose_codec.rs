@@ -381,10 +381,6 @@ impl ArrayToArrayCodecTraits for TransposeCodecBound {
         true
     }
 
-    fn plans_partial_encode(&self) -> bool {
-        true
-    }
-
     fn plan_partial_encode_request<'a>(
         &self,
         shape: &[NonZeroU64],

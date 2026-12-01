@@ -69,7 +69,9 @@ mod sharding_codec_builder;
 mod sharding_incremental_encoder;
 mod sharding_options;
 mod sharding_partial_encode_planner;
+#[allow(dead_code)]
 mod sharding_partial_encoder;
+#[allow(dead_code)]
 #[cfg(feature = "async")]
 mod sharding_partial_encoder_async;
 mod sharding_planner;
@@ -2182,9 +2184,6 @@ mod tests {
             ) -> Result<ArrayBytes<'a>, CodecError> {
                 self.decodes.fetch_add(1, Ordering::SeqCst);
                 self.inner.decode(bytes, shape, options, resources)
-            }
-            fn plans_partial_encode(&self) -> bool {
-                true
             }
         }
 

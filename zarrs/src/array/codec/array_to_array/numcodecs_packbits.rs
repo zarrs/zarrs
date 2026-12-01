@@ -371,10 +371,6 @@ impl ArrayToArrayCodecTraits for NumcodecsPackBitsCodecBound {
         ))
     }
 
-    fn plans_partial_encode(&self) -> bool {
-        true
-    }
-
     fn partial_encoder(
         self: Arc<Self>,
         input_handle: Arc<dyn SyncArrayPartialEncoderTraits>,

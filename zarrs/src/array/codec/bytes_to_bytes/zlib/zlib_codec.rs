@@ -68,10 +68,6 @@ impl BytesToBytesCodecTraits for ZlibCodec {
         self as Arc<dyn BytesToBytesCodecTraits>
     }
 
-    fn plans_partial_encode(&self) -> bool {
-        true
-    }
-
     fn recommended_concurrency(
         &self,
         _decoded_representation: &BytesRepresentation,

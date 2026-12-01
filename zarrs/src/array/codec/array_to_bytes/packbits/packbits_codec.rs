@@ -452,10 +452,6 @@ impl ArrayToBytesCodecTraits for PackBitsCodecBound {
         self as Arc<dyn ArrayToBytesCodecTraits>
     }
 
-    fn plans_partial_encode(&self) -> bool {
-        true
-    }
-
     fn encode<'a>(
         &self,
         bytes: ArrayBytes<'a>,
