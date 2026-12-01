@@ -953,7 +953,7 @@ impl ArrayToBytesCodecTraits for BytesCodecBound {
                     .as_indexer()
                     .iter_contiguous_byte_ranges(shape_u64, self.data_type_size)?;
                 let mut offset_in = 0usize;
-                let mut offset_bytes = Vec::new();
+                let mut offset_bytes = Vec::with_capacity(byte_ranges.size_hint().0);
                 for range_out in byte_ranges {
                     let len = usize::try_from(range_out.end - range_out.start).map_err(|_| {
                         CodecError::Other("byte range length overflows usize".to_string())

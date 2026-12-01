@@ -13,10 +13,11 @@ use super::{
     AsyncReadableWritableStorageTraits, AsyncWritableStorageTraits, CodecOptions, Indexer,
     IntoArrayBytes, MaybeSend, recommended_codec_concurrency,
 };
-use crate::array::{ArrayIndices, update_array_bytes};
-use zarrs_codec::{
-    ArrayToBytesCodecTraits, AsyncArrayPartialEncoderTraits, CodecError, CodecTraits,
+use crate::array::codec::planned_partial_encoder::{
+    AsyncPlannedArrayPartialEncoder, plan_and_drive_partial_encode_async,
 };
+use crate::array::{ArrayIndices, update_array_bytes};
+use zarrs_codec::{ArrayToBytesCodecTraits, AsyncArrayPartialEncoderTraits, CodecError};
 
 #[cfg(feature = "async")]
 #[inherent]
@@ -211,22 +212,30 @@ impl<TStorage: ?Sized + AsyncReadableWritableStorageTraits + 'static> Array<TSto
     ) -> Result<(), ArrayError> {
         let chunk_shape = self
             .chunk_grid()
-            .chunk_shape_u64(chunk_indices)?
+            .chunk_shape(chunk_indices)?
             .ok_or_else(|| ArrayError::InvalidChunkGridIndicesError(chunk_indices.to_vec()))?;
-        if let Some(chunk_subset) = indexer.as_array_subset() {
-            if !chunk_subset.inbounds_shape(&chunk_shape) {
-                return Err(ArrayError::InvalidChunkSubset(
-                    Box::new(chunk_subset.to_array_subset()),
-                    chunk_indices.to_vec(),
-                    chunk_shape,
-                ));
+        {
+            let chunk_shape_u64: &[u64] = bytemuck::must_cast_slice(&chunk_shape);
+            if let Some(chunk_subset) = indexer.as_array_subset() {
+                if !chunk_subset.inbounds_shape(chunk_shape_u64) {
+                    return Err(ArrayError::InvalidChunkSubset(
+                        Box::new(chunk_subset.to_array_subset()),
+                        chunk_indices.to_vec(),
+                        chunk_shape_u64.to_vec(),
+                    ));
+                }
+            } else {
+                indexer
+                    .validate(chunk_shape_u64)
+                    .map_err(CodecError::from)?;
             }
-        } else {
-            indexer.validate(&chunk_shape).map_err(CodecError::from)?;
         }
         let order = super::indexer_element_order(indexer, order);
         // The data of an array subset covering the chunk has the shape of the chunk
-        if indexer.as_array_subset().is_some() && indexer.covers_array(&chunk_shape) {
+        if indexer.as_array_subset().is_some()
+            && indexer.covers_array(bytemuck::must_cast_slice(&chunk_shape))
+        {
+            drop(chunk_shape);
             return self
                 .async_store_chunk_with_options(
                     chunk_indices,
@@ -255,7 +264,7 @@ impl<TStorage: ?Sized + AsyncReadableWritableStorageTraits + 'static> Array<TSto
         }
 
         let partial_encoding_storage = if options.experimental_partial_encoding()
-            && self.codecs.partial_encoder_capability().partial_encode
+            && self.codecs_bound.supports_partial_encode()
         {
             let storage = self.async_readable_writable_storage().await?;
             storage.supports_set_partial().then_some(storage)
@@ -264,29 +273,32 @@ impl<TStorage: ?Sized + AsyncReadableWritableStorageTraits + 'static> Array<TSto
         };
 
         if let Some(storage) = partial_encoding_storage {
-            // A write of only the fill value to a missing chunk leaves it missing.
-            // The read-modify-write path does this (and erases a chunk that becomes all fill) in `async_store_chunk_with_options`.
-            if !options.store_empty_chunks()
-                && indexer_bytes.is_fill_value(self.fill_value())
-                && storage
-                    .size_key(&self.chunk_key(chunk_indices)?)
-                    .await?
-                    .is_none()
-            {
-                return Ok(());
-            }
+            let chunk_key = self.chunk_key(chunk_indices)?;
+            let codecs_bound = self.codecs_bound.clone();
+            let check_missing_fill =
+                !options.store_empty_chunks() && indexer_bytes.is_fill_value(self.fill_value());
+            // Box the planned write path so non-partial writes do not carry its state machine in their futures.
+            Box::pin(async move {
+                // A write of only the fill value to a missing chunk leaves it missing.
+                // The read-modify-write path does this (and erases a chunk that becomes all fill) in `async_store_chunk_with_options`.
+                if check_missing_fill && storage.size_key(&chunk_key).await?.is_none() {
+                    return Ok(());
+                }
 
-            let partial_encoder = self
-                .async_partial_encoder_with_options(chunk_indices, options, resources)
+                let input_output_handle = (storage, chunk_key);
+                plan_and_drive_partial_encode_async(
+                    codecs_bound,
+                    &input_output_handle,
+                    &chunk_shape,
+                    indexer,
+                    indexer_bytes,
+                    options,
+                    resources,
+                )
                 .await?;
-            debug_assert!(
-                partial_encoder.supports_partial_encode(),
-                "partial encoder is misrepresenting its capabilities"
-            );
-            partial_encoder
-                .partial_encode(indexer, &indexer_bytes, options, resources)
-                .await?;
-            Ok(())
+                Ok::<(), ArrayError>(())
+            })
+            .await
         } else {
             let chunk_bytes_old = self
                 .async_retrieve_chunk_with_options(chunk_indices, options, resources)
@@ -294,7 +306,7 @@ impl<TStorage: ?Sized + AsyncReadableWritableStorageTraits + 'static> Array<TSto
 
             let chunk_bytes_new = update_array_bytes(
                 chunk_bytes_old,
-                &chunk_shape,
+                bytemuck::must_cast_slice(&chunk_shape),
                 indexer,
                 &indexer_bytes,
                 self.data_type(),
@@ -314,8 +326,8 @@ impl<TStorage: ?Sized + AsyncReadableWritableStorageTraits + 'static> Array<TSto
     pub(in crate::array) async fn async_partial_encoder_with_options(
         &self,
         chunk_indices: &[u64],
-        options: &CodecOptions,
-        resources: &Resources,
+        _options: &CodecOptions,
+        _resources: &Resources,
     ) -> Result<Arc<dyn AsyncArrayPartialEncoderTraits>, ArrayError> {
         let chunk_shape = self.chunk_shape(chunk_indices)?;
 
@@ -323,9 +335,10 @@ impl<TStorage: ?Sized + AsyncReadableWritableStorageTraits + 'static> Array<TSto
         let chunk_key = self.chunk_key(chunk_indices)?;
         let storage_transformer = self.async_readable_writable_storage().await?;
         let input_output_handle = Arc::new((storage_transformer, chunk_key));
-        Ok(self
-            .codecs_bound()
-            .async_partial_encoder(input_output_handle, &chunk_shape, options, resources)
-            .await?)
+        Ok(Arc::new(AsyncPlannedArrayPartialEncoder::new(
+            self.codecs_bound.clone(),
+            input_output_handle,
+            &chunk_shape,
+        )))
     }
 }

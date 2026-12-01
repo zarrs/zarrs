@@ -37,6 +37,65 @@ fn expect_prepared_value(value: TaskValue<'_>) -> Result<Arc<dyn PreparedDecoder
     }
 }
 
+/// Plan and drive a one-shot synchronous partial encode without allocating a partial encoder facade.
+pub(crate) fn plan_and_drive_partial_encode_sync<'a, H>(
+    codec: Arc<dyn ArrayToBytesCodecTraits>,
+    handle: &H,
+    shape: &[NonZeroU64],
+    indexer: &'a dyn Indexer,
+    bytes: ArrayBytes<'a>,
+    options: &CodecOptions,
+    resources: &Resources,
+) -> Result<(), CodecError>
+where
+    H: SyncBytesPartialEncoderTraits + ?Sized,
+{
+    let mode = if handle.supports_partial_encode() {
+        PartialWriteMode::PartialAllowed
+    } else {
+        PartialWriteMode::FullOnly
+    };
+    let request = PartialEncodeRequest {
+        indexer: PlanIndexer::Borrowed(indexer),
+        bytes,
+        state: None,
+        mode,
+    };
+    let task = codec.plan_partial_encode(ByteSource::external(), shape, request, options)?;
+    let _ = driver::drive_write(task, handle, options, resources)?;
+    Ok(())
+}
+
+/// Plan and drive a one-shot asynchronous partial encode without allocating a partial encoder facade.
+#[cfg(feature = "async")]
+pub(crate) async fn plan_and_drive_partial_encode_async<'a, H>(
+    codec: Arc<dyn ArrayToBytesCodecTraits>,
+    handle: &H,
+    shape: &[NonZeroU64],
+    indexer: &'a dyn Indexer,
+    bytes: ArrayBytes<'a>,
+    options: &CodecOptions,
+    resources: &Resources,
+) -> Result<(), CodecError>
+where
+    H: AsyncBytesPartialEncoderTraits + ?Sized,
+{
+    let mode = if handle.supports_partial_encode() {
+        PartialWriteMode::PartialAllowed
+    } else {
+        PartialWriteMode::FullOnly
+    };
+    let request = PartialEncodeRequest {
+        indexer: PlanIndexer::Borrowed(indexer),
+        bytes,
+        state: None,
+        mode,
+    };
+    let task = codec.plan_partial_encode(ByteSource::external(), shape, request, options)?;
+    let _ = driver::async_drive_write(task, handle, options, resources).await?;
+    Ok(())
+}
+
 /// Synchronous partial array encoder backed by [`ArrayToBytesCodecTraits::plan_partial_encode`]
 /// and [`driver::drive_write`].
 ///
