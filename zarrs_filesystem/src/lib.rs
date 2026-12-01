@@ -20,8 +20,10 @@ use zarrs_storage::{
 
 #[cfg(target_os = "linux")]
 mod direct_io;
+mod flush;
 mod multipart;
 mod staging;
+use flush::FlushState;
 use lru::LruCache;
 use multipart::{FilesystemMultipartWriter, MULTIPART_PREFERRED_PART_SIZE};
 use positioned_io::{RandomAccessFile, ReadAt, WriteAt};
@@ -68,27 +70,43 @@ fn bytes_aligned(size: usize) -> BytesMut {
 /// What a [`SyncFilesystemStore`] write guarantees after a power failure or operating system crash.
 ///
 /// A process crash never loses a write that has returned, whatever the mode.
+///
+/// The mode decides how much each write synchronises, and
+/// [`flush`](SyncWritableStorageTraits::flush) synchronises the rest, so that writes share its
+/// cost. Once `flush` returns, the writes before it are durable in every mode.
+///
+/// | Mode | Each write synchronises | `flush` synchronises | A power failure before `flush` leaves a recent write |
+/// |---|---|---|---|
+/// | [`None`](Self::None) | nothing | file data and directories | missing, empty or partly written |
+/// | [`Ordered`](Self::Ordered) | file data | directories | old or new (with atomic writes); it may revert |
+/// | [`Durable`](Self::Durable) | file data and directories | nothing | durable |
+///
+/// On Linux, `flush` calls `syncfs` on the filesystem holding the store, which is much faster
+/// than synchronising each file. It also writes back any other dirty data on that filesystem, and
+/// does not cover filesystems mounted within the store. Elsewhere, `flush` synchronises each file
+/// and directory written since the last `flush`.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum WriteDurability {
-    /// Do not synchronise.
+    /// Do not synchronise writes; [`flush`](SyncWritableStorageTraits::flush) synchronises them.
     ///
     /// Fastest for many small writes because they stay in the OS page cache, but write-back
-    /// errors are not reported, and after a power failure a recently written value may be
-    /// missing, empty or partly written, even with atomic writes.
+    /// errors are reported only by `flush`, and after a power failure before `flush` a recently
+    /// written value may be missing, empty or partly written, even with atomic writes.
     None,
     /// Synchronise file data with [`std::fs::File::sync_data`] before returning or renaming into
-    /// place.
+    /// place; [`flush`](SyncWritableStorageTraits::flush) synchronises directories.
     ///
     /// Write-back errors are reported. With atomic writes, a key holds its old or its new value
-    /// after a power failure, never a partly written one, but a write that has returned may be
-    /// lost because the directory entry is not synchronised.
+    /// after a power failure, never a partly written one, but a write that has returned before
+    /// `flush` may be lost because the directory entry is not synchronised.
     Ordered,
     /// As [`Ordered`](Self::Ordered), and also synchronise the directory holding the file after
     /// creating, renaming or erasing it, and the parent of each directory created or erased for it.
     ///
-    /// A write or erase that has returned survives a power failure. Directories are not synchronised on
-    /// non-Unix platforms.
+    /// A write or erase that has returned survives a power failure, so
+    /// [`flush`](SyncWritableStorageTraits::flush) does nothing. Directories are not synchronised
+    /// on non-Unix platforms.
     #[default]
     Durable,
 }
@@ -142,14 +160,18 @@ fn sync_dir(_dir: &Path) -> std::io::Result<()> {
 /// If [`WriteDurability::Durable`], synchronise the parent of each directory created, so the new
 /// directories survive a power failure. The directory holding `path` is synchronised by the caller
 /// after it creates or renames the file.
-pub(crate) fn create_parent_dirs(path: &Path, durability: WriteDurability) -> std::io::Result<()> {
+pub(crate) fn create_parent_dirs(
+    path: &Path,
+    durability: WriteDurability,
+    flush: &FlushState,
+) -> std::io::Result<()> {
     let Some(parent) = path.parent() else {
         return Ok(());
     };
     if parent.exists() {
         return Ok(());
     }
-    let existing_ancestor = (durability == WriteDurability::Durable)
+    let existing_ancestor = (durability == WriteDurability::Durable || flush.tracks_dirs())
         .then(|| {
             parent
                 .ancestors()
@@ -160,7 +182,11 @@ pub(crate) fn create_parent_dirs(path: &Path, durability: WriteDurability) -> st
     std::fs::create_dir_all(parent)?;
     if let Some(existing_ancestor) = existing_ancestor {
         for dir in parent.ancestors().skip(1) {
-            sync_dir(dir)?;
+            if durability == WriteDurability::Durable {
+                sync_dir(dir)?;
+            } else {
+                flush.dir_changed(dir);
+            }
             if dir == existing_ancestor {
                 break;
             }
@@ -291,6 +317,9 @@ pub(crate) fn evict_handle(cache: &HandleCache, key: &StoreKey) {
 /// a power failure (configurable via [`FilesystemStoreOptions::write_durability`]). Partial writes
 /// (`set_partial_many`) update the destination file in place and are non-atomic.
 ///
+/// [`flush`](SyncWritableStorageTraits::flush) makes the writes before it durable, whatever the
+/// [`WriteDurability`].
+///
 /// Prefix operations ([`erase_prefix`](SyncWritableStorageTraits::erase_prefix),
 /// [`list_prefix`](SyncListableStorageTraits::list_prefix) and
 /// [`list_dir`](SyncListableStorageTraits::list_dir)) must likewise not overlap operations on keys under
@@ -301,6 +330,7 @@ pub struct SyncFilesystemStore {
     sort: bool,
     options: FilesystemStoreOptions,
     handle_cache: Option<HandleCache>,
+    flush: Arc<FlushState>,
 }
 
 /// Alias for [`SyncFilesystemStore`].
@@ -331,11 +361,13 @@ impl SyncFilesystemStore {
         let handle_cache = NonZeroUsize::new(options.file_handle_cache_size)
             .map(|capacity| Arc::new(Mutex::new(LruCache::new(capacity))));
 
+        let flush = Arc::new(FlushState::new(options.write_durability, &base_path));
         Ok(Self {
             base_path,
             sort: false,
             options,
             handle_cache,
+            flush,
         })
     }
 
@@ -475,6 +507,7 @@ impl SyncFilesystemStore {
             flags.custom_flags(O_DIRECT);
         }
 
+        self.flush.prepare()?;
         if self.options.write_atomicity != WriteAtomicity::None {
             let mut staging = StagingFile::create(self, key, &mut flags)?;
             Self::write_payload_to_file(staging.file_mut(), payload, enable_direct)?;
@@ -484,7 +517,7 @@ impl SyncFilesystemStore {
 
             let durability = self.options.write_durability;
             let key_path = self.key_to_fspath(key);
-            create_parent_dirs(&key_path, durability)?;
+            create_parent_dirs(&key_path, durability, &self.flush)?;
 
             flags.write(true).create(true).truncate(true);
             let mut file = flags.open(&key_path)?;
@@ -493,6 +526,7 @@ impl SyncFilesystemStore {
             // Surface write-back errors according to the configured durability mode.
             durability.sync_file(&file)?;
             durability.sync_parent_dir(&key_path)?;
+            self.flush.file_written(&key_path);
             Ok(())
         }
     }
@@ -513,11 +547,12 @@ impl SyncFilesystemStore {
             return self.set_partial_staged(key, offset_values);
         }
 
+        self.flush.prepare()?;
         self.invalidate_handle(key);
 
         let durability = self.options.write_durability;
         let key_path = self.key_to_fspath(key);
-        create_parent_dirs(&key_path, durability)?;
+        create_parent_dirs(&key_path, durability, &self.flush)?;
 
         let mut file = OpenOptions::new()
             .write(true)
@@ -531,6 +566,7 @@ impl SyncFilesystemStore {
         // Surface write-back errors according to the configured durability mode.
         durability.sync_file(&file)?;
         durability.sync_parent_dir(&key_path)?;
+        self.flush.file_written(&key_path);
 
         Ok(())
     }
@@ -755,9 +791,13 @@ impl SyncWritableStorageTraits for SyncFilesystemStore {
     fn erase(&self, key: &StoreKey) -> Result<(), StorageError> {
         self.invalidate_handle(key);
 
+        self.flush.prepare()?;
         let key_path = self.key_to_fspath(key);
         match std::fs::remove_file(&key_path) {
-            Ok(()) => Ok(self.options.write_durability.sync_parent_dir(&key_path)?),
+            Ok(()) => {
+                self.flush.removed(&key_path);
+                Ok(self.options.write_durability.sync_parent_dir(&key_path)?)
+            }
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(err) => Err(err.into()),
         }
@@ -766,12 +806,16 @@ impl SyncWritableStorageTraits for SyncFilesystemStore {
     fn erase_prefix(&self, prefix: &StorePrefix) -> Result<(), StorageError> {
         self.invalidate_all_handles();
 
+        self.flush.prepare()?;
         let prefix_path = self.prefix_to_fs_path(prefix);
         match std::fs::remove_dir_all(&prefix_path) {
-            Ok(()) => Ok(self
-                .options
-                .write_durability
-                .sync_parent_dir(&prefix_path)?),
+            Ok(()) => {
+                self.flush.removed(&prefix_path);
+                Ok(self
+                    .options
+                    .write_durability
+                    .sync_parent_dir(&prefix_path)?)
+            }
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(err) => Err(err.into()),
         }
@@ -807,8 +851,7 @@ impl SyncWritableStorageTraits for SyncFilesystemStore {
     }
 
     fn flush(&self) -> Result<(), StorageError> {
-        // Only writes with `WriteDurability::Durable` are durable when they return.
-        Ok(())
+        Ok(self.flush.flush()?)
     }
 }
 
@@ -905,4 +948,61 @@ pub enum FilesystemStoreCreateError {
     /// The path is not valid on this system.
     #[error("base path {0} is not valid")]
     InvalidBasePath(PathBuf),
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use std::error::Error;
+
+    use super::*;
+
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn tracked_flush() -> Result<(), Box<dyn Error>> {
+        for durability in [WriteDurability::None, WriteDurability::Ordered] {
+            for atomicity in [
+                WriteAtomicity::None,
+                WriteAtomicity::WholeValues,
+                WriteAtomicity::All,
+            ] {
+                let path = tempfile::TempDir::new()?;
+                let mut options = FilesystemStoreOptions::default();
+                options
+                    .write_atomicity(atomicity)
+                    .write_durability(durability);
+                let mut store =
+                    SyncFilesystemStore::new_with_options(path.path(), options)?.sorted();
+                store.flush = Arc::new(FlushState::tracked(durability == WriteDurability::None));
+                zarrs_storage::store_test::store_write(&store)?;
+                store.set_partial(&StoreKey::new("a/b")?, 4, Bytes::from_static(b"").into())?;
+                store.flush()?;
+                zarrs_storage::store_test::store_read(&store)?;
+                zarrs_storage::store_test::store_list(&store)?;
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn tracked_flush_reports_sync_errors() -> Result<(), Box<dyn Error>> {
+        let path = tempfile::TempDir::new()?;
+        let mut options = FilesystemStoreOptions::default();
+        options
+            .write_atomicity(WriteAtomicity::None)
+            .write_durability(WriteDurability::None);
+        let mut store = SyncFilesystemStore::new_with_options(path.path(), options)?;
+        store.flush = Arc::new(FlushState::tracked(true));
+        // /dev/null accepts writes but rejects fsync.
+        let key = StoreKey::new("null")?;
+        std::os::unix::fs::symlink("/dev/null", store.key_to_fspath(&key))?;
+        store.set(&key, Bytes::from_static(b"value").into())?;
+        match store.flush() {
+            Err(StorageError::IOError(err)) => assert_eq!(err.raw_os_error(), Some(libc::EINVAL)),
+            result => panic!("expected a sync error, got {result:?}"),
+        }
+        // The failed paths are cleared.
+        store.flush()?;
+        Ok(())
+    }
 }

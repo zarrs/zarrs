@@ -760,3 +760,39 @@ fn direct_io_multipart_unsupported() -> Result<(), Box<dyn Error>> {
     zarrs_storage::store_test::store_multipart(&store)?;
     Ok(())
 }
+
+#[test]
+#[cfg_attr(miri, ignore)]
+fn filesystem_flush_all_modes() -> Result<(), Box<dyn Error>> {
+    for durability in [
+        WriteDurability::None,
+        WriteDurability::Ordered,
+        WriteDurability::Durable,
+    ] {
+        for atomicity in [
+            WriteAtomicity::None,
+            WriteAtomicity::WholeValues,
+            WriteAtomicity::All,
+        ] {
+            let path = tempfile::TempDir::new()?;
+            let mut options = FilesystemStoreOptions::default();
+            options
+                .write_atomicity(atomicity)
+                .write_durability(durability);
+            let store =
+                SyncFilesystemStore::new_with_options(path.path().join("store"), options)?.sorted();
+            // Nothing written yet.
+            store.flush()?;
+            zarrs_storage::store_test::store_write(&store)?;
+            zarrs_storage::store_test::store_multipart(&store)?;
+            store.flush()?;
+            zarrs_storage::store_test::store_read(&store)?;
+            store.erase(&"multipart/a".try_into()?)?;
+            store.erase_prefix(&"multipart/".try_into()?)?;
+            store.flush()?;
+            zarrs_storage::store_test::store_list(&store)?;
+            zarrs_storage::store_test::store_list_size(&store)?;
+        }
+    }
+    Ok(())
+}

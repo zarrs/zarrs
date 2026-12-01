@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use zarrs_storage::{StorageError, StoreKey, WritePayload};
 
+use crate::flush::FlushState;
 use crate::{
     create_parent_dirs, evict_handle, ignore_not_found, HandleCache, SyncFilesystemStore,
     WriteDurability,
@@ -83,6 +84,7 @@ pub(crate) struct StagingFile {
     durability: WriteDurability,
     /// The handle cache and key to evict on commit, if the cache is enabled.
     evict: Option<(HandleCache, StoreKey)>,
+    flush: Arc<FlushState>,
 }
 
 /// The path of a staging file, unlinked on drop unless disarmed.
@@ -132,7 +134,8 @@ impl StagingFile {
         };
         let name = name.to_string_lossy();
         let name = &name[..name.floor_char_boundary(MAX_STAGING_NAME_PREFIX)];
-        create_parent_dirs(&key_path, store.options.write_durability)?;
+        store.flush.prepare()?;
+        create_parent_dirs(&key_path, store.options.write_durability, &store.flush)?;
         let pid = std::process::id();
         loop {
             let counter = STAGING_COUNTER.fetch_add(1, Ordering::Relaxed);
@@ -148,6 +151,7 @@ impl StagingFile {
                             .handle_cache
                             .as_ref()
                             .map(|cache| (Arc::clone(cache), key.clone())),
+                        flush: Arc::clone(&store.flush),
                     });
                 }
                 Err(err) if err.kind() == ErrorKind::AlreadyExists => {}
@@ -177,6 +181,7 @@ impl StagingFile {
             key_path,
             durability,
             evict,
+            flush,
         } = self;
         let synced = durability.sync_file(&file);
         drop(file);
@@ -188,6 +193,7 @@ impl StagingFile {
             evict_handle(cache, key);
         }
         durability.sync_parent_dir(&key_path)?;
+        flush.file_written(&key_path);
         Ok(())
     }
 
