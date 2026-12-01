@@ -360,6 +360,22 @@ pub trait ArrayToArrayCodecTraits: ArrayToArrayCodecGeometryTraits + core::fmt::
         Ok(crate::plan::ArrayToArrayDecodePlan::Whole(request))
     }
 
+    /// Map a partial encode `indexer` for chunks of decoded `shape` onto the encoded array.
+    ///
+    /// The default implementation returns [`crate::plan::ArrayToArrayEncodePlan::Unmapped`],
+    /// causing the chain to fall back to a whole-chunk read-modify-write.
+    ///
+    /// # Errors
+    /// Returns a [`CodecError`] if `indexer` is incompatible with `shape` or mapping fails.
+    fn plan_partial_encode_request<'a>(
+        &self,
+        shape: &[NonZeroU64],
+        indexer: crate::plan::PlanIndexer<'a>,
+    ) -> Result<crate::plan::ArrayToArrayEncodePlan<'a>, CodecError> {
+        let _ = shape;
+        Ok(crate::plan::ArrayToArrayEncodePlan::Unmapped(indexer))
+    }
+
     /// Returns whether this codec can map partial encodes without reading and rewriting the entire
     /// chunk.
     ///

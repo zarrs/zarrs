@@ -18,8 +18,9 @@ pub use decode::{
     plan_elementwise_decode_request, whole_chunk_hint,
 };
 pub use encode::{
-    PartialEncodeRequest, PartialEncodeState, PartialEncodeStateTraits, PartialWriteMode, WriteOp,
-    decode_and_update, encode_or_erase, plan_partial_encode_whole,
+    ArrayToArrayEncodePlan, PartialEncodeRequest, PartialEncodeState, PartialEncodeStateTraits,
+    PartialWriteMode, WriteOp, decode_and_update, encode_or_erase, plan_elementwise_encode_request,
+    plan_partial_encode_whole,
 };
 pub use prepare::{
     DecodedDecoder, MissingDecoder, PrepareDecode, PreparedDecoder, SourceDecoder,

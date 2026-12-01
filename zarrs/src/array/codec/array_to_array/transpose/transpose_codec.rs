@@ -377,6 +377,68 @@ impl ArrayToArrayCodecTraits for TransposeCodecBound {
         }
     }
 
+    fn supports_partial_encode(&self) -> bool {
+        true
+    }
+
+    fn plans_partial_encode(&self) -> bool {
+        true
+    }
+
+    fn plan_partial_encode_request<'a>(
+        &self,
+        shape: &[NonZeroU64],
+        indexer: zarrs_codec::plan::PlanIndexer<'a>,
+    ) -> Result<zarrs_codec::plan::ArrayToArrayEncodePlan<'a>, CodecError> {
+        use zarrs_codec::plan::{ArrayToArrayEncodePlan, PlanIndexer};
+
+        self.validate(shape)?;
+        indexer.validate(shape)?;
+
+        if let Some(subset) = indexer.as_array_subset() {
+            let transposed_subset = get_transposed_array_subset(&self.order.0, shape, subset)?;
+            let sub_shape = subset.shape();
+            let order_is_identity = {
+                let mut prev = None;
+                let mut identity = true;
+                for &axis in &self.order.0 {
+                    if sub_shape[axis] > 1 {
+                        if let Some(p) = prev
+                            && axis < p
+                        {
+                            identity = false;
+                            break;
+                        }
+                        prev = Some(axis);
+                    }
+                }
+                identity
+            };
+            if subset.is_empty() || order_is_identity {
+                return Ok(ArrayToArrayEncodePlan::PassThrough(PlanIndexer::Subset(
+                    transposed_subset,
+                )));
+            }
+            let fragment_shape: ChunkShape = sub_shape
+                .iter()
+                .map(|&d| {
+                    NonZeroU64::new(d)
+                        .ok_or_else(|| CodecError::Other("unexpected zero subset dim".to_string()))
+                })
+                .collect::<Result<_, _>>()?;
+            Ok(ArrayToArrayEncodePlan::Transform {
+                encoded_indexer: PlanIndexer::Subset(transposed_subset),
+                fragment_shape,
+            })
+        } else {
+            let transposed =
+                super::get_transposed_indexer(&self.order.0, shape, indexer.as_indexer())?;
+            Ok(ArrayToArrayEncodePlan::PassThrough(PlanIndexer::Shared(
+                Arc::new(transposed),
+            )))
+        }
+    }
+
     fn partial_encoder(
         self: Arc<Self>,
         input_output_handle: Arc<dyn SyncArrayPartialEncoderTraits>,

@@ -7,6 +7,7 @@ use std::sync::Arc;
 use maybe_send_sync::{MaybeSend, MaybeSync};
 use smallvec::SmallVec;
 use zarrs_chunk_grid::Indexer;
+use zarrs_metadata::ChunkShape;
 use zarrs_storage::byte_range::ByteRange;
 
 use super::decode::{PlanIndexer, whole_chunk_hint};
@@ -147,6 +148,48 @@ pub struct PartialEncodeRequest<'a> {
     pub state: Option<PartialEncodeState>,
     /// Whether the target storage handle supports in-place partial writes.
     pub mode: PartialWriteMode,
+}
+
+/// How an array-to-array codec maps a partial encode request onto its encoded (inner) array.
+#[derive(Debug)]
+pub enum ArrayToArrayEncodePlan<'a> {
+    /// Safe default: read and decode the entire chunk, update the selected elements, and re-encode
+    /// the whole chunk.
+    Unmapped(PlanIndexer<'a>),
+    /// Forward the mapped element selection and unchanged element bytes directly to the inner codec.
+    PassThrough(PlanIndexer<'a>),
+    /// Run this codec's [`ArrayToArrayCodecTraits::encode`](crate::ArrayToArrayCodecTraits::encode)
+    /// on the update bytes with `fragment_shape`, then forward the encoded bytes with
+    /// `encoded_indexer` to the inner codec.
+    Transform {
+        /// Element selection in the encoded array.
+        encoded_indexer: PlanIndexer<'a>,
+        /// Decoded shape of the fragment to pass to `encode`.
+        fragment_shape: ChunkShape,
+    },
+}
+
+/// Plan a partial encode request for an elementwise fixed-size array-to-array codec whose encoded
+/// elements depend only on the corresponding decoded elements at the same coordinates.
+///
+/// Validates `indexer` against `shape`, returning [`ArrayToArrayEncodePlan::Transform`] with 1D
+/// fragment shape `[num_elements]` for non-empty selections and
+/// [`ArrayToArrayEncodePlan::PassThrough`] for empty selections.
+///
+/// # Errors
+/// Returns a [`CodecError`] if `indexer` is invalid for `shape`.
+pub fn plan_elementwise_encode_request<'a>(
+    shape: &[NonZeroU64],
+    indexer: PlanIndexer<'a>,
+) -> Result<ArrayToArrayEncodePlan<'a>, CodecError> {
+    indexer.validate(shape)?;
+    let Some(num_elements) = NonZeroU64::new(indexer.as_indexer().len()) else {
+        return Ok(ArrayToArrayEncodePlan::PassThrough(indexer));
+    };
+    Ok(ArrayToArrayEncodePlan::Transform {
+        encoded_indexer: indexer,
+        fragment_shape: vec![num_elements],
+    })
 }
 
 /// Decode the `encoded` chunk of `shape` with `codec` (or construct the fill value if [`None`]),

@@ -10,11 +10,13 @@ use crate::array::{
     ArrayBytes, BytesRepresentation, ChunkGrid, ChunkShape, CowBytes, DataType, FillValue,
 };
 use zarrs_codec::plan::{
-    ArrayToArrayDecodePlan, ByteSource, DecodeRequest, MappedDecodeFn, MissingDecoder, Outcome,
-    PartialEncodeRequest, PlanIndexer, PrepareDecode, PreparedDecoder, Reads, SourceStep, Task,
-    TaskTarget, TaskValue, place_fill_value, plan_decode_whole, plan_partial_encode_whole,
-    whole_chunk_hint,
+    ArrayToArrayDecodePlan, ArrayToArrayEncodePlan, ByteSource, DecodeRequest, MappedDecodeFn,
+    MissingDecoder, Outcome, PartialEncodeRequest, PartialEncodeState, PartialEncodeStateTraits,
+    PartialWriteMode, PlanIndexer, PrepareDecode, PreparedDecoder, Reads, SourceStep, StepHint,
+    Task, TaskTarget, TaskValue, WriteOp, place_fill_value, plan_decode_whole,
+    plan_partial_encode_whole, whole_chunk_hint,
 };
+use zarrs_codec::stream::BytePayload;
 use zarrs_codec::{
     ArrayBytesTarget, ArrayCodecTraits, ArrayToArrayCodecTraits,
     ArrayToBytesCodecSubchunkingTraits, ArrayToBytesCodecTraits, BytesDecodeInput,
@@ -286,6 +288,56 @@ impl PreparedDecoder for ArrayToArrayPreparedDecoder {
         }
         Ok(grids)
     }
+}
+
+/// Reusable [`PartialEncodeState`] wrapping an inner state with array-to-array codecs so that
+/// [`PartialEncodeStateTraits::prepared_decoder`] decodes in the outer array domain.
+#[derive(Debug)]
+struct ArrayToArrayEncodeState {
+    array_to_array: Vec<Arc<dyn ArrayToArrayCodecTraits>>,
+    array_representations: ArrayRepresentations,
+    inner: PartialEncodeState,
+}
+
+impl PartialEncodeStateTraits for ArrayToArrayEncodeState {
+    fn size_held(&self) -> usize {
+        self.inner.size_held()
+    }
+
+    fn prepared_decoder(&self) -> Option<Arc<dyn PreparedDecoder>> {
+        let inner = self.inner.prepared_decoder()?;
+        Some(if inner.exists() == Some(false) {
+            Arc::new(MissingDecoder::new(
+                self.array_representations[0].1.clone(),
+                self.array_to_array[0].fill_value().cloned(),
+                &self.array_representations[0].0,
+            ))
+        } else {
+            Arc::new(ArrayToArrayPreparedDecoder {
+                array_to_array: self.array_to_array.clone(),
+                array_representations: self.array_representations.clone(),
+                inner,
+            })
+        })
+    }
+}
+
+fn wrap_a2a_encode_state<'a>(
+    task: Task<'a>,
+    array_to_array: Vec<Arc<dyn ArrayToArrayCodecTraits>>,
+    array_representations: ArrayRepresentations,
+) -> Task<'a> {
+    task.map(move |val| {
+        if let TaskValue::EncodeState(inner) = val {
+            TaskValue::EncodeState(PartialEncodeState::new(ArrayToArrayEncodeState {
+                array_to_array,
+                array_representations,
+                inner,
+            }))
+        } else {
+            val
+        }
+    })
 }
 
 fn cumulative_boundaries(edge_lengths: &[NonZeroU64]) -> Vec<u64> {
@@ -563,6 +615,178 @@ impl CodecChainBound {
             bytes = codec.decode(bytes, representation, options, resources)?;
         }
         Ok(bytes)
+    }
+
+    /// Encode `bytes` from the decoded representation of array-to-array codec `index` (or of the
+    /// array-to-bytes codec if `index == self.array_to_array.len()`) through the remainder of the
+    /// chain.
+    fn encode_from<'a>(
+        &self,
+        index: usize,
+        array_representations: &ArrayRepresentations,
+        mut bytes: ArrayBytes<'a>,
+        options: &CodecOptions,
+        resources: &ComputeResources,
+    ) -> Result<CowBytes<'a>, CodecError> {
+        let (shape, data_type) = &array_representations[index];
+        bytes.validate(shape.iter().map(|v| v.get()).product(), data_type)?;
+
+        // array->array
+        for (codec, (shape, _data_type)) in std::iter::zip(
+            &self.array_to_array[index..],
+            &array_representations[index..],
+        ) {
+            bytes = codec.encode(bytes, shape, options, resources)?;
+        }
+
+        // array->bytes
+        let inner_shape = &array_representations[self.array_to_array.len()].0;
+        let mut bytes = self
+            .array_to_bytes
+            .encode(bytes, inner_shape, options, resources)?;
+
+        // bytes->bytes
+        for codec in &self.bytes_to_bytes {
+            bytes = codec.encode(bytes, options, resources)?;
+        }
+
+        Ok(bytes)
+    }
+
+    /// Emit [`WriteOp::Erase`] if `encoded_chunk` consists solely of the fill value at `from_idx`
+    /// and empty chunks are not stored; otherwise encode from `from_idx` and emit [`WriteOp::Set`].
+    fn finish_encode_from<'a>(
+        &self,
+        from_idx: usize,
+        array_representations: &ArrayRepresentations,
+        encoded_chunk: ArrayBytes<'a>,
+        options: &CodecOptions,
+        resources: &ComputeResources,
+    ) -> Result<Outcome<'a>, CodecError> {
+        let fill_value = self.array_to_array[from_idx].fill_value();
+        if !options.store_empty_chunks()
+            && fill_value.is_some_and(|fv| encoded_chunk.is_fill_value(fv))
+        {
+            return Ok(Outcome::write_op(WriteOp::Erase));
+        }
+        let encoded = self.encode_from(
+            from_idx,
+            array_representations,
+            encoded_chunk,
+            options,
+            resources,
+        )?;
+        Ok(Outcome::write_op(WriteOp::Set(BytePayload::Single(
+            encoded,
+        ))))
+    }
+
+    /// Fallback whole-chunk read-modify-write starting at array-to-array codec `from_idx` when
+    /// that codec returned [`ArrayToArrayEncodePlan::Unmapped`].
+    #[allow(clippy::too_many_arguments)]
+    fn plan_partial_encode_from_a2a<'a>(
+        self: Arc<Self>,
+        source: ByteSource<'a>,
+        from_idx: usize,
+        array_representations: ArrayRepresentations,
+        pre_steps: smallvec::SmallVec<[(Arc<dyn ArrayToArrayCodecTraits>, ChunkShape); 2]>,
+        indexer: PlanIndexer<'a>,
+        bytes: ArrayBytes<'a>,
+        options: &CodecOptions,
+    ) -> Result<Task<'a>, CodecError> {
+        if from_idx == 0 {
+            let shape = array_representations[0].0.clone();
+            return plan_partial_encode_whole(
+                self,
+                source,
+                &shape,
+                PartialEncodeRequest {
+                    indexer,
+                    bytes,
+                    state: None,
+                    mode: PartialWriteMode::FullOnly,
+                },
+                options,
+            );
+        }
+        let shape_from = &array_representations[from_idx].0;
+        indexer.validate(shape_from)?;
+        let whole = indexer.is_whole(shape_from);
+        let options = *options;
+        if whole {
+            let hint = StepHint {
+                compute_bytes: bytes.size() as u64,
+            };
+            return Ok(Task::compute(move |ctx| {
+                let mut cur = bytes;
+                for (codec, fragment_shape) in pre_steps {
+                    cur = codec.encode(cur, &fragment_shape, &options, ctx.resources())?;
+                }
+                self.finish_encode_from(
+                    from_idx,
+                    &array_representations,
+                    cur,
+                    &options,
+                    ctx.resources(),
+                )
+            })
+            .with_hint(hint));
+        }
+        let hint = whole_chunk_hint(&*self, &array_representations[0].0);
+        Ok(Task::read(
+            source,
+            [ByteRange::FromStart(0, None)],
+            move |reads, ctx| {
+                let mut cur = bytes;
+                for (codec, fragment_shape) in pre_steps {
+                    cur = codec.encode(cur, &fragment_shape, &options, ctx.resources())?;
+                }
+                let (shape_from, data_type_from) = &array_representations[from_idx];
+                let num_elements = shape_from
+                    .iter()
+                    .try_fold(1u64, |acc, d| acc.checked_mul(d.get()))
+                    .ok_or("chunk element count overflows u64")?;
+                let existing = match reads {
+                    Reads::Missing => {
+                        let fill_value = self.array_to_array[from_idx]
+                            .fill_value()
+                            .ok_or(CodecError::UndefinedFillValue)?;
+                        ArrayBytes::new_fill_value(data_type_from, num_elements, fill_value)?
+                    }
+                    Reads::Present { mut slices, .. } => {
+                        let raw = slices.pop().ok_or_else(|| {
+                            CodecError::Other(
+                                "driver supplied empty reads for whole-chunk partial encode"
+                                    .to_string(),
+                            )
+                        })?;
+                        self.decode_from(
+                            from_idx,
+                            &array_representations,
+                            raw,
+                            &options,
+                            ctx.resources(),
+                        )?
+                    }
+                };
+                let updated = zarrs_codec::update_array_bytes(
+                    existing,
+                    bytemuck::must_cast_slice(shape_from),
+                    indexer.as_indexer(),
+                    &cur,
+                    data_type_from,
+                )?
+                .into_owned();
+                self.finish_encode_from(
+                    from_idx,
+                    &array_representations,
+                    updated,
+                    &options,
+                    ctx.resources(),
+                )
+            },
+        )
+        .with_hint(hint))
     }
 
     /// Decode `bytes` from the encoded representation of the chain to the decoded representation of array-to-array codec `index` (or of the array-to-bytes codec, if `index` is the number of array-to-array codecs).
@@ -1550,8 +1774,11 @@ impl ArrayToBytesCodecTraits for CodecChainBound {
     }
 
     fn plans_partial_encode(&self) -> bool {
-        self.array_to_array.is_empty()
-            && self.bytes_to_bytes.is_empty()
+        self.bytes_to_bytes.is_empty()
+            && self
+                .array_to_array
+                .iter()
+                .all(|codec| codec.plans_partial_encode())
             && self.array_to_bytes.plans_partial_encode()
     }
 
@@ -1568,7 +1795,113 @@ impl ArrayToBytesCodecTraits for CodecChainBound {
                 .clone()
                 .plan_partial_encode(source, shape, request, options);
         }
-        plan_partial_encode_whole(self, source, shape, request, options)
+        if !self.bytes_to_bytes.is_empty()
+            || !self
+                .array_to_array
+                .iter()
+                .all(|codec| codec.supports_partial_encode())
+        {
+            return plan_partial_encode_whole(self, source, shape, request, options);
+        }
+
+        request.indexer.validate(shape)?;
+        request
+            .bytes
+            .validate(request.indexer.as_indexer().len(), self.data_type())?;
+
+        let array_representations = self.get_array_representations(shape)?;
+        let PartialEncodeRequest {
+            indexer,
+            bytes,
+            state,
+            mode,
+        } = request;
+
+        let mut cur_indexer = indexer;
+        let mut pre_steps: smallvec::SmallVec<[(Arc<dyn ArrayToArrayCodecTraits>, ChunkShape); 2]> =
+            smallvec::SmallVec::new();
+        for (idx, codec) in self.array_to_array.iter().enumerate() {
+            let shape_i = &array_representations[idx].0;
+            match codec.plan_partial_encode_request(shape_i, cur_indexer)? {
+                ArrayToArrayEncodePlan::PassThrough(next_indexer) => {
+                    cur_indexer = next_indexer;
+                }
+                ArrayToArrayEncodePlan::Transform {
+                    encoded_indexer,
+                    fragment_shape,
+                } => {
+                    pre_steps.push((Arc::clone(codec), fragment_shape));
+                    cur_indexer = encoded_indexer;
+                }
+                ArrayToArrayEncodePlan::Unmapped(unmapped_indexer) => {
+                    return self.plan_partial_encode_from_a2a(
+                        source,
+                        idx,
+                        array_representations,
+                        pre_steps,
+                        unmapped_indexer,
+                        bytes,
+                        options,
+                    );
+                }
+            }
+        }
+
+        let inner_state = state
+            .and_then(|s| s.downcast::<ArrayToArrayEncodeState>())
+            .map(|s| s.inner);
+        let inner_shape = array_representations[self.array_to_array.len()].0.clone();
+
+        if pre_steps.is_empty() {
+            let inner_req = PartialEncodeRequest {
+                indexer: cur_indexer,
+                bytes,
+                state: inner_state,
+                mode,
+            };
+            let inner_task = self.array_to_bytes.clone().plan_partial_encode(
+                source,
+                &inner_shape,
+                inner_req,
+                options,
+            )?;
+            return Ok(wrap_a2a_encode_state(
+                inner_task,
+                self.array_to_array.clone(),
+                array_representations,
+            ));
+        }
+
+        let options = *options;
+        let hint = StepHint {
+            compute_bytes: bytes.size() as u64,
+        };
+        Ok(Task::compute(move |ctx| {
+            let mut encoded_bytes = bytes;
+            for (codec, fragment_shape) in pre_steps {
+                encoded_bytes =
+                    codec.encode(encoded_bytes, &fragment_shape, &options, ctx.resources())?;
+            }
+            let inner_req = PartialEncodeRequest {
+                indexer: cur_indexer,
+                bytes: encoded_bytes,
+                state: inner_state,
+                mode,
+            };
+            let inner_task = self.array_to_bytes.clone().plan_partial_encode(
+                source,
+                &inner_shape,
+                inner_req,
+                &options,
+            )?;
+            Ok(wrap_a2a_encode_state(
+                inner_task,
+                self.array_to_array.clone(),
+                array_representations,
+            )
+            .into_outcome())
+        })
+        .with_hint(hint))
     }
 }
 
