@@ -16,7 +16,7 @@ use crate::{ArrayToBytesCodecTraits, CodecError, CodecOptions, CowBytes};
 /// Decode [`bytes`](Self::bytes) with the subchunk codec at the level the subchunk was retrieved
 /// from ([`ArrayToBytesCodecSubchunkingTraits::subchunk_codec_at_level`](crate::ArrayToBytesCodecSubchunkingTraits::subchunk_codec_at_level)),
 /// passing [`shape`](Self::shape), or decode directly into the array domain with
-/// [`ArrayToBytesCodecSubchunkingTraits`](crate::ArrayToBytesCodecSubchunkingTraits).
+/// [`ArrayToBytesCodecSubchunkingTraits::decode_subchunk`](crate::ArrayToBytesCodecSubchunkingTraits::decode_subchunk).
 ///
 /// The bytes are in the *encoded domain* of the codec that created the subchunk, which is not
 /// necessarily the domain of the array they were retrieved from. If the array has array-to-array

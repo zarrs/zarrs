@@ -33,8 +33,9 @@ use zarrs_codec::{
     ArrayBytesTarget, ArrayCodecTraits, ArrayToBytesCodecSubchunkingTraits,
     ArrayToBytesCodecTraits, BytesDecodeInput, ChunkGridDecoded, ChunkGridDecodedRef,
     CodecCreateError, CodecError, CodecMetadataOptions, CodecOptions, CodecSpecificOptions,
-    CodecTraits, ComputeResources, RecommendedConcurrency, UnboundArrayToBytesCodecTraits,
-    copy_fill_value_into, decode_into_array_bytes_target,
+    CodecTraits, ComputeResources, EncodedSubchunk, RecommendedConcurrency,
+    UnboundArrayToBytesCodecTraits, copy_fill_value_into, decode_into_array_bytes_target,
+    validate_chunk_subset,
 };
 use zarrs_metadata::Configuration;
 use zarrs_plugin::{ExtensionAliasesV3, ZarrVersion};
@@ -401,6 +402,143 @@ impl ArrayToBytesCodecSubchunkingTraits for ShardingCodecBound {
 
     fn subchunk_codecs(&self) -> Vec<Arc<dyn ArrayToBytesCodecTraits>> {
         super::nested_subchunk_codecs(&self.inner_codecs)
+    }
+
+    fn decode_subchunk(
+        &self,
+        level: usize,
+        chunk_shape: &[NonZeroU64],
+        decoded_subset: &ArraySubset,
+        encoded: &EncodedSubchunk,
+        options: &CodecOptions,
+        resources: &ComputeResources,
+    ) -> Result<ArrayBytes<'static>, CodecError> {
+        if !self.has_subchunk_level(level) {
+            return Err(CodecError::UnsupportedEncodedSubchunk);
+        }
+        if level == 0 {
+            let subchunk_shape =
+                self.validate_and_resolve_level0_subchunk(chunk_shape, decoded_subset)?;
+            if encoded.shape() != subchunk_shape.as_slice() {
+                return Err(CodecError::Other(format!(
+                    "encoded subchunk shape {:?} does not match expected subchunk shape {subchunk_shape:?}",
+                    encoded.shape(),
+                )));
+            }
+            return self.inner_codecs.decode(
+                CowBytes::Shared(encoded.bytes().clone()),
+                &subchunk_shape,
+                options,
+                resources,
+            );
+        }
+        let Some(inner) = self.inner_codecs.as_subchunking() else {
+            return Err(CodecError::UnsupportedEncodedSubchunk);
+        };
+        let (outer_shape, relative_subset) =
+            self.resolve_enclosing_level0_subchunk(chunk_shape, decoded_subset)?;
+        inner.decode_subchunk(
+            level - 1,
+            &outer_shape,
+            &relative_subset,
+            encoded,
+            options,
+            resources,
+        )
+    }
+
+    fn encode_subchunk(
+        &self,
+        level: usize,
+        chunk_shape: &[NonZeroU64],
+        decoded_subset: &ArraySubset,
+        bytes: ArrayBytes<'_>,
+        options: &CodecOptions,
+        resources: &ComputeResources,
+    ) -> Result<EncodedSubchunk, CodecError> {
+        if !self.has_subchunk_level(level) {
+            return Err(CodecError::UnsupportedEncodedSubchunk);
+        }
+        if level == 0 {
+            let subchunk_shape =
+                self.validate_and_resolve_level0_subchunk(chunk_shape, decoded_subset)?;
+            bytes.validate(decoded_subset.num_elements(), self.data_type())?;
+            let encoded = self
+                .inner_codecs
+                .encode(bytes, &subchunk_shape, options, resources)?;
+            let encoded_bytes = match encoded {
+                CowBytes::Shared(bytes) => bytes,
+                CowBytes::Borrowed(slice) => Bytes::copy_from_slice(slice),
+            };
+            return Ok(EncodedSubchunk::new(encoded_bytes, subchunk_shape));
+        }
+        let Some(inner) = self.inner_codecs.as_subchunking() else {
+            return Err(CodecError::UnsupportedEncodedSubchunk);
+        };
+        let (outer_shape, relative_subset) =
+            self.resolve_enclosing_level0_subchunk(chunk_shape, decoded_subset)?;
+        inner.encode_subchunk(
+            level - 1,
+            &outer_shape,
+            &relative_subset,
+            bytes,
+            options,
+            resources,
+        )
+    }
+}
+
+impl ShardingCodecBound {
+    fn validate_and_resolve_level0_subchunk(
+        &self,
+        chunk_shape: &[NonZeroU64],
+        decoded_subset: &ArraySubset,
+    ) -> Result<ChunkShape, CodecError> {
+        validate_chunk_subset(chunk_shape, decoded_subset)?;
+        let grid = subchunk_grid(chunk_shape, &self.subchunk_shape)?;
+        let Some(_) = grid.exact_chunk_indices(decoded_subset)? else {
+            return Err(CodecError::Other(format!(
+                "subset {decoded_subset} is not an exact subchunk of chunk shape {chunk_shape:?}"
+            )));
+        };
+        decoded_subset.chunk_shape().ok_or_else(|| {
+            CodecError::Other(format!(
+                "subset {decoded_subset} is empty and cannot be an exact subchunk"
+            ))
+        })
+    }
+
+    fn resolve_enclosing_level0_subchunk(
+        &self,
+        chunk_shape: &[NonZeroU64],
+        decoded_subset: &ArraySubset,
+    ) -> Result<(ChunkShape, ArraySubset), CodecError> {
+        validate_chunk_subset(chunk_shape, decoded_subset)?;
+        if decoded_subset.is_empty() {
+            return Err(CodecError::Other(format!(
+                "subset {decoded_subset} is empty and cannot be an exact subchunk"
+            )));
+        }
+        let grid = subchunk_grid(chunk_shape, &self.subchunk_shape)?;
+        let out_of_bounds = || {
+            CodecError::Other(format!(
+                "subset {decoded_subset} is not contained within a single subchunk of chunk shape {chunk_shape:?}"
+            ))
+        };
+        let outer_indices = grid
+            .chunk_indices(decoded_subset.start())?
+            .ok_or_else(out_of_bounds)?;
+        let outer_subset = grid.subset(&outer_indices)?.ok_or_else(out_of_bounds)?;
+        let contained = std::iter::zip(decoded_subset.start(), outer_subset.start())
+            .all(|(&s, &os)| s >= os)
+            && std::iter::zip(decoded_subset.end_exc(), outer_subset.end_exc())
+                .all(|(e, oe)| e <= oe);
+        if !contained {
+            return Err(out_of_bounds());
+        }
+        let outer_shape = outer_subset.chunk_shape().ok_or_else(out_of_bounds)?;
+        let relative_subset = decoded_subset.relative_to(outer_subset.start())?;
+        Ok((outer_shape, relative_subset))
     }
 }
 

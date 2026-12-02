@@ -1,9 +1,10 @@
 use std::num::NonZeroU64;
 use std::sync::Arc;
 
-use zarrs_chunk_grid::ChunkGridCreateError;
+use zarrs_chunk_grid::{ArraySubset, ChunkGridCreateError};
 use zarrs_data_type::{DataType, FillValue};
 
+use crate::plan::EncodedSubchunk;
 use crate::stream::{IncrementalEncoder, StreamCapabilities};
 use crate::{
     ArrayBytes, ArrayBytesTarget, ArrayCodecTraits, BytesDecodeInput, BytesRepresentation,
@@ -107,6 +108,64 @@ pub trait ArrayToBytesCodecSubchunkingTraits: ArrayToBytesCodecTraits {
             .into_iter()
             .next()
             .unwrap_or(ChunkGridDecoded::None))
+    }
+
+    /// Decode an [`EncodedSubchunk`] at `level` into the decoded domain of this codec.
+    ///
+    /// `chunk_shape` is the shape of the enclosing chunk in this codec's decoded domain, and
+    /// `decoded_subset` is the chunk-relative [`ArraySubset`] covered by the subchunk in that
+    /// domain.
+    ///
+    /// Unlike decoding [`EncodedSubchunk::bytes`] directly with
+    /// [`subchunk_codec_at_level`](Self::subchunk_codec_at_level), this method applies any
+    /// ancestor array-to-array codecs so the returned [`ArrayBytes`] are in this codec's decoded
+    /// data type and C element order for `decoded_subset`.
+    ///
+    /// # Errors
+    /// Returns [`CodecError::UnsupportedEncodedSubchunk`] if this codec does not support
+    /// array-domain subchunk decoding at `level`, or a [`CodecError`] if `decoded_subset` is not
+    /// an exact subchunk of `chunk_shape`, `encoded.shape()` does not match the expected encoded
+    /// subchunk shape, or decoding fails.
+    #[allow(unused_variables)]
+    fn decode_subchunk(
+        &self,
+        level: usize,
+        chunk_shape: &[NonZeroU64],
+        decoded_subset: &ArraySubset,
+        encoded: &EncodedSubchunk,
+        options: &CodecOptions,
+        resources: &ComputeResources,
+    ) -> Result<ArrayBytes<'static>, CodecError> {
+        Err(CodecError::UnsupportedEncodedSubchunk)
+    }
+
+    /// Encode array-domain subchunk `bytes` at `level` into an [`EncodedSubchunk`].
+    ///
+    /// `chunk_shape` is the shape of the enclosing chunk in this codec's decoded domain, and
+    /// `decoded_subset` is the chunk-relative [`ArraySubset`] covered by the subchunk in that
+    /// domain. `bytes` must hold the subchunk's elements in this codec's decoded data type and
+    /// C element order for `decoded_subset`.
+    ///
+    /// Any ancestor array-to-array codecs are applied before encoding with the subchunk codec at
+    /// `level`. The returned [`EncodedSubchunk`] carries the encoded bytes and their shape in the
+    /// subchunk codec's encoded domain.
+    ///
+    /// # Errors
+    /// Returns [`CodecError::UnsupportedEncodedSubchunk`] if this codec does not support
+    /// array-domain subchunk encoding at `level`, or a [`CodecError`] if `decoded_subset` is not
+    /// an exact subchunk of `chunk_shape`, `bytes` does not match `decoded_subset`, or encoding
+    /// fails.
+    #[allow(unused_variables)]
+    fn encode_subchunk(
+        &self,
+        level: usize,
+        chunk_shape: &[NonZeroU64],
+        decoded_subset: &ArraySubset,
+        bytes: ArrayBytes<'_>,
+        options: &CodecOptions,
+        resources: &ComputeResources,
+    ) -> Result<EncodedSubchunk, CodecError> {
+        Err(CodecError::UnsupportedEncodedSubchunk)
     }
 }
 

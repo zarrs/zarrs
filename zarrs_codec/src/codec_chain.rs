@@ -15,10 +15,10 @@ use zarrs_plugin::{ExtensionName, ZarrVersion};
 
 use crate::plan::{
     ArrayToArrayDecodePlan, ArrayToArrayEncodePlan, ByteSource, ComputeCtx, DecodeRequest,
-    MappedDecodeFn, MissingDecoder, Outcome, PartialEncodeRequest, PartialEncodeState,
-    PartialEncodeStateTraits, PartialWriteMode, PlanIndexer, PrepareDecode, PreparedDecoder, Reads,
-    StepHint, Task, TaskTarget, TaskValue, WriteOp, place_fill_value, plan_decode_whole,
-    plan_partial_encode_whole, whole_chunk_hint,
+    EncodedSubchunk, MappedDecodeFn, MissingDecoder, Outcome, PartialEncodeRequest,
+    PartialEncodeState, PartialEncodeStateTraits, PartialWriteMode, PlanIndexer, PrepareDecode,
+    PreparedDecoder, Reads, StepHint, Task, TaskTarget, TaskValue, WriteOp, place_fill_value,
+    plan_decode_whole, plan_partial_encode_whole, whole_chunk_hint,
 };
 use crate::stream::{BytePayload, IncrementalEncoder, StreamCapabilities};
 use crate::{
@@ -29,7 +29,7 @@ use crate::{
     CodecMetadataOptions, CodecOptions, CodecSpecificOptions, CodecTraits, ComputeResources,
     CowBytes, InvalidNumberOfElementsError, RecommendedConcurrency, SourceStep,
     UnboundArrayToArrayCodecTraits, UnboundArrayToBytesCodecTraits, decode_into_array_bytes_target,
-    update_array_bytes, validate_chunk_element_indices,
+    update_array_bytes, validate_chunk_element_indices, validate_chunk_subset,
 };
 
 type ArrayRepresentations = Vec<(ChunkShape, DataType)>;
@@ -1413,6 +1413,12 @@ impl UnboundArrayToBytesCodecTraits for CodecChain {
     }
 }
 
+fn indexer_matches_subset(indexer: &PlanIndexer<'_>, expected: &ArraySubset) -> bool {
+    indexer.as_array_subset().is_some_and(|subset| {
+        subset.start() == expected.start() && subset.shape().as_ref() == expected.shape()
+    })
+}
+
 impl ArrayToBytesCodecSubchunkingTraits for CodecChainBound {
     fn decoded_subchunk_grids(
         &self,
@@ -1478,6 +1484,170 @@ impl ArrayToBytesCodecSubchunkingTraits for CodecChainBound {
         self.array_to_bytes
             .as_subchunking()
             .map_or_else(Vec::new, |codec| codec.subchunk_codecs())
+    }
+
+    fn decode_subchunk(
+        &self,
+        level: usize,
+        chunk_shape: &[NonZeroU64],
+        decoded_subset: &ArraySubset,
+        encoded: &EncodedSubchunk,
+        options: &CodecOptions,
+        resources: &ComputeResources,
+    ) -> Result<ArrayBytes<'static>, CodecError> {
+        validate_chunk_subset(chunk_shape, decoded_subset)?;
+        let Some(subchunking) = self.array_to_bytes.as_subchunking() else {
+            return Err(CodecError::UnsupportedEncodedSubchunk);
+        };
+        if subchunking.subchunk_codecs().len() <= level {
+            return Err(CodecError::UnsupportedEncodedSubchunk);
+        }
+        if decoded_subset.is_empty() {
+            return Err(CodecError::Other(format!(
+                "subset {decoded_subset} is empty and cannot be an exact subchunk"
+            )));
+        }
+        if self.array_to_array.is_empty() {
+            return subchunking.decode_subchunk(
+                level,
+                chunk_shape,
+                decoded_subset,
+                encoded,
+                options,
+                resources,
+            );
+        }
+
+        let mut cur_shape = chunk_shape.to_vec();
+        let mut cur_subset = decoded_subset.clone();
+        let mut post_steps: Vec<(&dyn ArrayToArrayCodecTraits, ChunkShape)> = Vec::new();
+        for codec in &self.array_to_array {
+            let Some(next_subset) = codec.encoded_subset(&cur_shape, &cur_subset)? else {
+                return Err(CodecError::UnsupportedEncodedSubchunk);
+            };
+            let plan = codec.plan_decode_request(
+                &cur_shape,
+                DecodeRequest {
+                    indexer: PlanIndexer::Subset(cur_subset.clone()),
+                    target: TaskTarget::Value,
+                },
+            )?;
+            match plan {
+                ArrayToArrayDecodePlan::PassThrough(req) => {
+                    if !indexer_matches_subset(&req.indexer, &next_subset) {
+                        return Err(CodecError::UnsupportedEncodedSubchunk);
+                    }
+                }
+                ArrayToArrayDecodePlan::Subarray {
+                    encoded_indexer,
+                    decoded_shape,
+                    ..
+                } => {
+                    if !indexer_matches_subset(&encoded_indexer, &next_subset) {
+                        return Err(CodecError::UnsupportedEncodedSubchunk);
+                    }
+                    post_steps.push((codec.as_ref(), decoded_shape));
+                }
+                ArrayToArrayDecodePlan::Whole(_) | ArrayToArrayDecodePlan::Mapped { .. } => {
+                    return Err(CodecError::UnsupportedEncodedSubchunk);
+                }
+            }
+            cur_shape = codec.encoded_shape(&cur_shape)?;
+            cur_subset = next_subset;
+        }
+
+        let mut bytes = subchunking.decode_subchunk(
+            level,
+            &cur_shape,
+            &cur_subset,
+            encoded,
+            options,
+            resources,
+        )?;
+        for (codec, decoded_shape) in post_steps.into_iter().rev() {
+            bytes = codec
+                .decode(bytes, &decoded_shape, options, resources)?
+                .into_owned();
+        }
+        Ok(bytes)
+    }
+
+    fn encode_subchunk(
+        &self,
+        level: usize,
+        chunk_shape: &[NonZeroU64],
+        decoded_subset: &ArraySubset,
+        bytes: ArrayBytes<'_>,
+        options: &CodecOptions,
+        resources: &ComputeResources,
+    ) -> Result<EncodedSubchunk, CodecError> {
+        validate_chunk_subset(chunk_shape, decoded_subset)?;
+        let Some(subchunking) = self.array_to_bytes.as_subchunking() else {
+            return Err(CodecError::UnsupportedEncodedSubchunk);
+        };
+        if subchunking.subchunk_codecs().len() <= level {
+            return Err(CodecError::UnsupportedEncodedSubchunk);
+        }
+        if decoded_subset.is_empty() {
+            return Err(CodecError::Other(format!(
+                "subset {decoded_subset} is empty and cannot be an exact subchunk"
+            )));
+        }
+        bytes.validate(decoded_subset.num_elements(), self.data_type())?;
+        if self.array_to_array.is_empty() {
+            return subchunking.encode_subchunk(
+                level,
+                chunk_shape,
+                decoded_subset,
+                bytes,
+                options,
+                resources,
+            );
+        }
+
+        let mut cur_shape = chunk_shape.to_vec();
+        let mut cur_subset = decoded_subset.clone();
+        let mut cur_bytes = bytes;
+        for codec in &self.array_to_array {
+            if !codec.supports_partial_encode() {
+                return Err(CodecError::UnsupportedEncodedSubchunk);
+            }
+            let Some(next_subset) = codec.encoded_subset(&cur_shape, &cur_subset)? else {
+                return Err(CodecError::UnsupportedEncodedSubchunk);
+            };
+            match codec
+                .plan_partial_encode_request(&cur_shape, PlanIndexer::Subset(cur_subset.clone()))?
+            {
+                ArrayToArrayEncodePlan::PassThrough(encoded_indexer) => {
+                    if !indexer_matches_subset(&encoded_indexer, &next_subset) {
+                        return Err(CodecError::UnsupportedEncodedSubchunk);
+                    }
+                }
+                ArrayToArrayEncodePlan::Transform {
+                    encoded_indexer,
+                    fragment_shape,
+                } => {
+                    if !indexer_matches_subset(&encoded_indexer, &next_subset) {
+                        return Err(CodecError::UnsupportedEncodedSubchunk);
+                    }
+                    cur_bytes = codec.encode(cur_bytes, &fragment_shape, options, resources)?;
+                }
+                ArrayToArrayEncodePlan::Unmapped(_) => {
+                    return Err(CodecError::UnsupportedEncodedSubchunk);
+                }
+            }
+            cur_shape = codec.encoded_shape(&cur_shape)?;
+            cur_subset = next_subset;
+        }
+
+        subchunking.encode_subchunk(
+            level,
+            &cur_shape,
+            &cur_subset,
+            cur_bytes,
+            options,
+            resources,
+        )
     }
 }
 
