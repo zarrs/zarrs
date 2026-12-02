@@ -18,7 +18,8 @@ use crate::array::codec::planned_partial_encoder::{
     AsyncPlannedArrayPartialEncoder, plan_and_drive_partial_encode_async,
 };
 use crate::array::{ArrayIndices, update_array_bytes};
-use zarrs_codec::{ArrayToBytesCodecTraits, CodecError};
+use zarrs_codec::plan::{ByteSource, PartialWriteMode};
+use zarrs_codec::{ArrayToBytesCodecTraits, CodecError, CowBytes};
 
 #[cfg(feature = "async")]
 #[inherent]
@@ -196,9 +197,94 @@ impl<TStorage: ?Sized + AsyncReadableWritableStorageTraits + 'static> AsyncArray
         self.async_partial_encoder_with_options(chunk_indices, self.codec_options(), resources)
             .await
     }
+
+    #[allow(clippy::missing_errors_doc, clippy::missing_safety_doc)]
+    pub async unsafe fn async_store_encoded_subchunk(
+        &self,
+        subchunk_indices: &[u64],
+        encoded_subchunk_bytes: CowBytes<'_>,
+        resources: &Resources,
+    ) -> Result<(), ArrayError> {
+        self.async_store_encoded_subchunk_planned(
+            0,
+            subchunk_indices,
+            Some(encoded_subchunk_bytes),
+            resources,
+        )
+        .await
+    }
+
+    #[allow(clippy::missing_errors_doc, clippy::missing_safety_doc)]
+    pub async unsafe fn async_store_encoded_subchunk_at_level(
+        &self,
+        level: usize,
+        subchunk_indices: &[u64],
+        encoded_subchunk_bytes: CowBytes<'_>,
+        resources: &Resources,
+    ) -> Result<(), ArrayError> {
+        self.async_store_encoded_subchunk_planned(
+            level,
+            subchunk_indices,
+            Some(encoded_subchunk_bytes),
+            resources,
+        )
+        .await
+    }
+
+    #[allow(clippy::missing_errors_doc)]
+    pub async fn async_erase_subchunk(
+        &self,
+        subchunk_indices: &[u64],
+        resources: &Resources,
+    ) -> Result<(), ArrayError> {
+        self.async_store_encoded_subchunk_planned(0, subchunk_indices, None, resources)
+            .await
+    }
+
+    #[allow(clippy::missing_errors_doc)]
+    pub async fn async_erase_subchunk_at_level(
+        &self,
+        level: usize,
+        subchunk_indices: &[u64],
+        resources: &Resources,
+    ) -> Result<(), ArrayError> {
+        self.async_store_encoded_subchunk_planned(level, subchunk_indices, None, resources)
+            .await
+    }
 }
 
 impl<TStorage: ?Sized + AsyncReadableWritableStorageTraits + 'static> Array<TStorage> {
+    async fn async_store_encoded_subchunk_planned(
+        &self,
+        level: usize,
+        subchunk_indices: &[u64],
+        encoded: Option<CowBytes<'_>>,
+        resources: &Resources,
+    ) -> Result<(), ArrayError> {
+        let (chunk_indices, element_indices) =
+            super::encoded_subchunk_address(self, level, subchunk_indices)?;
+        let chunk_shape = self.chunk_shape(&chunk_indices)?;
+        let chunk_key = self.chunk_key(&chunk_indices)?;
+        let storage = self.async_readable_writable_storage().await?;
+        let mode = if storage.supports_set_partial() {
+            PartialWriteMode::PartialAllowed
+        } else {
+            PartialWriteMode::FullOnly
+        };
+        let handle = (storage, chunk_key);
+        let options = self.codec_options();
+        let task = self.codecs_bound.clone().plan_store_encoded_subchunk(
+            ByteSource::external(),
+            &chunk_shape,
+            level,
+            &element_indices,
+            encoded,
+            mode,
+            options,
+        )?;
+        crate::array::codec::driver::async_drive_write(task, &handle, options, resources).await?;
+        Ok(())
+    }
     pub(in crate::array) async fn async_store_partial_chunk_with_options<
         'a,
         T: IntoArrayBytes<'a> + MaybeSend,

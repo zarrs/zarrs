@@ -18,9 +18,10 @@ use crate::array::codec::planned_partial_decoder::{
     PlannedArrayPartialDecoder, plan_and_drive_decode_async, plan_and_drive_decode_into_async,
 };
 use crate::array::{ArrayBytes, ArraySubset, ChunkShapeTraits};
-use zarrs_codec::plan::ByteSource;
+use zarrs_codec::plan::{ByteSource, TaskValue, plan_retrieve_encoded_subchunk};
 use zarrs_codec::{
-    ArrayBytesTarget, CodecError, InvalidNumberOfElementsError, copy_fill_value_into,
+    ArrayBytesTarget, CodecError, EncodedSubchunk, InvalidNumberOfElementsError,
+    copy_fill_value_into,
 };
 use zarrs_storage::Bytes;
 
@@ -248,6 +249,47 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits + 'static> AsyncArrayReadOps
             values.push(value);
         }
         Ok(values)
+    }
+
+    #[allow(clippy::missing_errors_doc)]
+    pub async fn async_retrieve_encoded_subchunk(
+        &self,
+        subchunk_indices: &[u64],
+        resources: &Resources,
+    ) -> Result<Option<EncodedSubchunk>, ArrayError>;
+
+    #[allow(clippy::missing_errors_doc)]
+    pub async fn async_retrieve_encoded_subchunk_at_level(
+        &self,
+        level: usize,
+        subchunk_indices: &[u64],
+        resources: &Resources,
+    ) -> Result<Option<EncodedSubchunk>, ArrayError> {
+        let (chunk_indices, element_indices) =
+            super::encoded_subchunk_address(self, level, subchunk_indices)?;
+        let chunk_shape = self.chunk_shape(&chunk_indices)?;
+        let chunk_key = self.chunk_key(&chunk_indices)?;
+        let storage = self.async_readable_storage().await?;
+        let handle = (storage, chunk_key);
+        let options = self.codec_options();
+        let task = plan_retrieve_encoded_subchunk(
+            self.codecs_bound.clone(),
+            ByteSource::external(),
+            &chunk_shape,
+            level,
+            &element_indices,
+            options,
+        )?;
+        let value =
+            crate::array::codec::driver::async_drive(task, &handle, options, resources).await?;
+        if let TaskValue::EncodedSubchunk(subchunk) = value {
+            Ok(subchunk)
+        } else {
+            Err(CodecError::Other(format!(
+                "plan_retrieve_encoded_subchunk returned unexpected value: {value:?}"
+            ))
+            .into())
+        }
     }
 
     #[allow(clippy::missing_errors_doc)]

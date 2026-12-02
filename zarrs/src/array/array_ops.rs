@@ -210,6 +210,46 @@ pub(crate) fn subchunk_grid_at_level(
         .ok_or(ArrayError::MissingSubchunkGrid)
 }
 
+/// Resolve `subchunk_indices` on the subchunk grid at `level` into the enclosing chunk indices
+/// and the chunk-relative element indices of the subchunk's origin.
+///
+/// # Errors
+/// Returns [`ArrayError::MissingSubchunkGrid`] if the subchunk grid at `level` is not globally
+/// resolvable, or [`ArrayError::InvalidChunkGridIndicesError`] /
+/// [`IncompatibleDimensionalityError`] if `subchunk_indices` are invalid or out of bounds.
+pub(crate) fn encoded_subchunk_address(
+    array: &(impl ArrayOps + ?Sized),
+    level: usize,
+    subchunk_indices: &[u64],
+) -> Result<(ArrayIndices, ArrayIndices), ArrayError> {
+    let subchunk_grid = subchunk_grid_at_level(array, level)?;
+    if subchunk_indices.len() != subchunk_grid.dimensionality() {
+        return Err(IncompatibleDimensionalityError::new(
+            subchunk_indices.len(),
+            subchunk_grid.dimensionality(),
+        )
+        .into());
+    }
+    if !subchunk_grid.chunk_indices_inbounds(subchunk_indices) {
+        return Err(ArrayError::InvalidChunkGridIndicesError(
+            subchunk_indices.to_vec(),
+        ));
+    }
+    let subchunk_subset = subchunk_grid
+        .subset(subchunk_indices)?
+        .ok_or_else(|| ArrayError::InvalidChunkGridIndicesError(subchunk_indices.to_vec()))?;
+    let origin = subchunk_subset.start();
+    let chunk_indices = array
+        .chunk_grid()
+        .chunk_indices(origin)?
+        .ok_or_else(|| ArrayError::InvalidChunkGridIndicesError(subchunk_indices.to_vec()))?;
+    let chunk_origin = array.chunk_origin(&chunk_indices)?;
+    let element_indices: ArrayIndices = std::iter::zip(origin, &chunk_origin)
+        .map(|(&o, &co)| o - co)
+        .collect();
+    Ok((chunk_indices, element_indices))
+}
+
 /// Return `num_elements` elements of `fill_value`.
 pub(crate) fn fill_value_bytes(
     data_type: &DataType,

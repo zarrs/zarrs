@@ -18,7 +18,8 @@ use crate::array::codec::planned_partial_encoder::{
     SyncPlannedArrayPartialEncoder, plan_and_drive_partial_encode_sync,
 };
 use crate::array::{ArrayBytes, ArrayIndices, ArraySubsetTraits, update_array_bytes};
-use zarrs_codec::{ArrayToBytesCodecTraits, CodecError};
+use zarrs_codec::plan::{ByteSource, PartialWriteMode};
+use zarrs_codec::{ArrayToBytesCodecTraits, CodecError, CowBytes};
 
 #[inherent]
 impl<TStorage: ?Sized + SyncReadableWritableStorageTraits + 'static> SyncArrayUpdateOps
@@ -184,9 +185,90 @@ impl<TStorage: ?Sized + SyncReadableWritableStorageTraits + 'static> SyncArrayUp
     ) -> Result<Arc<dyn SyncArrayPartialEncoderTraits>, ArrayError> {
         self.partial_encoder_with_options(chunk_indices, self.codec_options(), resources)
     }
+
+    #[allow(clippy::missing_errors_doc, clippy::missing_safety_doc)]
+    pub unsafe fn store_encoded_subchunk(
+        &self,
+        subchunk_indices: &[u64],
+        encoded_subchunk_bytes: CowBytes<'_>,
+        resources: &Resources,
+    ) -> Result<(), ArrayError> {
+        self.store_encoded_subchunk_planned(
+            0,
+            subchunk_indices,
+            Some(encoded_subchunk_bytes),
+            resources,
+        )
+    }
+
+    #[allow(clippy::missing_errors_doc, clippy::missing_safety_doc)]
+    pub unsafe fn store_encoded_subchunk_at_level(
+        &self,
+        level: usize,
+        subchunk_indices: &[u64],
+        encoded_subchunk_bytes: CowBytes<'_>,
+        resources: &Resources,
+    ) -> Result<(), ArrayError> {
+        self.store_encoded_subchunk_planned(
+            level,
+            subchunk_indices,
+            Some(encoded_subchunk_bytes),
+            resources,
+        )
+    }
+
+    #[allow(clippy::missing_errors_doc)]
+    pub fn erase_subchunk(
+        &self,
+        subchunk_indices: &[u64],
+        resources: &Resources,
+    ) -> Result<(), ArrayError> {
+        self.store_encoded_subchunk_planned(0, subchunk_indices, None, resources)
+    }
+
+    #[allow(clippy::missing_errors_doc)]
+    pub fn erase_subchunk_at_level(
+        &self,
+        level: usize,
+        subchunk_indices: &[u64],
+        resources: &Resources,
+    ) -> Result<(), ArrayError> {
+        self.store_encoded_subchunk_planned(level, subchunk_indices, None, resources)
+    }
 }
 
 impl<TStorage: ?Sized + SyncReadableWritableStorageTraits + 'static> Array<TStorage> {
+    fn store_encoded_subchunk_planned(
+        &self,
+        level: usize,
+        subchunk_indices: &[u64],
+        encoded: Option<CowBytes<'_>>,
+        resources: &Resources,
+    ) -> Result<(), ArrayError> {
+        let (chunk_indices, element_indices) =
+            super::encoded_subchunk_address(self, level, subchunk_indices)?;
+        let chunk_shape = self.chunk_shape(&chunk_indices)?;
+        let chunk_key = self.chunk_key(&chunk_indices)?;
+        let storage = self.readable_writable_storage()?;
+        let mode = if storage.supports_set_partial() {
+            PartialWriteMode::PartialAllowed
+        } else {
+            PartialWriteMode::FullOnly
+        };
+        let handle = (storage, chunk_key);
+        let options = self.codec_options();
+        let task = self.codecs_bound.clone().plan_store_encoded_subchunk(
+            ByteSource::external(),
+            &chunk_shape,
+            level,
+            &element_indices,
+            encoded,
+            mode,
+            options,
+        )?;
+        crate::array::codec::driver::drive_write(task, &handle, options, resources)?;
+        Ok(())
+    }
     pub(in crate::array) fn store_partial_chunk_with_options<'a, T: IntoArrayBytes<'a>>(
         &self,
         chunk_indices: &[u64],

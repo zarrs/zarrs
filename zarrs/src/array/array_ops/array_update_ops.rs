@@ -6,6 +6,7 @@ use super::{
 use super::{ArrayOps, ArraySubset};
 use crate::array::Resources;
 use crate::array::codec::SyncArrayPartialEncoderTraits;
+use zarrs_codec::CowBytes;
 
 /// Synchronous array read/write update operations.
 ///
@@ -91,4 +92,86 @@ pub trait SyncArrayUpdateOps: SyncArrayReadOps + SyncArrayWriteOps {
         chunk_indices: &[u64],
         resources: &Resources,
     ) -> Result<Arc<dyn SyncArrayPartialEncoderTraits>, ArrayError>;
+
+    /// Store pre-encoded bytes verbatim at the level-zero subchunk at `subchunk_indices`.
+    ///
+    /// # Safety
+    /// The caller must ensure that `encoded_subchunk_bytes` are validly encoded by
+    /// [`ArrayOps::subchunk_codec`] for the subchunk's encoded shape (see
+    /// [`EncodedSubchunk`](crate::array::EncodedSubchunk)).
+    ///
+    /// # Errors
+    /// Returns an [`ArrayError`] if the array does not have a globally resolvable subchunk grid,
+    /// `subchunk_indices` are invalid, storing encoded subchunks is unsupported, or there is an
+    /// underlying store error.
+    unsafe fn store_encoded_subchunk(
+        &self,
+        subchunk_indices: &[u64],
+        encoded_subchunk_bytes: CowBytes<'_>,
+        resources: &Resources,
+    ) -> Result<(), ArrayError> {
+        // SAFETY: The caller upholds the contract of `store_encoded_subchunk_at_level`.
+        unsafe {
+            self.store_encoded_subchunk_at_level(
+                0,
+                subchunk_indices,
+                encoded_subchunk_bytes,
+                resources,
+            )
+        }
+    }
+
+    /// Store pre-encoded bytes verbatim at the subchunk at `subchunk_indices` on `level`.
+    ///
+    /// Level zero is the outermost subchunk grid and increasing levels move inward.
+    ///
+    /// # Safety
+    /// The caller must ensure that `encoded_subchunk_bytes` are validly encoded by
+    /// [`ArrayOps::subchunk_codec_at_level`] for the subchunk's encoded shape (see
+    /// [`EncodedSubchunk`](crate::array::EncodedSubchunk)).
+    ///
+    /// # Errors
+    /// Returns an [`ArrayError`] if `level` does not have a globally resolvable subchunk grid,
+    /// `subchunk_indices` are invalid, storing encoded subchunks is unsupported, or there is an
+    /// underlying store error.
+    unsafe fn store_encoded_subchunk_at_level(
+        &self,
+        level: usize,
+        subchunk_indices: &[u64],
+        encoded_subchunk_bytes: CowBytes<'_>,
+        resources: &Resources,
+    ) -> Result<(), ArrayError>;
+
+    /// Erase the level-zero subchunk at `subchunk_indices`.
+    ///
+    /// Succeeds if the subchunk or its enclosing chunk does not exist. If erasing this subchunk
+    /// leaves its enclosing chunk empty and `store_empty_chunks` is `false`, the chunk is erased.
+    ///
+    /// # Errors
+    /// Returns an [`ArrayError`] if the array does not have a globally resolvable subchunk grid,
+    /// `subchunk_indices` are invalid, erasing subchunks is unsupported, or there is an underlying
+    /// store error.
+    fn erase_subchunk(
+        &self,
+        subchunk_indices: &[u64],
+        resources: &Resources,
+    ) -> Result<(), ArrayError> {
+        self.erase_subchunk_at_level(0, subchunk_indices, resources)
+    }
+
+    /// Erase the subchunk at `subchunk_indices` on `level`.
+    ///
+    /// Level zero is the outermost subchunk grid and increasing levels move inward.
+    /// Succeeds if the subchunk or any enclosing chunk/subchunk does not exist.
+    ///
+    /// # Errors
+    /// Returns an [`ArrayError`] if `level` does not have a globally resolvable subchunk grid,
+    /// `subchunk_indices` are invalid, erasing subchunks is unsupported, or there is an underlying
+    /// store error.
+    fn erase_subchunk_at_level(
+        &self,
+        level: usize,
+        subchunk_indices: &[u64],
+        resources: &Resources,
+    ) -> Result<(), ArrayError>;
 }

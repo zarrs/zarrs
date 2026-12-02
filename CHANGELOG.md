@@ -115,7 +115,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Fix invalidating a whole chunk cache to discard retrievals in progress, as invalidating a chunk does, so a chunk read before a write is not cached after it
 - Subchunks
   - **Breaking**: Remove `[Async]ArrayShardedReadableExt[Cache]`, whose methods are now part of `{Sync,Async}ArrayReadOps`
-    - `[async_]retrieve_encoded_subchunk` and `[async_]subchunk_byte_range` are removed; use `ShardingPartialDecoder::{[async_]retrieve_subchunk_encoded,subchunk_byte_range}` for low-level encoded subchunk access
+    - `[async_]subchunk_byte_range` is removed; use `ShardingPartialDecoder::subchunk_byte_range` for low-level subchunk byte ranges
+    - `[async_]retrieve_encoded_subchunk` now returns `Option<EncodedSubchunk>` (carrying encoded bytes and encoded shape) on `{Sync,Async}ArrayReadOps`, with `_at_level` variants for nested subchunk hierarchies
   - **Breaking**: Remove `ArrayShardedExt`, whose `subchunk_grid` and `subchunk_shape` are now part of `ArrayOps`
     - `is_sharded` and `is_exclusively_sharded` are removed; query `ArrayOps::subchunk_grid()` instead
   - **Breaking**: `ArrayOps::subchunk_grid()` returns `ChunkGridDecodedRef<'_>`, which distinguishes an absent subchunk grid from one that is only resolvable per chunk
@@ -125,6 +126,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - **Breaking**: Remove `effective_subchunk_shape()`, superseded by `ArrayOps::subchunk_shape()`
     - *Behavioural change*: `ArrayOps::subchunk_shape()` returns the subchunk shape of the subchunk grid (if regular), rather than the `sharding_indexed` codec `chunk_shape`
   - Add `{Sync,Async}ArrayReadOps::{[async_]retrieve_subchunk,[async_]retrieve_subchunks}` and `_at_level` variants, and `ArrayError::MissingSubchunkGrid` for requests on arrays without a subchunk grid
+  - Add `EncodedSubchunk` (re-exported at `zarrs::array::EncodedSubchunk`) and `{Sync,Async}ArrayUpdateOps::{[async_]store_encoded_subchunk,[async_]erase_subchunk}` with `_at_level` variants for codec-generic encoded subchunk transfer and erasure
   - Add `ArrayOps::{subchunk_grids,subchunk_grid_at_level,subchunk_shape_at_level}` for querying nested subchunk grid hierarchies, ordered outermost to innermost
   - Add `ArrayOps::{subchunk_codec,subchunk_codecs,subchunk_codec_at_level}` for querying the codec of each subchunk level
     - Codec subchunking is opt-in through `ArrayToBytesCodecTraits::as_subchunking`, returning `ArrayToBytesCodecSubchunkingTraits`; codecs without subchunks require no additional trait implementation

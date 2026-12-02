@@ -19,7 +19,7 @@ use crate::array::cache::{
 use crate::array::codec::AsyncArrayPartialDecoderTraits;
 use crate::array::concurrency::concurrency_chunks_and_codec;
 use crate::array::{ArrayBytes, ArrayIndices, DataType};
-use zarrs_codec::ArrayBytesTarget;
+use zarrs_codec::{ArrayBytesTarget, EncodedSubchunk};
 use zarrs_storage::Bytes;
 
 /// Retrieve `array_subset`, which spans `chunks`, with elements in C order.
@@ -486,6 +486,25 @@ where
     ) -> Result<Vec<Option<Bytes>>, ArrayError> {
         self.array()
             .async_retrieve_encoded_chunks(chunks, resources)
+            .await
+    }
+
+    #[allow(clippy::missing_errors_doc)]
+    pub async fn async_retrieve_encoded_subchunk(
+        &self,
+        subchunk_indices: &[u64],
+        resources: &Resources,
+    ) -> Result<Option<EncodedSubchunk>, ArrayError>;
+
+    #[allow(clippy::missing_errors_doc)]
+    pub async fn async_retrieve_encoded_subchunk_at_level(
+        &self,
+        level: usize,
+        subchunk_indices: &[u64],
+        resources: &Resources,
+    ) -> Result<Option<EncodedSubchunk>, ArrayError> {
+        self.array()
+            .async_retrieve_encoded_subchunk_at_level(level, subchunk_indices, resources)
             .await
     }
 

@@ -8,7 +8,7 @@ use crate::array::Resources;
 use crate::array::codec::SyncArrayPartialDecoderTraits;
 #[cfg(not(target_arch = "wasm32"))]
 use rayon::iter::ParallelIterator;
-use zarrs_codec::{ArrayBytesTarget, CodecError};
+use zarrs_codec::{ArrayBytesTarget, CodecError, EncodedSubchunk};
 use zarrs_storage::{Bytes, MaybeSync};
 
 /// Synchronous array read operations.
@@ -184,6 +184,44 @@ pub trait SyncArrayReadOps: ArrayOps + MaybeSync {
             .map(retrieve)
             .collect()
     }
+
+    /// Retrieve the encoded bytes and encoded shape of the level-zero subchunk at
+    /// `subchunk_indices`.
+    ///
+    /// Returns [`None`] if the subchunk (or its enclosing chunk) is not stored.
+    /// Decode the returned [`EncodedSubchunk`] with
+    /// [`ArrayOps::subchunk_codec`] passing [`EncodedSubchunk::shape`].
+    ///
+    /// # Errors
+    /// Returns an [`ArrayError`] if the array does not have a globally resolvable subchunk grid,
+    /// `subchunk_indices` are invalid, locating the subchunk fails, or there is an underlying
+    /// store error.
+    fn retrieve_encoded_subchunk(
+        &self,
+        subchunk_indices: &[u64],
+        resources: &Resources,
+    ) -> Result<Option<EncodedSubchunk>, ArrayError> {
+        self.retrieve_encoded_subchunk_at_level(0, subchunk_indices, resources)
+    }
+
+    /// Retrieve the encoded bytes and encoded shape of the subchunk at `subchunk_indices` on
+    /// `level`.
+    ///
+    /// Level zero is the outermost subchunk grid and increasing levels move inward.
+    /// Returns [`None`] if the subchunk (or any enclosing chunk/subchunk) is not stored.
+    /// Decode the returned [`EncodedSubchunk`] with
+    /// [`ArrayOps::subchunk_codec_at_level`] passing [`EncodedSubchunk::shape`].
+    ///
+    /// # Errors
+    /// Returns an [`ArrayError`] if `level` does not have a globally resolvable subchunk grid,
+    /// `subchunk_indices` are invalid, locating the subchunk fails, or there is an underlying
+    /// store error.
+    fn retrieve_encoded_subchunk_at_level(
+        &self,
+        level: usize,
+        subchunk_indices: &[u64],
+        resources: &Resources,
+    ) -> Result<Option<EncodedSubchunk>, ArrayError>;
 
     /// Read and decode the subchunk at `subchunk_indices`.
     ///

@@ -4,7 +4,7 @@ use super::{ArrayError, ArrayOps, ArraySubsetTraits, ChunkGrid, FromArrayBytes, 
 use crate::array::Resources;
 use crate::array::codec::AsyncArrayPartialDecoderTraits;
 use std::sync::Arc;
-use zarrs_codec::ArrayBytesTarget;
+use zarrs_codec::{ArrayBytesTarget, EncodedSubchunk};
 use zarrs_storage::Bytes;
 
 /// Asynchronous array read operations.
@@ -103,6 +103,26 @@ pub trait AsyncArrayReadOps: ArrayOps {
         chunks: &dyn Indexer,
         resources: &Resources,
     ) -> Result<Vec<Option<Bytes>>, ArrayError>;
+
+    /// Async variant of [`SyncArrayReadOps::retrieve_encoded_subchunk`].
+    #[allow(clippy::missing_errors_doc)]
+    async fn async_retrieve_encoded_subchunk(
+        &self,
+        subchunk_indices: &[u64],
+        resources: &Resources,
+    ) -> Result<Option<EncodedSubchunk>, ArrayError> {
+        self.async_retrieve_encoded_subchunk_at_level(0, subchunk_indices, resources)
+            .await
+    }
+
+    /// Async variant of [`SyncArrayReadOps::retrieve_encoded_subchunk_at_level`].
+    #[allow(clippy::missing_errors_doc)]
+    async fn async_retrieve_encoded_subchunk_at_level(
+        &self,
+        level: usize,
+        subchunk_indices: &[u64],
+        resources: &Resources,
+    ) -> Result<Option<EncodedSubchunk>, ArrayError>;
 
     /// Async variant of [`SyncArrayReadOps::retrieve_subchunk`].
     #[allow(clippy::missing_errors_doc)]

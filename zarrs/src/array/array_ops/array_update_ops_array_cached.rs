@@ -13,7 +13,7 @@ use crate::array::codec::{
     SyncArrayPartialEncoderTraits,
 };
 use crate::array::{ArrayBytes, Indexer};
-use zarrs_codec::ArrayBytesTarget;
+use zarrs_codec::{ArrayBytesTarget, CowBytes};
 use zarrs_storage::StorageError;
 
 pub(super) struct CachedArrayPartialEncoder<TStorage: ?Sized, C: ?Sized, E: ?Sized> {
@@ -194,6 +194,74 @@ where
             encoder,
             chunk_indices: chunk_indices.into(),
         }))
+    }
+
+    #[allow(clippy::missing_errors_doc, clippy::missing_safety_doc)]
+    pub unsafe fn store_encoded_subchunk(
+        &self,
+        subchunk_indices: &[u64],
+        encoded_subchunk_bytes: CowBytes<'_>,
+        resources: &Resources,
+    ) -> Result<(), ArrayError> {
+        // SAFETY: The caller upholds the contract of `store_encoded_subchunk_at_level`.
+        unsafe {
+            self.store_encoded_subchunk_at_level(
+                0,
+                subchunk_indices,
+                encoded_subchunk_bytes,
+                resources,
+            )
+        }
+    }
+
+    #[allow(clippy::missing_errors_doc, clippy::missing_safety_doc)]
+    pub unsafe fn store_encoded_subchunk_at_level(
+        &self,
+        level: usize,
+        subchunk_indices: &[u64],
+        encoded_subchunk_bytes: CowBytes<'_>,
+        resources: &Resources,
+    ) -> Result<(), ArrayError> {
+        let (chunk_indices, _) =
+            super::encoded_subchunk_address(self.array().as_ref(), level, subchunk_indices)?;
+        // SAFETY: The caller upholds the contract of `store_encoded_subchunk_at_level`.
+        let result = unsafe {
+            self.array().store_encoded_subchunk_at_level(
+                level,
+                subchunk_indices,
+                encoded_subchunk_bytes,
+                resources,
+            )
+        };
+        self.cache()
+            .invalidate_cached_chunk(self.array().as_ref(), &chunk_indices);
+        result
+    }
+
+    #[allow(clippy::missing_errors_doc)]
+    pub fn erase_subchunk(
+        &self,
+        subchunk_indices: &[u64],
+        resources: &Resources,
+    ) -> Result<(), ArrayError> {
+        self.erase_subchunk_at_level(0, subchunk_indices, resources)
+    }
+
+    #[allow(clippy::missing_errors_doc)]
+    pub fn erase_subchunk_at_level(
+        &self,
+        level: usize,
+        subchunk_indices: &[u64],
+        resources: &Resources,
+    ) -> Result<(), ArrayError> {
+        let (chunk_indices, _) =
+            super::encoded_subchunk_address(self.array().as_ref(), level, subchunk_indices)?;
+        let result = self
+            .array()
+            .erase_subchunk_at_level(level, subchunk_indices, resources);
+        self.cache()
+            .invalidate_cached_chunk(self.array().as_ref(), &chunk_indices);
+        result
     }
 }
 
