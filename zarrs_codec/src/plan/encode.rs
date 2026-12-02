@@ -6,9 +6,9 @@ use std::sync::Arc;
 
 use maybe_send_sync::{MaybeSend, MaybeSync};
 use smallvec::SmallVec;
+use zarrs_byte_range::ByteRange;
 use zarrs_chunk_grid::Indexer;
 use zarrs_metadata::ChunkShape;
-use zarrs_storage::byte_range::ByteRange;
 
 use super::decode::{PlanIndexer, whole_chunk_hint};
 use super::prepare::PreparedDecoder;

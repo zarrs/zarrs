@@ -113,6 +113,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Bump `zarrs_metadata` to 0.7.6, `itertools` to 0.15.0, and `unsafe_cell_slice` to 0.2.4
 
 ### Removed
+- **Breaking**: Remove the `zarrs_storage`, `futures`, and direct `rayon` dependencies and drop the `async` feature from `zarrs_codec` (now depending directly on `zarrs_byte_range`, `cowbytes`, and `maybe_send_sync`, and re-exporting `zarrs_byte_range` as `zarrs_codec::byte_range`)
 - **Breaking**: Move `Resources` into `zarrs` and default `ComputeResources` to `std::thread::available_parallelism()` instead of Rayon's thread count (adding `ComputeResources::new`)
 - **Breaking**: Remove `CodecError::StorageError` (storage I/O failures are separated from pure codec errors via `zarrs::array::codec::CodecIoError`)
 - **Breaking**: Move `{Sync,Async}{Array,Bytes}Partial{Decoder,Encoder}Traits`, `{Sync,Async}ArrayPartialDecoderSubchunkingTraits`, and `ArrayPartialDecoderNoSubchunkingTraits` (and their `(storage, key)` and in-memory implementations) into `zarrs`

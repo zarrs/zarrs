@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use smallvec::SmallVec;
 use unsafe_cell_slice::UnsafeCellSlice;
+use zarrs_byte_range::{ByteRange, InvalidByteRangeError};
 use zarrs_chunk_grid::{ArraySubset, Indexer};
 use zarrs_codec::plan::{
     ByteSource, ChildStep, Children, ComputeCtx, DecodeRequest, IndexedTasks, Join, Outcome,
@@ -25,7 +26,6 @@ use zarrs_data_type::{
     DataType, DataTypeFillValueError, DataTypeFillValueMetadataError, DataTypeTraits, FillValue,
     FixedDataTypeTraits,
 };
-use zarrs_storage::byte_range::{ByteRange, InvalidByteRangeError};
 
 /// Counting global allocator used to assert `TaskStep::Ready` performs zero heap allocations on the calling thread.
 struct CountingAlloc;
@@ -360,7 +360,6 @@ impl ArrayCodecTraits for RawU16Codec {
     }
 }
 
-#[cfg_attr(feature = "async", maybe_send_sync::async_trait)]
 impl ArrayToBytesCodecTraits for RawU16Codec {
     fn into_dyn(self: Arc<Self>) -> Arc<dyn ArrayToBytesCodecTraits> {
         self

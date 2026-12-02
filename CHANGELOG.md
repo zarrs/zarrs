@@ -176,6 +176,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 `zarrs_codec` 0.2.1 → 0.3.0 (**Breaking**): `Sync`-prefixed sync partial codec traits; sans-I/O planned partial decoding and encoding (`plan` module) replacing per-codec partial decoder and encoder factories, `CodecPartialDefault`, `PartialDecoderCapability`, `PartialEncoderCapability`, and `ByteIntervalPartialDecoder`; per-operation resources and deferred decoding; codecs bind to a data type and fill value at array creation; owned, subdividable, strided decode targets; `CowBytes` bytes; subchunk-grid traits replace partial decode granularity; `u32`/`u64` `ArrayBytesOffsets`; `ArrayBytesMask` guarantees optional masks are 0 or 1
 
 #### General
+- **Breaking**: Decouple `zarrs_codec` from `zarrs_storage`, `async`/`futures`, and direct `rayon` dependencies (`zarrs_codec` now depends directly on `zarrs_byte_range`, `cowbytes`, and `maybe_send_sync`, drops its `async` feature, and re-exports `zarrs_codec::byte_range`)
 - **Breaking**: Move `Resources` from `zarrs_codec` into `zarrs` (exported at `zarrs::Resources` and `zarrs::array::Resources`, defaulting to Rayon's thread count or `1` on `wasm32`) and default `zarrs_codec::ComputeResources` to `std::thread::available_parallelism()`
 - **Breaking**: Separate storage errors from codec errors and expose the sans-I/O task drivers
   - Add `CodecIoError` (re-exported from `zarrs::array` and `zarrs::array::codec`, convertible into `ArrayError`) and remove `CodecError::StorageError`

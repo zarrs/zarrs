@@ -6,10 +6,10 @@ use std::sync::Arc;
 
 use maybe_send_sync::MaybeSend;
 use smallvec::SmallVec;
+use zarrs_byte_range::ByteRange;
 use zarrs_chunk_grid::{ArraySubset, Indexer, IndexerError};
 use zarrs_data_type::{DataType, FillValue};
 use zarrs_metadata::ChunkShape;
-use zarrs_storage::byte_range::ByteRange;
 
 use super::source::ByteSource;
 use super::task::{ComputeCtx, Outcome, Reads, StepHint, Task, TaskValue};

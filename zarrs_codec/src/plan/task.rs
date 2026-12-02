@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use maybe_send_sync::{MaybeSend, MaybeSync};
 use smallvec::SmallVec;
-use zarrs_storage::byte_range::ByteRange;
+use zarrs_byte_range::ByteRange;
 
 use super::encode::{PartialEncodeState, WriteOp};
 use super::prepare::PreparedDecoder;

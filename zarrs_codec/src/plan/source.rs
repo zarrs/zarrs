@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use maybe_send_sync::{MaybeSend, MaybeSync};
 use smallvec::SmallVec;
-use zarrs_storage::byte_range::{ByteRange, InvalidByteRangeError};
+use zarrs_byte_range::{ByteRange, InvalidByteRangeError};
 
 use super::task::Reads;
 use crate::{BytesRepresentation, CodecError, CowBytes};

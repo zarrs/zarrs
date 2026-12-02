@@ -60,8 +60,9 @@ pub use array_bytes::{
 use derive_more::derive::Display;
 pub use options::{CodecMetadataOptions, CodecOptions};
 use thiserror::Error;
+pub use zarrs_byte_range as byte_range;
+use zarrs_byte_range::InvalidByteRangeError;
 use zarrs_metadata::{ArrayShape, Configuration};
-use zarrs_storage::byte_range::InvalidByteRangeError;
 
 use std::sync::{Arc, LazyLock};
 

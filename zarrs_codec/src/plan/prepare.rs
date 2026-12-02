@@ -3,11 +3,11 @@
 use std::num::NonZeroU64;
 use std::sync::Arc;
 
+use zarrs_byte_range::ByteRange;
 use zarrs_chunk_grid::ChunkGrid;
 use zarrs_data_type::{DataType, FillValue};
 use zarrs_metadata::ChunkShape;
 use zarrs_plugin::{MaybeSend, MaybeSync};
-use zarrs_storage::byte_range::ByteRange;
 
 use super::decode::{DecodeRequest, TaskTarget, place_fill_value, whole_chunk_hint};
 use super::source::ByteSource;
