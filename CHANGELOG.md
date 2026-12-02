@@ -51,6 +51,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Arrays
 - **Breaking**: Pass `Resources` per array and chunk-cache operation instead of setting the compute target in `CodecOptions` or `Config`
   - `chunk_concurrent_minimum` is private array state initialized from `Config`; `concurrency_chunks_and_codec` takes the minimum directly instead of `CodecOptions`
+  - Add `Resources::{io_target,set_io_target,with_io_target}` (default `32`; `0` unconstrained) and `Resources::{read_coalescing,set_read_coalescing,with_read_coalescing}` overrides, plus `{Sync,Async}BytesPartialDecoderTraits::read_hints`
+  - Coalesce nearby byte ranges of the same key in the sans-I/O read and write drivers according to `ReadHints::coalescing` (or `Resources::read_coalescing`), splitting spans above `max_coalesced_bytes` and bounding concurrent I/O with `Resources::io_target`
 - **Breaking**: Add operation traits decoupling array methods from the `Array` type: `ArrayOps`, `ArrayMutOps`, `{Sync,Async}ArrayReadOps`, `{Sync,Async}ArrayWriteOps`, and `{Sync,Async}ArrayUpdateOps`
   - These are implemented as inherent traits on `Array` and `ArrayCached`
   - Array getter methods provided by these traits are no longer `const`

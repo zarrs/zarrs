@@ -360,8 +360,14 @@ impl<'a, 't: 'a> IndexedTasks<'a> for ShardingSubsetIntoTasks<'a, 't> {
         let Some((offset, size)) =
             checked_subchunk_offset_size(self.shard_index.as_slice(), geom.shard_index_idx)?
         else {
+            let elem_bytes = self.codec.fill_value.size().max(1) as u64;
             return Ok(ChildStep::Compute {
-                hint: StepHint::default(),
+                hint: StepHint {
+                    compute_bytes: geom
+                        .overlap_num_elements()
+                        .saturating_mul(elem_bytes)
+                        .max(1),
+                },
             });
         };
         validate_subchunk_encoded_size(&self.codec.inner_codecs, &geom.subchunk_shape, size)?;
@@ -490,8 +496,14 @@ impl<'a> IndexedTasks<'a> for ShardingSubsetValueTasks<'a> {
         let Some((offset, size)) =
             checked_subchunk_offset_size(self.shard_index.as_slice(), geom.shard_index_idx)?
         else {
+            let elem_bytes = self.codec.fill_value.size().max(1) as u64;
             return Ok(ChildStep::Compute {
-                hint: StepHint::default(),
+                hint: StepHint {
+                    compute_bytes: geom
+                        .overlap_num_elements()
+                        .saturating_mul(elem_bytes)
+                        .max(1),
+                },
             });
         };
         validate_subchunk_encoded_size(&self.codec.inner_codecs, &geom.subchunk_shape, size)?;

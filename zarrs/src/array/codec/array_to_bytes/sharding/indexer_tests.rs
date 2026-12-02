@@ -338,7 +338,9 @@ fn sharding_indexer_batches() {
             counts,
         } = &fixture;
         let options = CodecOptions::default();
-        let resources = Resources::default().with_compute_target(concurrency);
+        let resources = Resources::default()
+            .with_compute_target(concurrency)
+            .with_io_target(concurrency);
         let input: Arc<dyn SyncBytesPartialDecoderTraits> = if absent {
             Arc::new((
                 zarrs_storage::store::MemoryStore::new(),
@@ -450,7 +452,9 @@ async fn async_sharding_indexer_batches() {
             counts,
         } = &fixture;
         let options = CodecOptions::default();
-        let resources = Resources::default().with_compute_target(concurrency);
+        let resources = Resources::default()
+            .with_compute_target(concurrency)
+            .with_io_target(concurrency);
         let input: Arc<dyn AsyncBytesPartialDecoderTraits> = if absent {
             Arc::new((
                 zarrs_storage::store::MemoryStore::new(),
