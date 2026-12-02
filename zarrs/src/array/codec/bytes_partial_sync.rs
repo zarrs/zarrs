@@ -4,7 +4,7 @@ use std::sync::Mutex;
 use zarrs_plugin::{MaybeSend, MaybeSync};
 use zarrs_storage::byte_range::{ByteRange, ByteRangeIterator, extract_byte_ranges};
 use zarrs_storage::{
-    OffsetBytesIterator, PartialReadMeta, PartialReadOptions, StorageError, StoreKey,
+    OffsetBytesIterator, PartialReadMeta, PartialReadOptions, ReadHints, StorageError, StoreKey,
     SyncReadableStorageTraits, SyncReadableWritableStorageTraits, WritePayload,
 };
 
@@ -111,6 +111,11 @@ pub trait SyncBytesPartialDecoderTraits: Any + MaybeSend + MaybeSync {
     /// If this returns `true`, the decoder can efficiently handle partial decoding operations.
     /// If this returns `false`, partial decoding will fall back to a full decode operation.
     fn supports_partial_decode(&self) -> bool;
+
+    /// Returns read capability and optimization hints for this decoder.
+    fn read_hints(&self) -> ReadHints {
+        ReadHints::default().with_supports_get_partial(self.supports_partial_decode())
+    }
 }
 
 /// Partial bytes encoder traits.
@@ -234,6 +239,12 @@ impl SyncBytesPartialDecoderTraits for CowBytes<'static> {
     fn supports_partial_decode(&self) -> bool {
         true
     }
+
+    fn read_hints(&self) -> ReadHints {
+        ReadHints::default()
+            .with_supports_get_partial(true)
+            .with_reports_size_on_partial_read(true)
+    }
 }
 
 impl SyncBytesPartialDecoderTraits for Vec<u8> {
@@ -287,6 +298,12 @@ impl SyncBytesPartialDecoderTraits for Vec<u8> {
 
     fn supports_partial_decode(&self) -> bool {
         true
+    }
+
+    fn read_hints(&self) -> ReadHints {
+        ReadHints::default()
+            .with_supports_get_partial(true)
+            .with_reports_size_on_partial_read(true)
     }
 }
 
@@ -347,6 +364,12 @@ impl SyncBytesPartialDecoderTraits for Mutex<Option<Vec<u8>>> {
 
     fn supports_partial_decode(&self) -> bool {
         true
+    }
+
+    fn read_hints(&self) -> ReadHints {
+        ReadHints::default()
+            .with_supports_get_partial(true)
+            .with_reports_size_on_partial_read(true)
     }
 }
 
@@ -475,6 +498,10 @@ impl<TStorage: SyncReadableStorageTraits + 'static> SyncBytesPartialDecoderTrait
 
     fn supports_partial_decode(&self) -> bool {
         self.0.supports_get_partial()
+    }
+
+    fn read_hints(&self) -> ReadHints {
+        self.0.read_hints()
     }
 }
 

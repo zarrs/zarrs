@@ -250,7 +250,11 @@ impl<TStorage: ?Sized + AsyncWritableStorageTraits + 'static> AsyncArrayWriteOps
                     Ok(storage_transformer.erase(&self.chunk_key(&chunk_indices)?)?)
                 };
 
-                let concurrent_limit = resources.compute_target();
+                let concurrent_limit = match (resources.compute_target(), resources.io_target()) {
+                    (0, io) => io,
+                    (compute, 0) => compute,
+                    (compute, io) => compute.min(io),
+                };
                 if let Some(chunks) = chunks.as_array_subset() {
                     chunks
                         .indices()
@@ -278,7 +282,7 @@ impl<TStorage: ?Sized + AsyncWritableStorageTraits + 'static> AsyncArrayWriteOps
                 };
                 futures::stream::iter(chunks.iter_indices())
                     .map(Ok)
-                    .try_for_each_concurrent(Some(resources.compute_target()), erase_chunk)
+                    .try_for_each_concurrent(Some(resources.io_target()), erase_chunk)
                     .await
             },
         )

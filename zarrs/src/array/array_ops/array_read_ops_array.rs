@@ -214,7 +214,11 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits + 'static> AsyncArrayReadOps
 
         ambisync::alt!(
             sync => {
-                let concurrent_limit = resources.compute_target();
+                let concurrent_limit = match (resources.compute_target(), resources.io_target()) {
+                    (0, io) => io,
+                    (compute, 0) => compute,
+                    (compute, io) => compute.min(io),
+                };
                 let retrieve_encoded_chunk = |chunk_indices: ArrayIndices| {
                     Ok::<_, ArrayError>(storage_transformer.get(&self.chunk_key(&chunk_indices)?)?)
                 };
@@ -242,7 +246,7 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits + 'static> AsyncArrayReadOps
                 let mut values = Vec::with_capacity(futures.size_hint().0);
                 let mut results = futures::stream::iter(futures)
                     // A zero target is unconstrained, but buffered(0) never makes progress.
-                    .buffered(match resources.compute_target() {
+                    .buffered(match resources.io_target() {
                         0 => usize::MAX,
                         target => target,
                     });

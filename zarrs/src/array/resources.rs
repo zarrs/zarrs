@@ -1,6 +1,10 @@
 //! Resources available to an operation.
 
 use zarrs_codec::ComputeResources;
+use zarrs_storage::ReadCoalescing;
+
+/// The default per-operation I/O concurrency target.
+const DEFAULT_IO_TARGET: usize = 32;
 
 /// Resources available to an array operation.
 ///
@@ -11,9 +15,13 @@ use zarrs_codec::ComputeResources;
 ///
 /// The default values are:
 /// - `compute_target`: number of threads available to Rayon (`1` on `wasm32`)
+/// - `io_target`: `32`
+/// - `read_coalescing`: `None` (use the store's [`ReadHints::coalescing`](zarrs_storage::ReadHints::coalescing) hint)
 #[derive(Debug, Clone)]
 pub struct Resources {
     compute: ComputeResources,
+    io_target: usize,
+    read_coalescing: Option<ReadCoalescing>,
 }
 
 impl Default for Resources {
@@ -27,9 +35,13 @@ impl Default for Resources {
 }
 
 impl From<ComputeResources> for Resources {
-    /// Resources with `compute`.
+    /// Resources with `compute` and default I/O settings.
     fn from(compute: ComputeResources) -> Self {
-        Self { compute }
+        Self {
+            compute,
+            io_target: DEFAULT_IO_TARGET,
+            read_coalescing: None,
+        }
     }
 }
 
@@ -75,6 +87,51 @@ impl Resources {
         self.compute.set_compute_target(compute_target);
         self
     }
+
+    /// Return the I/O concurrency target.
+    ///
+    /// This is the maximum number of concurrent storage requests targeted by an operation.
+    /// Concurrency is unconstrained if the I/O target is set to zero.
+    #[must_use]
+    pub fn io_target(&self) -> usize {
+        self.io_target
+    }
+
+    /// Set the I/O concurrency target.
+    pub fn set_io_target(&mut self, io_target: usize) -> &mut Self {
+        self.io_target = io_target;
+        self
+    }
+
+    /// Set the I/O concurrency target.
+    #[must_use]
+    pub fn with_io_target(mut self, io_target: usize) -> Self {
+        self.io_target = io_target;
+        self
+    }
+
+    /// Return the read coalescing override, if set.
+    ///
+    /// Nearby byte ranges of the same key are coalesced into one storage request as hinted by
+    /// [`ReadHints::coalescing`](zarrs_storage::ReadHints::coalescing), unless overridden here.
+    /// Set a [`ReadCoalescing`] with `max_coalesced_bytes == 0` to disable coalescing.
+    #[must_use]
+    pub fn read_coalescing(&self) -> Option<ReadCoalescing> {
+        self.read_coalescing
+    }
+
+    /// Set the read coalescing override.
+    pub fn set_read_coalescing(&mut self, read_coalescing: Option<ReadCoalescing>) -> &mut Self {
+        self.read_coalescing = read_coalescing;
+        self
+    }
+
+    /// Set the read coalescing override.
+    #[must_use]
+    pub fn with_read_coalescing(mut self, read_coalescing: Option<ReadCoalescing>) -> Self {
+        self.read_coalescing = read_coalescing;
+        self
+    }
 }
 
 #[cfg(test)]
@@ -92,10 +149,13 @@ mod tests {
             resources.compute().compute_target(),
             resources.compute_target()
         );
+        assert_eq!(resources.io_target(), DEFAULT_IO_TARGET);
+        assert_eq!(resources.read_coalescing(), None);
 
-        let resources = resources.with_compute_target(0);
+        let resources = resources.with_compute_target(0).with_io_target(0);
         assert_eq!(resources.compute_target(), 0);
         assert_eq!(resources.compute().compute_target(), 0);
+        assert_eq!(resources.io_target(), 0);
     }
 
     #[test]
@@ -103,14 +163,28 @@ mod tests {
         let compute = ComputeResources::new(12);
         let mut resources = Resources::from(compute.clone());
         assert_eq!(resources.compute(), &compute);
+        assert_eq!(resources.io_target(), DEFAULT_IO_TARGET);
         let clone = resources.clone();
+        let coalescing = ReadCoalescing::new(4096, 1024 * 1024);
         resources
             .set_compute(ComputeResources::new(3))
-            .set_compute_target(2);
+            .set_compute_target(2)
+            .set_io_target(8)
+            .set_read_coalescing(Some(coalescing));
         assert_eq!(resources.compute_target(), 2);
+        assert_eq!(resources.io_target(), 8);
+        assert_eq!(resources.read_coalescing(), Some(coalescing));
         assert_eq!(clone.compute_target(), 12);
+        assert_eq!(clone.io_target(), DEFAULT_IO_TARGET);
+        assert_eq!(clone.read_coalescing(), None);
         let mut compute = compute;
         compute.set_compute_target(5);
-        assert_eq!(resources.with_compute(compute).compute_target(), 5);
+        let updated = resources
+            .with_compute(compute)
+            .with_io_target(16)
+            .with_read_coalescing(None);
+        assert_eq!(updated.compute_target(), 5);
+        assert_eq!(updated.io_target(), 16);
+        assert_eq!(updated.read_coalescing(), None);
     }
 }

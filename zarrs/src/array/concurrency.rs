@@ -72,7 +72,7 @@ pub fn split_compute_resources(
 
 /// Split resources between an outer operation and its concurrent inner operations.
 ///
-/// Only the compute resources are split.
+/// Splits both `compute_target` and `io_target` (when non-zero).
 /// Return is (outer concurrency, resources of each inner operation).
 #[must_use]
 pub fn split_resources(
@@ -85,7 +85,17 @@ pub fn split_resources(
         recommended_concurrency_outer,
         recommended_concurrency_inner,
     );
-    (outer, resources.clone().with_compute(compute))
+    let inner_io = match resources.io_target() {
+        0 => 0,
+        target => (target / outer.max(1)).max(1),
+    };
+    (
+        outer,
+        resources
+            .clone()
+            .with_compute(compute)
+            .with_io_target(inner_io),
+    )
 }
 
 /// Calculate chunk concurrency and the resources passed to each chunk's codecs.
@@ -111,20 +121,25 @@ mod tests {
 
     #[test]
     fn sharing_compute_splits_the_compute_target() {
-        let resources = Resources::default().with_compute_target(12);
+        let resources = Resources::default()
+            .with_compute_target(12)
+            .with_io_target(24);
         let (outer, inner) =
             concurrency_chunks_and_codec(9, 3, &resources, &RecommendedConcurrency::new(1..4));
         assert_eq!(outer, 3);
         assert_eq!(inner.compute_target(), 4);
+        assert_eq!(inner.io_target(), 8);
         assert_eq!(resources.compute_target(), 12);
+        assert_eq!(resources.io_target(), 24);
         let (outer, inner) = concurrency_chunks_and_codec(
             9,
             3,
-            &resources.with_compute_target(0),
+            &resources.with_compute_target(0).with_io_target(0),
             &RecommendedConcurrency::new(1..4),
         );
         assert_eq!(outer, 9);
         assert_eq!(inner.compute_target(), 0);
+        assert_eq!(inner.io_target(), 0);
     }
 
     #[test]

@@ -4,7 +4,7 @@ use zarrs_plugin::{MaybeSend, MaybeSync};
 use zarrs_storage::byte_range::{ByteRange, ByteRangeIterator, extract_byte_ranges};
 use zarrs_storage::{
     AsyncReadableStorageTraits, AsyncReadableWritableStorageTraits, OffsetBytesIterator,
-    PartialReadMeta, PartialReadOptions, StorageError, StoreKey, WritePayload,
+    PartialReadMeta, PartialReadOptions, ReadHints, StorageError, StoreKey, WritePayload,
 };
 
 use crate::array::Resources;
@@ -114,6 +114,11 @@ pub trait AsyncBytesPartialDecoderTraits: Any + MaybeSend + MaybeSync {
     /// If this returns `true`, the decoder can efficiently handle partial decoding operations.
     /// If this returns `false`, partial decoding will fall back to a full decode operation.
     fn supports_partial_decode(&self) -> bool;
+
+    /// Returns read capability and optimization hints for this decoder.
+    fn read_hints(&self) -> ReadHints {
+        ReadHints::default().with_supports_get_partial(self.supports_partial_decode())
+    }
 }
 
 /// Asynchronous partial bytes encoder traits.
@@ -242,6 +247,12 @@ impl AsyncBytesPartialDecoderTraits for CowBytes<'static> {
     fn supports_partial_decode(&self) -> bool {
         true
     }
+
+    fn read_hints(&self) -> ReadHints {
+        ReadHints::default()
+            .with_supports_get_partial(true)
+            .with_reports_size_on_partial_read(true)
+    }
 }
 
 #[maybe_send_sync::async_trait]
@@ -297,6 +308,12 @@ impl AsyncBytesPartialDecoderTraits for Vec<u8> {
 
     fn supports_partial_decode(&self) -> bool {
         true
+    }
+
+    fn read_hints(&self) -> ReadHints {
+        ReadHints::default()
+            .with_supports_get_partial(true)
+            .with_reports_size_on_partial_read(true)
     }
 }
 
@@ -360,6 +377,10 @@ impl<TStorage: AsyncReadableStorageTraits + 'static> AsyncBytesPartialDecoderTra
 
     fn supports_partial_decode(&self) -> bool {
         self.0.supports_get_partial()
+    }
+
+    fn read_hints(&self) -> ReadHints {
+        self.0.read_hints()
     }
 }
 
