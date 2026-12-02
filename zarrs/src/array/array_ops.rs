@@ -57,6 +57,7 @@
 //!
 //! [`ArrayMutOps::set_codec_options`] can instead update an array through a mutable reference.
 
+use ambisync::ambisync;
 use std::sync::Arc;
 
 use super::array_bytes_internal::{FixedDecodeBuffers, reordered};
@@ -100,13 +101,7 @@ mod array_write_ops;
 mod array_write_ops_array;
 mod array_write_ops_array_cached;
 #[cfg(feature = "async")]
-mod async_array_read_ops;
-#[cfg(feature = "async")]
-mod async_array_read_ops_array;
-#[cfg(feature = "async")]
 mod async_array_read_ops_array_cached;
-#[cfg(feature = "async")]
-mod async_array_read_ops_common;
 #[cfg(feature = "async")]
 mod async_array_update_ops;
 #[cfg(feature = "async")]
@@ -122,11 +117,11 @@ mod async_array_write_ops_array_cached;
 
 pub use array_mut_ops::ArrayMutOps;
 pub use array_ops::ArrayOps;
+#[cfg(feature = "async")]
+pub use array_read_ops::AsyncArrayReadOps;
 pub use array_read_ops::SyncArrayReadOps;
 pub use array_update_ops::SyncArrayUpdateOps;
 pub use array_write_ops::SyncArrayWriteOps;
-#[cfg(feature = "async")]
-pub use async_array_read_ops::AsyncArrayReadOps;
 #[cfg(feature = "async")]
 pub use async_array_update_ops::AsyncArrayUpdateOps;
 #[cfg(feature = "async")]
@@ -308,33 +303,10 @@ pub(in crate::array) fn validate_partial_chunk_subset(
 /// `shape` must be validated by the caller, since it sizes the output of F order before any retrieval.
 /// If `order` reorders the elements of `shape`, fixed length data is decoded by `retrieve_into` into buffers with an F-ordered layout, and variable length data is retrieved in C order by `retrieve_c_order` and reordered.
 /// Otherwise, the C and F orders of the elements coincide, and the elements retrieved by `retrieve_c_order` are labelled `order`.
-fn retrieve_in_order<T, B>(
-    data_type: &DataType,
-    order: ElementOrder,
-    shape: &[u64],
-    retrieve_into: impl FnOnce(&mut ArrayBytesTarget<'_>) -> Result<(), ArrayError>,
-    retrieve_c_order: impl FnOnce() -> Result<B, ArrayError>,
-) -> Result<T, ArrayError>
-where
-    T: FromArrayBytes,
-    B: COrderBytes,
-{
-    if !order.is_reordered(shape) {
-        return retrieve_c_order()?.into_elements(shape, data_type, order);
-    }
-    if let Some(mut buffers) = FixedDecodeBuffers::new(data_type, shape) {
-        retrieve_into(&mut buffers.target_in_order(ElementOrder::F)?)?;
-        // SAFETY: a successful retrieval into a target writes every element, and only 0 or 1 to masks (the `decode_into` contract)
-        unsafe { from_f_order_buffers(buffers, shape, data_type) }
-    } else {
-        from_c_order_in_f_order(retrieve_c_order()?.borrow(), shape, data_type)
-    }
-}
-
-/// Retrieve `T` with the elements of `shape` in `order` asynchronously.
-///
-/// This is the asynchronous counterpart of [`retrieve_in_order`].
-#[cfg(feature = "async")]
+#[ambisync(
+    sync(fns("async_{}"), types(AsyncFnOnce => FnOnce)),
+    async(feature = "async")
+)]
 async fn async_retrieve_in_order<T, B>(
     data_type: &DataType,
     order: ElementOrder,

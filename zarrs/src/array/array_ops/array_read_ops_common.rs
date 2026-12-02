@@ -1,57 +1,116 @@
+#[cfg(feature = "async")]
+use std::future::Future;
 use std::num::NonZeroU64;
 
-use crate::IntoConcurrentLimitIterator;
-use crate::array::{
-    Array, ArrayBytes, ArrayError, ArrayIndices, ArrayOps, ArraySubset, ArraySubsetTraits,
-    DataType, Indexer, Resources,
-};
+use ambisync::ambisync;
+#[cfg(feature = "async")]
+use futures::{StreamExt, TryStreamExt};
 #[cfg(not(target_arch = "wasm32"))]
 use rayon::iter::ParallelIterator;
 use zarrs_codec::{
     ArrayBytesTarget, ArrayToBytesCodecTraits, CodecError, CodecOptions, CowBytes,
     InvalidNumberOfElementsError, copy_fill_value_into, decode_into_array_bytes_target,
 };
-use zarrs_storage::{Bytes, MaybeSend, MaybeSync};
+use zarrs_storage::{Bytes, MaybeSync};
 
 use super::super::array_bytes_internal::{FixedDecodeBuffers, optional_innermost_with_depth};
 use super::super::concurrency::concurrency_chunks_and_codec;
 use super::recommended_codec_concurrency;
+use crate::IntoConcurrentLimitIterator;
+use crate::array::{
+    Array, ArrayBytes, ArrayError, ArrayIndices, ArrayOps, ArraySubset, ArraySubsetTraits,
+    DataType, Indexer, Resources,
+};
 
-/// Shared implementation of `SyncArrayReadOps::retrieve_array_subset_into`.
+/// Chunk level `_into` retrieval, as used by [`retrieve_array_subset_into`].
 ///
+/// A trait is used rather than closures because asynchronous futures must be `Send` where
+/// `MaybeSend` requires it, which the `AsyncFn` traits cannot express.
+#[ambisync(
+    sync(types(AsyncRetrieveInto => RetrieveInto)),
+    async(feature = "async", attr = #[maybe_send_sync::async_trait])
+)]
+pub(super) trait AsyncRetrieveInto {
+    async fn retrieve_chunk_into(
+        &self,
+        chunk_indices: &[u64],
+        output_target: &mut ArrayBytesTarget<'_>,
+        options: &CodecOptions,
+        resources: &Resources,
+    ) -> Result<(), ArrayError>;
+
+    async fn retrieve_partial_chunk_into(
+        &self,
+        chunk_indices: &[u64],
+        indexer: &dyn Indexer,
+        output_target: &mut ArrayBytesTarget<'_>,
+        options: &CodecOptions,
+        resources: &Resources,
+    ) -> Result<(), ArrayError>;
+}
+
+#[ambisync(
+    sync(fns("async_{}"), types(AsyncRetrieveInto => RetrieveInto)),
+    async(feature = "async")
+)]
 #[expect(clippy::too_many_arguments)]
-pub(super) fn retrieve_array_subset_into<A, RetrieveChunkInto, RetrieveChunkSubsetInto>(
+async fn async_retrieve_multi_chunk_overlap_into<A, R>(
     array: &A,
+    retrieve: &R,
+    array_subset: &dyn ArraySubsetTraits,
+    chunks: &ArraySubset,
+    chunk_concurrent_limit: usize,
+    target: &ArrayBytesTarget<'_>,
+    options: &CodecOptions,
+    resources: &Resources,
+) -> Result<(), ArrayError>
+where
+    A: ArrayOps + MaybeSync,
+    R: AsyncRetrieveInto + MaybeSync + ?Sized,
+{
+    async_retrieve_multi_chunk_fixed_into(
+        array,
+        array_subset,
+        chunks,
+        chunk_concurrent_limit,
+        target,
+        |chunk_indices, chunk_subset, overlap, mut target| async move {
+            retrieve
+                .retrieve_partial_chunk_into(
+                    &chunk_indices,
+                    &overlap.relative_to(chunk_subset.start())?,
+                    &mut target,
+                    options,
+                    resources,
+                )
+                .await
+        },
+    )
+    .await
+}
+
+/// Shared implementation of `SyncArrayReadOps::retrieve_array_subset_into` and
+/// `AsyncArrayReadOps::async_retrieve_array_subset_into`.
+#[ambisync(
+    sync(fns("async_{}"), types(AsyncRetrieveInto => RetrieveInto)),
+    async(feature = "async")
+)]
+pub(super) async fn async_retrieve_array_subset_into<A, R>(
+    array: &A,
+    retrieve: &R,
     array_subset: &dyn ArraySubsetTraits,
     output_target: &mut ArrayBytesTarget<'_>,
     chunk_concurrent_minimum: usize,
     options: &CodecOptions,
     resources: &Resources,
-    retrieve_chunk_into: RetrieveChunkInto,
-    retrieve_partial_chunk_into: RetrieveChunkSubsetInto,
 ) -> Result<(), ArrayError>
 where
     A: ArrayOps + MaybeSync,
-    RetrieveChunkInto: for<'a> Fn(
-        &[u64],
-        &mut ArrayBytesTarget<'a>,
-        &CodecOptions,
-        &Resources,
-    ) -> Result<(), ArrayError>,
-    RetrieveChunkSubsetInto: for<'a> Fn(
-            &[u64],
-            &dyn Indexer,
-            &mut ArrayBytesTarget<'a>,
-            &CodecOptions,
-            &Resources,
-        ) -> Result<(), ArrayError>
-        + MaybeSend
-        + MaybeSync,
+    R: AsyncRetrieveInto + MaybeSync + ?Sized,
 {
     let chunks = super::array_subset_chunks(array, array_subset)?;
 
-    let (DataType::Fixed(fixed), optional_depth) = optional_innermost_with_depth(array.data_type())
-    else {
+    let (DataType::Fixed(fixed), depth) = optional_innermost_with_depth(array.data_type()) else {
         return Err(ArrayError::CodecError(CodecError::Other(
             "retrieve_array_subset_into does not support variable-length data types".to_string(),
         )));
@@ -75,15 +134,19 @@ where
             let chunk_indices = chunks.start();
             let chunk_subset = array.chunk_subset(chunk_indices)?;
             if chunk_subset == array_subset {
-                retrieve_chunk_into(chunk_indices, output_target, options, resources)
+                retrieve
+                    .retrieve_chunk_into(chunk_indices, output_target, options, resources)
+                    .await
             } else {
-                retrieve_partial_chunk_into(
-                    chunk_indices,
-                    &array_subset.relative_to(chunk_subset.start())?,
-                    output_target,
-                    options,
-                    resources,
-                )
+                retrieve
+                    .retrieve_partial_chunk_into(
+                        chunk_indices,
+                        &array_subset.relative_to(chunk_subset.start())?,
+                        output_target,
+                        options,
+                        resources,
+                    )
+                    .await
             }
         }
         _ => {
@@ -95,64 +158,52 @@ where
                 resources,
                 &codec_concurrency,
             );
-            {
-                fn decode_with_subset_target_or_buffers<F>(
-                    element_size: usize,
-                    optional_depth: usize,
-                    subset_shape: &[u64],
-                    output_target: &mut ArrayBytesTarget<'_>,
-                    retrieve: F,
-                ) -> Result<(), ArrayError>
-                where
-                    F: for<'t, 'd> FnOnce(&'t mut ArrayBytesTarget<'d>) -> Result<(), ArrayError>,
-                {
-                    if output_target.shape() == subset_shape {
-                        return retrieve(output_target);
-                    }
-                    if let Some(mut target) = output_target.reshaped(subset_shape) {
-                        return retrieve(&mut target);
-                    }
-                    // Chunks are placed by their position in the array subset, which needs a target with the array subset shape
-                    let mut buffers = FixedDecodeBuffers::with_size_and_depth(
-                        element_size,
-                        optional_depth,
-                        subset_shape,
-                    );
-                    let mut buffers_target = buffers.target()?;
-                    retrieve(&mut buffers_target)?;
-                    drop(buffers_target);
-                    // SAFETY: decoding covers the array subset and satisfies the target's output requirements
-                    let bytes = unsafe { buffers.into_array_bytes() };
-                    Ok(decode_into_array_bytes_target(&bytes, output_target)?)
-                }
-
-                let subset_shape = array_subset.shape();
-                decode_with_subset_target_or_buffers(
-                    fixed.size(),
-                    optional_depth,
-                    &subset_shape,
+            let subset_shape = array_subset.shape();
+            if output_target.shape() == subset_shape.as_ref() {
+                async_retrieve_multi_chunk_overlap_into(
+                    array,
+                    retrieve,
+                    array_subset,
+                    &chunks,
+                    chunk_concurrent_limit,
                     output_target,
-                    |target| {
-                        retrieve_multi_chunk_fixed_into(
-                            array,
-                            array_subset,
-                            &chunks,
-                            chunk_concurrent_limit,
-                            target,
-                            options,
-                            &resources,
-                            &|chunk_indices, chunk_subset, overlap, target, options, resources| {
-                                retrieve_partial_chunk_into(
-                                    chunk_indices,
-                                    &overlap.relative_to(chunk_subset.start())?,
-                                    target,
-                                    options,
-                                    resources,
-                                )
-                            },
-                        )
-                    },
+                    options,
+                    &resources,
                 )
+                .await
+            } else if let Some(target) = output_target.reshaped(&subset_shape) {
+                async_retrieve_multi_chunk_overlap_into(
+                    array,
+                    retrieve,
+                    array_subset,
+                    &chunks,
+                    chunk_concurrent_limit,
+                    &target,
+                    options,
+                    &resources,
+                )
+                .await
+            } else {
+                // Chunks are placed by their position in the array subset, which needs a target with the array subset shape
+                let mut buffers =
+                    FixedDecodeBuffers::with_size_and_depth(fixed.size(), depth, &subset_shape);
+                let buffers_target = buffers.target()?;
+                async_retrieve_multi_chunk_overlap_into(
+                    array,
+                    retrieve,
+                    array_subset,
+                    &chunks,
+                    chunk_concurrent_limit,
+                    &buffers_target,
+                    options,
+                    &resources,
+                )
+                .await?;
+                drop(buffers_target);
+                // SAFETY: decoding covers the array subset and satisfies the target's output requirements
+                let bytes = unsafe { buffers.into_array_bytes() };
+                decode_into_array_bytes_target(&bytes, output_target)?;
+                Ok(())
             }
         }
     }
@@ -160,58 +211,58 @@ where
 
 /// Retrieve `array_subset`, which spans `chunks`, into `output_target`.
 ///
-/// `retrieve_chunk_overlap_into` retrieves the overlap of a chunk with `array_subset` into a subdivision of `output_target`, given the chunk indices, the chunk subset, and the overlap (in array coordinates).
-#[expect(clippy::too_many_arguments)]
-pub(super) fn retrieve_multi_chunk_fixed_into<A, RetrieveChunkOverlapInto>(
+/// The arguments of `retrieve_chunk_overlap_into` are owned so that its future needs no boxing.
+#[ambisync(
+    sync(fns("async_{}"), types(Fut => Result<(), ArrayError>)),
+    async(feature = "async")
+)]
+pub(super) async fn async_retrieve_multi_chunk_fixed_into<'a, A, F, #[async_only] Fut>(
     array: &A,
     array_subset: &dyn ArraySubsetTraits,
     chunks: &dyn ArraySubsetTraits,
     chunk_concurrent_limit: usize,
-    output_target: &ArrayBytesTarget<'_>,
-    options: &CodecOptions,
-    resources: &Resources,
-    retrieve_chunk_overlap_into: &RetrieveChunkOverlapInto,
+    output_target: &ArrayBytesTarget<'a>,
+    retrieve_chunk_overlap_into: F,
 ) -> Result<(), ArrayError>
 where
     A: ArrayOps + MaybeSync,
-    RetrieveChunkOverlapInto: for<'a> Fn(
-            &[u64],
-            &ArraySubset,
-            &ArraySubset,
-            &mut ArrayBytesTarget<'a>,
-            &CodecOptions,
-            &Resources,
-        ) -> Result<(), ArrayError>
-        + MaybeSend
-        + MaybeSync,
+    F: Fn(ArrayIndices, ArraySubset, ArraySubset, ArrayBytesTarget<'a>) -> Fut + MaybeSync,
+    Fut: Future<Output = Result<(), ArrayError>>,
 {
     let array_subset_start = array_subset.start();
 
     let retrieve_chunk = |chunk_indices: ArrayIndices| {
-        let chunk_subset = array.chunk_subset(&chunk_indices)?;
-        let chunk_subset_overlap = chunk_subset.overlap(array_subset)?;
-        let chunk_subset_in_view = chunk_subset_overlap.relative_to(&array_subset_start)?;
+        let array_subset_start = &array_subset_start;
+        let retrieve_chunk_overlap_into = &retrieve_chunk_overlap_into;
+        async move {
+            let chunk_subset = array.chunk_subset(&chunk_indices)?;
+            let chunk_subset_overlap = chunk_subset.overlap(array_subset)?;
+            let chunk_subset_in_view = chunk_subset_overlap.relative_to(array_subset_start)?;
 
-        // SAFETY: chunks represent disjoint array subsets.
-        let mut target = unsafe { output_target.subdivide(chunk_subset_in_view) }?;
-        retrieve_chunk_overlap_into(
-            &chunk_indices,
-            &chunk_subset,
-            &chunk_subset_overlap,
-            &mut target,
-            options,
-            resources,
-        )?;
-        Ok::<_, ArrayError>(())
+            // SAFETY: chunks represent disjoint array subsets
+            let target = unsafe { output_target.subdivide(chunk_subset_in_view) }?;
+
+            retrieve_chunk_overlap_into(chunk_indices, chunk_subset, chunk_subset_overlap, target)
+                .await
+        }
     };
 
-    chunks
-        .indices()
-        .concurrent_limit(chunk_concurrent_limit)
-        .try_for_each(retrieve_chunk)?;
+    ambisync::sync_only! {
+        chunks
+            .indices()
+            .concurrent_limit(chunk_concurrent_limit)
+            .try_for_each(retrieve_chunk)?;
+    }
+    ambisync::async_only! {
+        futures::stream::iter(&chunks.indices())
+            .map(Ok)
+            .try_for_each_concurrent(Some(chunk_concurrent_limit), retrieve_chunk)
+            .await?;
+    }
 
     Ok(())
 }
+
 impl<TStorage: ?Sized> Array<TStorage> {
     /// Decode the encoded chunk `chunk_encoded` with `chunk_shape`.
     ///
