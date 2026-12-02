@@ -32,6 +32,7 @@ mod element_layout;
 mod element_order;
 mod from_array_bytes;
 mod into_array_bytes;
+mod resources;
 mod tensor;
 
 pub mod builder;
@@ -73,9 +74,9 @@ pub use zarrs_codec::{
     BytesDecodeSource, BytesRepresentation, BytesToBytesCodecTraits, ChunkGridDecoded,
     ChunkGridDecodedRef, Codec, CodecCreateError, CodecError, CodecMetadataOptions, CodecOptions,
     CodecSpecificOptions, CodecTraits, CodecTraitsV2, CodecTraitsV3, ComputeResources, CowBytes,
-    IncompatibleOptionalMaskError, RecommendedConcurrency, Resources,
-    UnboundArrayToArrayCodecTraits, UnboundArrayToBytesCodecTraits, WithOptionalMaskError,
-    copy_fill_value_into, update_array_bytes,
+    IncompatibleOptionalMaskError, RecommendedConcurrency, UnboundArrayToArrayCodecTraits,
+    UnboundArrayToBytesCodecTraits, WithOptionalMaskError, copy_fill_value_into,
+    update_array_bytes,
 };
 pub use zarrs_data_type::{
     DataType, DataTypeTraits, DataTypeTraitsV2, DataTypeTraitsV3, FillValue,
@@ -118,6 +119,7 @@ pub use self::element::{Element, ElementError, ElementOwned};
 pub use self::element_order::ElementOrder;
 pub use self::from_array_bytes::FromArrayBytes;
 pub use self::into_array_bytes::IntoArrayBytes;
+pub use self::resources::Resources;
 pub use self::storage_transformer::{
     StorageTransformerChain, StorageTransformerCreateError, StorageTransformerTraits,
 };

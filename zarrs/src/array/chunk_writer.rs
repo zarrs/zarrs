@@ -2,14 +2,14 @@
 
 use std::fmt;
 
+use crate::array::Resources;
 #[cfg(not(target_arch = "wasm32"))]
 use rayon::iter::ParallelIterator;
 use zarrs_codec::stream::{
     BytePayload, IncrementalEncoder, PatchSupport, StreamCapabilities, StreamEnd,
 };
 use zarrs_codec::{
-    ArrayBytes, ArrayToBytesCodecTraits, CodecError, CodecOptions, CowBytes,
-    RecommendedConcurrency, Resources,
+    ArrayBytes, ArrayToBytesCodecTraits, CodecError, CodecOptions, CowBytes, RecommendedConcurrency,
 };
 use zarrs_metadata::ChunkShape;
 #[cfg(feature = "async")]

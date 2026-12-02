@@ -113,6 +113,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Bump `zarrs_metadata` to 0.7.6, `itertools` to 0.15.0, and `unsafe_cell_slice` to 0.2.4
 
 ### Removed
+- **Breaking**: Move `Resources` into `zarrs` and default `ComputeResources` to `std::thread::available_parallelism()` instead of Rayon's thread count (adding `ComputeResources::new`)
 - **Breaking**: Remove `CodecError::StorageError` (storage I/O failures are separated from pure codec errors via `zarrs::array::codec::CodecIoError`)
 - **Breaking**: Move `{Sync,Async}{Array,Bytes}Partial{Decoder,Encoder}Traits`, `{Sync,Async}ArrayPartialDecoderSubchunkingTraits`, and `ArrayPartialDecoderNoSubchunkingTraits` (and their `(storage, key)` and in-memory implementations) into `zarrs`
 - **Breaking**: Remove partial decoder and encoder factory methods (`partial_decoder`, `async_partial_decoder`, `partial_encoder`, and `async_partial_encoder`) from `ArrayToArrayCodecTraits`, `ArrayToBytesCodecTraits`, and `BytesToBytesCodecTraits`, remove `CodecPartialDefault`, `PartialDecoderCapability`, `PartialEncoderCapability`, `CodecTraits::partial_decoder_capability`, `CodecTraits::partial_encoder_capability`, and `ByteIntervalPartialDecoder`

@@ -207,16 +207,7 @@ mod tests {
     }
 
     fn resources() -> ComputeResources {
-        // Default resources query Rayon. Keep that query on a single-thread local
-        // pool so Miri does not start persistent global worker threads.
-        thread_local! {
-            static POOL: rayon::ThreadPool = rayon::ThreadPoolBuilder::new()
-                .num_threads(1)
-                .use_current_thread()
-                .build()
-                .unwrap();
-        }
-        POOL.with(|pool| pool.install(|| ComputeResources::default().with_compute_target(7)))
+        ComputeResources::default().with_compute_target(7)
     }
 
     #[test]

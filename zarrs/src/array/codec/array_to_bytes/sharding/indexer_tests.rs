@@ -7,11 +7,11 @@ use super::*;
 #[cfg(feature = "async")]
 use crate::array::codec::AsyncBytesPartialDecoderTraits;
 use crate::array::codec::{SyncBytesPartialDecoderTraits, default_array_to_bytes_codec};
-use crate::array::{ArrayBytesFixedDisjointView, ArraySubset, Element, data_type};
+use crate::array::{ArrayBytesFixedDisjointView, ArraySubset, Element, Resources, data_type};
 use unsafe_cell_slice::UnsafeCellSlice;
 use zarrs_codec::{
     ArrayBytesTarget, CodecCreateError, CodecMetadataOptions, CodecSpecificOptions, CodecTraits,
-    ComputeResources, Resources, UnboundArrayToBytesCodecTraits,
+    ComputeResources, UnboundArrayToBytesCodecTraits,
 };
 use zarrs_metadata::Configuration;
 use zarrs_plugin::ZarrVersion;

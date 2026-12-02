@@ -13,8 +13,9 @@ use super::{CachedArrayMeta, SyncCachedArray, SyncChunkCacheTraits};
 #[cfg(feature = "async")]
 use crate::array::codec::AsyncArrayPartialDecoderTraits;
 use crate::array::codec::SyncArrayPartialDecoderTraits;
-use crate::array::{ArrayBytes, ArrayError, ArraySubset, ArraySubsetTraits, CodecOptions, Indexer};
-use zarrs_codec::Resources;
+use crate::array::{
+    ArrayBytes, ArrayError, ArraySubset, ArraySubsetTraits, CodecOptions, Indexer, Resources,
+};
 
 mod decoded;
 

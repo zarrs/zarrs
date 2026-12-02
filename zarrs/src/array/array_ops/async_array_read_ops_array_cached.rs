@@ -1,6 +1,6 @@
+use crate::array::Resources;
 use inherent::inherent;
 use std::sync::Arc;
-use zarrs_codec::Resources;
 
 use futures::{StreamExt, TryStreamExt};
 

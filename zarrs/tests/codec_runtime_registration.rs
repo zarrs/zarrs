@@ -4,14 +4,14 @@ use std::sync::Arc;
 
 use serial_test::serial;
 use zarrs::array::{
-    Array, ArrayBuilder, BytesRepresentation, ComputeResources, CowBytes, data_type,
+    Array, ArrayBuilder, BytesRepresentation, ComputeResources, CowBytes, Resources, data_type,
 };
 use zarrs::metadata::Configuration;
 use zarrs::metadata::v3::MetadataV3;
 use zarrs::storage::store::MemoryStore;
 use zarrs_codec::{
     BytesToBytesCodecTraits, Codec, CodecError, CodecMetadataOptions, CodecOptions, CodecTraits,
-    RecommendedConcurrency, Resources, register_codec_v3, unregister_codec_v3,
+    RecommendedConcurrency, register_codec_v3, unregister_codec_v3,
 };
 use zarrs_plugin::{RuntimePlugin, ZarrVersion};
 

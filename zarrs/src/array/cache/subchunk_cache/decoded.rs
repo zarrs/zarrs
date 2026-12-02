@@ -35,10 +35,10 @@ use crate::array::codec::{
 use crate::array::concurrency::split_resources;
 use crate::array::{
     ArrayBytes, ArrayError, ArrayIndices, ArrayShape, ArraySubset, ArraySubsetTraits, ChunkGrid,
-    CodecOptions, DataType, FillValue, Indexer,
+    CodecOptions, DataType, FillValue, Indexer, Resources,
 };
 use zarrs_codec::{
-    ArrayBytesTarget, CodecError, RecommendedConcurrency, Resources, copy_fill_value_into,
+    ArrayBytesTarget, CodecError, RecommendedConcurrency, copy_fill_value_into,
     decode_into_array_bytes_target,
 };
 use zarrs_storage::{MaybeSend, MaybeSync, StorageError};

@@ -2,10 +2,11 @@ use futures::{StreamExt, TryStreamExt};
 
 use crate::array::{
     ArrayError, ArrayIndices, ArrayOps, ArraySubset, ArraySubsetTraits, DataType, Indexer,
+    Resources,
 };
 use zarrs_codec::{
-    ArrayBytesTarget, CodecError, CodecOptions, InvalidNumberOfElementsError, Resources,
-    copy_fill_value_into, decode_into_array_bytes_target,
+    ArrayBytesTarget, CodecError, CodecOptions, InvalidNumberOfElementsError, copy_fill_value_into,
+    decode_into_array_bytes_target,
 };
 use zarrs_storage::MaybeSync;
 

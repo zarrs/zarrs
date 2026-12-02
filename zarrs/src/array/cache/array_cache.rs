@@ -19,9 +19,9 @@ use crate::array::codec::AsyncArrayPartialDecoderTraits;
 use crate::array::codec::SyncArrayPartialDecoderTraits;
 use crate::array::{
     Array, ArrayBytes, ArrayError, ArraySubset, ArraySubsetTraits, ChunkGrid, ChunkShape,
-    ChunkShapeTraits, CodecChainBound, CodecOptions, DataType, FillValue, Indexer,
+    ChunkShapeTraits, CodecChainBound, CodecOptions, DataType, FillValue, Indexer, Resources,
 };
-use zarrs_codec::{ArrayBytesTarget, Resources, decode_into_array_bytes_target};
+use zarrs_codec::{ArrayBytesTarget, decode_into_array_bytes_target};
 #[cfg(feature = "async")]
 use zarrs_storage::AsyncReadableStorageTraits;
 use zarrs_storage::{Bytes, MaybeSend, MaybeSync, SyncReadableStorageTraits};

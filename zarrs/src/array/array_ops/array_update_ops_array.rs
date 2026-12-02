@@ -1,8 +1,7 @@
-use crate::array::ElementOrder;
 use crate::array::array_bytes_internal::extract_array_subset_in_order;
+use crate::array::{ElementOrder, Resources};
 use inherent::inherent;
 use std::sync::Arc;
-use zarrs_codec::Resources;
 
 #[cfg(not(target_arch = "wasm32"))]
 use rayon::iter::ParallelIterator;

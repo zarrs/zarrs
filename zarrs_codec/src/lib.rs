@@ -14,7 +14,7 @@ mod resources;
 mod small_copy;
 pub mod stream;
 pub use codec_specific_options::CodecSpecificOptions;
-pub use resources::{ComputeResources, Resources};
+pub use resources::ComputeResources;
 
 mod array_bytes_fixed_disjoint_view;
 pub use array_bytes_fixed_disjoint_view::{

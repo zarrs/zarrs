@@ -9,12 +9,13 @@ use unsafe_cell_slice::UnsafeCellSlice;
 use zarrs::array::cache::SyncChunkCacheEncoded;
 use zarrs::array::codec::ShardingCodecBuilder;
 use zarrs::array::{
-    ArrayBuilder, ArrayCached, ArraySubset, ComputeResources, DataType, FillValue, data_type,
+    ArrayBuilder, ArrayCached, ArraySubset, ComputeResources, DataType, FillValue, Resources,
+    data_type,
 };
 use zarrs::storage::store::MemoryStore;
 use zarrs_codec::{
     ArrayBytes, ArrayBytesFixedDisjointView, ArrayBytesMask, ArrayBytesTarget,
-    ArrayToBytesCodecTraits, CodecOptions, CodecSpecificOptions, Resources,
+    ArrayToBytesCodecTraits, CodecOptions, CodecSpecificOptions,
 };
 
 const ARRAY_SHAPE: [u64; 2] = [8, 8];

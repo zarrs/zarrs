@@ -546,10 +546,10 @@ mod tests {
 
     use crate::array::codec::{BytesCodec, SyncBytesPartialDecoderTraits};
     use crate::array::element::{Element, ElementOwned};
-    use crate::array::{ArrayBytes, ArraySubset, CowBytes, data_type};
+    use crate::array::{ArrayBytes, ArraySubset, CowBytes, Resources, data_type};
     use zarrs_codec::{
         Codec, CodecMetadataOptions, CodecOptions, CodecSpecificOptions, ComputeResources,
-        Resources, UnboundArrayToBytesCodecTraits,
+        UnboundArrayToBytesCodecTraits,
     };
     use zarrs_metadata_ext::codec::packbits::PackBitsPaddingEncoding;
 

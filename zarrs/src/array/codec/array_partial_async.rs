@@ -5,9 +5,10 @@ use zarrs_data_type::DataType;
 use zarrs_plugin::{MaybeSend, MaybeSync};
 use zarrs_storage::StorageError;
 
+use crate::array::Resources;
 use zarrs_codec::{
     ArrayBytes, ArrayBytesTarget, CodecError, CodecOptions, InvalidNumberOfElementsError,
-    Resources, decode_into_array_bytes_target,
+    decode_into_array_bytes_target,
 };
 
 use super::{ArrayPartialDecoderNoSubchunkingTraits, CodecIoError};

@@ -1,7 +1,7 @@
-use crate::array::ElementOrder;
 use crate::array::array_bytes_internal::extract_array_subset_in_order;
+use crate::array::{ElementOrder, Resources};
 use inherent::inherent;
-use zarrs_codec::{CowBytes, Resources};
+use zarrs_codec::CowBytes;
 
 use futures::{StreamExt, TryStreamExt};
 

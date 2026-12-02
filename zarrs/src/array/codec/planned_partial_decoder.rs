@@ -3,13 +3,13 @@
 use std::num::NonZeroU64;
 use std::sync::Arc;
 
+use crate::array::Resources;
 use zarrs_chunk_grid::{ChunkGrid, Indexer};
 use zarrs_codec::plan::{
     ByteSource, DecodeRequest, PlanIndexer, PrepareDecode, PreparedDecoder, TaskTarget, TaskValue,
 };
 use zarrs_codec::{
     ArrayBytes, ArrayBytesTarget, ArrayToBytesCodecTraits, CodecError, CodecOptions, CowBytes,
-    Resources,
 };
 use zarrs_data_type::DataType;
 use zarrs_storage::byte_range::ByteRangeIterator;

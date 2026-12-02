@@ -349,10 +349,11 @@ mod tests {
     use std::num::NonZeroU64;
     use std::sync::Arc;
 
+    use crate::array::Resources;
     use crate::array::codec::SyncBytesPartialDecoderTraits;
     use zarrs_codec::{
         Codec, CodecCreateError, CodecMetadataOptions, CodecOptions, CodecSpecificOptions,
-        ComputeResources, CowBytes, Resources, UnboundArrayToArrayCodecTraits,
+        ComputeResources, CowBytes, UnboundArrayToArrayCodecTraits,
     };
     use zarrs_metadata::v2::MetadataV2;
     use zarrs_metadata::v3::MetadataV3;

@@ -8,7 +8,8 @@ use zarrs_storage::{
     SyncReadableStorageTraits, SyncReadableWritableStorageTraits, WritePayload,
 };
 
-use zarrs_codec::{CodecOptions, CowBytes, Resources};
+use crate::array::Resources;
+use zarrs_codec::{CodecOptions, CowBytes};
 
 /// Partial bytes decoder traits.
 pub trait SyncBytesPartialDecoderTraits: Any + MaybeSend + MaybeSync {

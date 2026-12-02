@@ -166,10 +166,10 @@ pub(crate) mod test_helpers {
     use std::num::NonZeroU64;
     use std::sync::Arc;
 
+    use crate::array::Resources;
     use zarrs_codec::{
         ArrayToBytesCodecTraits, BytesToBytesCodecTraits, CodecError, CodecOptions,
-        CodecSpecificOptions, Resources, UnboundArrayToArrayCodecTraits,
-        UnboundArrayToBytesCodecTraits,
+        CodecSpecificOptions, UnboundArrayToArrayCodecTraits, UnboundArrayToBytesCodecTraits,
     };
     use zarrs_data_type::{DataType, FillValue};
 

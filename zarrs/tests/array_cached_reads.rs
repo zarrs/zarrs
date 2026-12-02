@@ -6,6 +6,7 @@
 use std::fmt::Debug;
 use std::sync::Arc;
 
+use zarrs::Resources;
 use zarrs::array::cache::{
     SyncChunkCacheDecoded, SyncChunkCacheEncoded, SyncChunkCachePartialDecoder,
     SyncChunkCacheTraits, SyncChunkCacheType,
@@ -15,7 +16,6 @@ use zarrs::array::{
     ElementOwned, FillValue, Indexer, IndexerError, data_type,
 };
 use zarrs_chunk_grid::IndexerIterator;
-use zarrs_codec::Resources;
 use zarrs_storage::store::MemoryStore;
 
 const SHAPE: [u64; 2] = [7, 9];

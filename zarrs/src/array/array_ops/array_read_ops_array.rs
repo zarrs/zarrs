@@ -1,7 +1,7 @@
+use crate::array::Resources;
 use inherent::inherent;
 use std::num::NonZeroU64;
 use std::sync::Arc;
-use zarrs_codec::Resources;
 
 use super::super::ArrayIndices;
 use super::super::array_bytes_internal::{FixedDecodeBuffers, merge_chunks};

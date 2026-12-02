@@ -645,10 +645,10 @@ mod tests {
     use super::*;
     use crate::array::codec::SyncBytesPartialDecoderTraits;
     use crate::array::codec::bytes_to_bytes::test_unbounded::TestUnboundedCodec;
-    use crate::array::{ArrayBytes, ArraySubset, ChunkShapeTraits, data_type};
+    use crate::array::{ArrayBytes, ArraySubset, ChunkShapeTraits, Resources, data_type};
     use zarrs_chunk_grid::Indexer;
     use zarrs_codec::{
-        BytesToBytesCodecTraits, CodecSpecificOptions, Resources, UnboundArrayToBytesCodecTraits,
+        BytesToBytesCodecTraits, CodecSpecificOptions, UnboundArrayToBytesCodecTraits,
     };
 
     /// Decode a shard index with a single entry, without index codecs.

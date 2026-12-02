@@ -8,12 +8,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use unsafe_cell_slice::UnsafeCellSlice;
 use zarrs::array::codec::{BytesCodec, CodecChain};
-use zarrs::array::{ArraySubset, Endianness, data_type};
+use zarrs::array::{ArraySubset, Endianness, Resources, data_type};
 use zarrs_codec::{
     ArrayBytes, ArrayBytesFixedDisjointView, ArrayBytesTarget, ArrayToBytesCodecTraits,
     BytesDecodeInput, BytesRepresentation, BytesToBytesCodecDecodeInto, BytesToBytesCodecTraits,
     CodecError, CodecMetadataOptions, CodecOptions, CodecSpecificOptions, CodecTraits,
-    ComputeResources, CowBytes, Resources, UnboundArrayToBytesCodecTraits,
+    ComputeResources, CowBytes, UnboundArrayToBytesCodecTraits,
 };
 use zarrs_data_type::FillValue;
 use zarrs_metadata::Configuration;

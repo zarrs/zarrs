@@ -2,6 +2,7 @@
 
 use std::ops::ControlFlow;
 
+use crate::array::Resources;
 #[cfg(feature = "async")]
 use futures::stream::{FuturesOrdered, FuturesUnordered, StreamExt};
 #[cfg(not(target_arch = "wasm32"))]
@@ -12,7 +13,7 @@ use zarrs_codec::plan::{
     ReadIntent, Reads, ResolvedRange, Task, TaskStep, TaskValue, WriteOp,
 };
 use zarrs_codec::stream::BytePayload;
-use zarrs_codec::{CodecError, CodecOptions, CowBytes, RecommendedConcurrency, Resources};
+use zarrs_codec::{CodecError, CodecOptions, CowBytes, RecommendedConcurrency};
 use zarrs_storage::byte_range::ByteRange;
 use zarrs_storage::{PartialReadOptions, WritePayload};
 
@@ -1228,7 +1229,7 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use crate::array::data_type;
+    use crate::array::{Resources, data_type};
     use smallvec::SmallVec;
     use zarrs_chunk_grid::ArraySubset;
     use zarrs_codec::plan::{
@@ -1236,7 +1237,7 @@ mod tests {
         Reads, StepHint, SubdividedTarget, Task, TaskValue,
     };
     use zarrs_codec::{
-        ArrayBytes, CodecError, CodecOptions, CowBytes, RecommendedConcurrency, Resources,
+        ArrayBytes, CodecError, CodecOptions, CowBytes, RecommendedConcurrency,
         decode_into_array_bytes_target,
     };
     use zarrs_storage::byte_range::ByteRange;

@@ -66,8 +66,8 @@ use super::{ArrayBytes, ArrayError};
 #[cfg(feature = "async")]
 use crate::array::codec::AsyncArrayPartialDecoderTraits;
 use crate::array::codec::SyncArrayPartialDecoderTraits;
-use crate::array::{ArrayIndices, Indexer};
-use zarrs_codec::{CodecOptions, Resources};
+use crate::array::{ArrayIndices, Indexer, Resources};
+use zarrs_codec::CodecOptions;
 
 use zarrs_storage::{Bytes, MaybeSend, MaybeSync};
 

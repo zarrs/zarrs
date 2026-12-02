@@ -17,6 +17,7 @@ use crate::array::codec::{
 };
 use crate::array::{
     ArrayBytes, BytesRepresentation, ChunkGrid, ChunkShape, CowBytes, DataType, FillValue,
+    Resources,
 };
 use zarrs_codec::plan::{
     ArrayToArrayDecodePlan, ArrayToArrayEncodePlan, ByteSource, DecodeRequest, MappedDecodeFn,
@@ -31,7 +32,7 @@ use zarrs_codec::{
     ArrayToBytesCodecSubchunkingTraits, ArrayToBytesCodecTraits, BytesDecodeInput,
     BytesDecodeSource, BytesToBytesCodecTraits, ChunkGridDecoded, ChunkGridDecodedRef,
     ChunkGridEncoded, Codec, CodecCreateError, CodecError, CodecMetadataOptions, CodecOptions,
-    CodecSpecificOptions, CodecTraits, ComputeResources, RecommendedConcurrency, Resources,
+    CodecSpecificOptions, CodecTraits, ComputeResources, RecommendedConcurrency,
     UnboundArrayToArrayCodecTraits, UnboundArrayToBytesCodecTraits, decode_into_array_bytes_target,
 };
 use zarrs_metadata::Configuration;

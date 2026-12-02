@@ -1,5 +1,6 @@
 use super::{ArrayError, ArrayOps, ArraySubsetTraits, Indexer, IntoArrayBytes, StorageError};
-use zarrs_codec::{CowBytes, Resources};
+use crate::array::Resources;
+use zarrs_codec::CowBytes;
 
 /// Synchronous array write operations.
 ///

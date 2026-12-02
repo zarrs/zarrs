@@ -226,10 +226,11 @@ pub type AsyncChunkCachePartialDecoder = AsyncChunkCache<AsyncChunkCacheTypePart
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    use crate::array::Resources;
     use crate::array::codec::{
         ArrayPartialDecoderNoSubchunkingTraits, CodecIoError, SyncArrayPartialDecoderTraits,
     };
-    use zarrs_codec::{ArrayBytes, CodecOptions, Resources};
+    use zarrs_codec::{ArrayBytes, CodecOptions};
     use zarrs_storage::Bytes;
 
     use super::*;

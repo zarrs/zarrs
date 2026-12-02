@@ -5,13 +5,14 @@ use std::num::NonZeroU64;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use crate::array::Resources;
 use zarrs_chunk_grid::{ChunkGrid, Indexer};
 use zarrs_codec::plan::{
     ByteSource, DecodeRequest, PartialEncodeRequest, PartialEncodeState, PartialWriteMode,
     PlanIndexer, PrepareDecode, PreparedDecoder, TaskTarget, TaskValue,
 };
 use zarrs_codec::{
-    ArrayBytes, ArrayBytesTarget, ArrayToBytesCodecTraits, CodecError, CodecOptions, Resources,
+    ArrayBytes, ArrayBytesTarget, ArrayToBytesCodecTraits, CodecError, CodecOptions,
 };
 use zarrs_data_type::DataType;
 use zarrs_metadata::ChunkShape;
@@ -557,6 +558,7 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+    use crate::array::Resources;
     use zarrs_chunk_grid::{ArraySubset, ChunkGrid};
     use zarrs_codec::plan::{
         ByteSource, DecodedDecoder, Outcome, PartialEncodeRequest, PartialEncodeState,
@@ -565,7 +567,7 @@ mod tests {
     use zarrs_codec::stream::BytePayload;
     use zarrs_codec::{
         ArrayBytes, ArrayCodecTraits, ArrayToBytesCodecTraits, BytesRepresentation, CodecError,
-        CodecOptions, ComputeResources, CowBytes, RecommendedConcurrency, Resources,
+        CodecOptions, ComputeResources, CowBytes, RecommendedConcurrency,
     };
     use zarrs_data_type::{DataType, FillValue};
     use zarrs_storage::byte_range::ByteRange;

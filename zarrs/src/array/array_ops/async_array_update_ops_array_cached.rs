@@ -1,6 +1,6 @@
+use crate::array::Resources;
 use inherent::inherent;
 use std::sync::Arc;
-use zarrs_codec::Resources;
 
 use super::array_update_ops_array_cached::CachedArrayPartialEncoder;
 use super::{

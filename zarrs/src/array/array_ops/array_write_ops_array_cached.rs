@@ -1,6 +1,7 @@
+use crate::array::Resources;
 use crate::array::cache::SyncArrayCache;
 use inherent::inherent;
-use zarrs_codec::{CowBytes, Resources};
+use zarrs_codec::CowBytes;
 
 use super::{
     ArrayCached, ArrayError, ArraySubsetTraits, Indexer, IntoArrayBytes, StorageError,

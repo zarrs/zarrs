@@ -1,7 +1,7 @@
+use crate::array::Resources;
 use inherent::inherent;
 use std::num::NonZeroU64;
 use std::sync::Arc;
-use zarrs_codec::Resources;
 
 use futures::{StreamExt, TryStreamExt};
 

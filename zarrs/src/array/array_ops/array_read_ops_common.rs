@@ -3,13 +3,13 @@ use std::num::NonZeroU64;
 use crate::IntoConcurrentLimitIterator;
 use crate::array::{
     Array, ArrayBytes, ArrayError, ArrayIndices, ArrayOps, ArraySubset, ArraySubsetTraits,
-    DataType, Indexer,
+    DataType, Indexer, Resources,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use rayon::iter::ParallelIterator;
 use zarrs_codec::{
     ArrayBytesTarget, ArrayToBytesCodecTraits, CodecError, CodecOptions, CowBytes,
-    InvalidNumberOfElementsError, Resources, copy_fill_value_into, decode_into_array_bytes_target,
+    InvalidNumberOfElementsError, copy_fill_value_into, decode_into_array_bytes_target,
 };
 use zarrs_storage::{Bytes, MaybeSend, MaybeSync};
 

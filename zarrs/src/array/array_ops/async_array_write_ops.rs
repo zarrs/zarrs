@@ -3,7 +3,8 @@ use super::SyncArrayWriteOps;
 use super::{
     ArrayError, ArrayOps, ArraySubsetTraits, Indexer, IntoArrayBytes, MaybeSend, StorageError,
 };
-use zarrs_codec::{CowBytes, Resources};
+use crate::array::Resources;
+use zarrs_codec::CowBytes;
 
 /// Asynchronous array write operations.
 ///

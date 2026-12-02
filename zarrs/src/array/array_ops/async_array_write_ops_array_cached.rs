@@ -1,5 +1,6 @@
+use crate::array::Resources;
 use inherent::inherent;
-use zarrs_codec::{CowBytes, Resources};
+use zarrs_codec::CowBytes;
 
 use super::{
     ArrayCached, ArrayError, ArraySubsetTraits, AsyncArrayWriteOps, AsyncWritableStorageTraits,
