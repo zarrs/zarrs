@@ -315,6 +315,38 @@ unsafe impl ChunkGridTraits for RegularBoundedChunkGrid {
             ))
         }
     }
+
+    fn exact_chunk_indices(
+        &self,
+        subset: &ArraySubset,
+    ) -> Result<Option<ArrayIndices>, IncompatibleDimensionalityError> {
+        if subset.dimensionality() != self.dimensionality() {
+            return Err(IncompatibleDimensionalityError::new(
+                subset.dimensionality(),
+                self.dimensionality(),
+            ));
+        }
+        if subset.is_empty() {
+            return Ok(None);
+        }
+        let mut indices = ArrayIndices::with_capacity(self.dimensionality());
+        for (&start, &size, &chunk_size, &array_size) in izip!(
+            subset.start(),
+            subset.shape(),
+            self.chunk_shape.as_slice(),
+            &self.array_shape
+        ) {
+            let chunk_size = chunk_size.get();
+            if start >= array_size
+                || start % chunk_size != 0
+                || size != (array_size - start).min(chunk_size)
+            {
+                return Ok(None);
+            }
+            indices.push(start / chunk_size);
+        }
+        Ok(Some(indices))
+    }
 }
 
 #[cfg(test)]

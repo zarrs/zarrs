@@ -74,7 +74,7 @@ pub use zarrs_metadata_ext::chunk_grid::rectilinear::{
 };
 
 use crate::array::{
-    ArrayIndices, ArrayShape, ChunkShape, IncompatibleDimensionError,
+    ArrayIndices, ArrayShape, ArraySubset, ChunkShape, IncompatibleDimensionError,
     IncompatibleDimensionalityError,
 };
 
@@ -443,6 +443,52 @@ unsafe impl ChunkGridTraits for RectilinearChunkGrid {
                         }
                 },
             )
+    }
+
+    fn exact_chunk_indices(
+        &self,
+        subset: &ArraySubset,
+    ) -> Result<Option<ArrayIndices>, IncompatibleDimensionalityError> {
+        if subset.dimensionality() != self.dimensionality() {
+            return Err(IncompatibleDimensionalityError::new(
+                subset.dimensionality(),
+                self.dimensionality(),
+            ));
+        }
+        if subset.is_empty() || self.array_shape.contains(&0) {
+            return Ok(None);
+        }
+        let mut indices = ArrayIndices::with_capacity(self.dimensionality());
+        for (&start, &size, &array_size, chunk_dim) in itertools::izip!(
+            subset.start(),
+            subset.shape(),
+            &self.array_shape,
+            &self.chunks
+        ) {
+            if start.checked_add(size).is_none_or(|end| end > array_size) {
+                return Ok(None);
+            }
+            let chunk_index = match chunk_dim {
+                RectilinearChunkGridDimension::Fixed(chunk_size) => {
+                    let chunk_size = chunk_size.get();
+                    if size != chunk_size || start % chunk_size != 0 {
+                        return Ok(None);
+                    }
+                    start / chunk_size
+                }
+                RectilinearChunkGridDimension::Varying(offsets_sizes) => {
+                    let Ok(idx) = offsets_sizes.binary_search_by_key(&start, |os| os.offset) else {
+                        return Ok(None);
+                    };
+                    if offsets_sizes[idx].size.get() != size {
+                        return Ok(None);
+                    }
+                    idx as u64
+                }
+            };
+            indices.push(chunk_index);
+        }
+        Ok(Some(indices))
     }
 }
 

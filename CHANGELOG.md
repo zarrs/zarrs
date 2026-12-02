@@ -340,7 +340,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Chunk grids
 
-`zarrs_chunk_grid` 0.5.1 → 0.6.0 (**Breaking**): inline `ArrayIndices`/`ArraySubset` (≤4 dimensions); `ChunkGridCreateError`; `Indexer::validate`; zero-sized dimensions are no longer _unlimited_
+`zarrs_chunk_grid` 0.5.1 → 0.6.0 (**Breaking**): inline `ArrayIndices`/`ArraySubset` (≤4 dimensions); `ChunkGridCreateError`; `Indexer::validate`; exact subset-to-chunk lookup; zero-sized dimensions are no longer _unlimited_
 
 - Add `ContiguousLinearisedIndices::new_strided` for arbitrary element strides, returning `StridedIndicesError` on element-count or index overflow
 - **Breaking**: `ArrayIndices` holds up to four indices inline, so chunk grid lookups, chunk cache keys and the indices of planned chunks do not allocate

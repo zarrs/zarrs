@@ -4,7 +4,7 @@ use std::num::NonZeroU64;
 use thiserror::Error;
 
 use crate::array::{
-    ArrayIndices, ArrayShape, ChunkShape, IncompatibleDimensionError,
+    ArrayIndices, ArrayShape, ArraySubset, ChunkShape, IncompatibleDimensionError,
     IncompatibleDimensionalityError,
 };
 use zarrs_chunk_grid::{ChunkGrid, ChunkGridCreateError, ChunkGridTraits};
@@ -334,6 +334,57 @@ unsafe impl ChunkGridTraits for RepeatChunkGrid {
         };
         self.inner_chunk_grid
             .chunk_element_indices(&local_array_indices)
+    }
+
+    fn exact_chunk_indices(
+        &self,
+        subset: &ArraySubset,
+    ) -> Result<Option<ArrayIndices>, IncompatibleDimensionalityError> {
+        self.check_dimensionality(subset.dimensionality())?;
+        if subset.is_empty() || self.has_zero_sized_dimension() {
+            return Ok(None);
+        }
+        let mut repeat_indices = ArrayIndices::with_capacity(self.dimensionality());
+        let mut local_start = ArrayIndices::with_capacity(self.dimensionality());
+        for (&start, &size, &tile_size, &array_size) in itertools::izip!(
+            subset.start(),
+            subset.shape(),
+            &self.shape,
+            &self.array_shape
+        ) {
+            if tile_size == 0 || start.checked_add(size).is_none_or(|end| end > array_size) {
+                return Ok(None);
+            }
+            let repeat_index = start / tile_size;
+            let start_in_tile = start % tile_size;
+            if start_in_tile
+                .checked_add(size)
+                .is_none_or(|end| end > tile_size)
+            {
+                return Ok(None);
+            }
+            repeat_indices.push(repeat_index);
+            local_start.push(start_in_tile);
+        }
+        let Ok(local_subset) = ArraySubset::new_with_start_shape(&local_start, subset.shape())
+        else {
+            return Ok(None);
+        };
+        let Some(inner_chunk_indices) = self.inner_chunk_grid.exact_chunk_indices(&local_subset)?
+        else {
+            return Ok(None);
+        };
+        Ok(Some(
+            itertools::izip!(
+                repeat_indices,
+                inner_chunk_indices,
+                self.inner_chunk_grid.grid_shape()
+            )
+            .map(|(repeat_index, inner_chunk_index, inner_grid_shape)| {
+                repeat_index * inner_grid_shape + inner_chunk_index
+            })
+            .collect(),
+        ))
     }
 }
 
