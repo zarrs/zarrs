@@ -15,9 +15,11 @@ use zarrs::array::storage_transformer::{
     StorageTransformerPlugin, StorageTransformerTraits, SyncStorageTransformerTraits,
 };
 use zarrs::array::{
-    Array, ArrayBuilder, ArrayBytes, ArrayError, ArraySubset, ArrayToBytesCodecTraits,
-    CodecOptions, CodecSpecificOptions, CowBytes, ElementOrder, Resources, SyncChunkWriter,
-    data_type,
+    Array, ArrayBuilder, ArrayBytes, ArrayError, ArraySubset, ArrayToBytesCodecSubchunkingTraits,
+    ArrayToBytesCodecTraits, BytesRepresentation, ChunkShape, CodecCreateError, CodecError,
+    CodecMetadataOptions, CodecOptions, CodecSpecificOptions, CodecTraits, ComputeResources,
+    CowBytes, DataType, ElementOrder, EncodedSubchunk, FillValue, RecommendedConcurrency,
+    Resources, SyncChunkWriter, UnboundArrayToBytesCodecTraits, data_type,
 };
 use zarrs::metadata::Configuration;
 use zarrs::metadata::v3::MetadataV3;
@@ -1760,4 +1762,377 @@ mod async_tests {
         assert_eq!(decoded[0], 321);
         assert_eq!(decoded[2], 7);
     }
+
+    #[tokio::test]
+    async fn async_chunk_writer_write_encoded_subchunk() {
+        let dir = tempfile::tempdir().unwrap();
+        let sync_store = Arc::new(FilesystemStore::new(dir.path()).unwrap());
+        let fs_store = Arc::new(SyncToAsyncStorageAdapter::new(
+            sync_store,
+            TokioSpawnBlocking,
+        ));
+        let mem_store = Arc::new(MemoryStore::default());
+        let resources = Resources::default();
+
+        for location in [ShardingIndexLocation::End, ShardingIndexLocation::Start] {
+            let source = build_sharded_array(
+                mem_store.clone(),
+                vec![4, 6],
+                vec![4, 6],
+                vec![2, 3],
+                location,
+                SubchunkWriteOrder::C,
+                false,
+            );
+            let data: Vec<u16> = (1..=24).collect();
+            source
+                .async_store_chunk(&[0, 0], &data, &resources)
+                .await
+                .unwrap();
+
+            for use_fs in [false, true] {
+                let target_path = format!("/async_enc_{location:?}_{use_fs}");
+                let mut builder =
+                    ArrayBuilder::new(vec![4, 6], vec![4, 6], data_type::uint16(), 7u16);
+                let mut sharding = ShardingCodecBuilder::new(
+                    vec![NonZeroU64::new(2).unwrap(), NonZeroU64::new(3).unwrap()],
+                    &data_type::uint16(),
+                );
+                sharding
+                    .index_location(location)
+                    .array_to_bytes_codec(Arc::new(BytesCodec::little()));
+                builder.array_to_bytes_codec(sharding.build_arc());
+
+                macro_rules! run_case {
+                    ($store:expr) => {{
+                        let target = builder.build($store, &target_path).unwrap();
+                        let mut writer = target.async_chunk_writer(&[0, 0]).await.unwrap();
+                        for idx in [[0, 0], [0, 1], [1, 0], [1, 1]] {
+                            let encoded = source
+                                .async_retrieve_encoded_subchunk(&idx, &resources)
+                                .await
+                                .unwrap()
+                                .unwrap();
+                            writer.write_encoded_subchunk(&idx, &encoded).await.unwrap();
+                        }
+                        // Duplicate rejected without poisoning writer
+                        let dup = source
+                            .async_retrieve_encoded_subchunk(&[0, 0], &resources)
+                            .await
+                            .unwrap()
+                            .unwrap();
+                        assert!(writer.write_encoded_subchunk(&[0, 0], &dup).await.is_err());
+                        writer.finish(&resources).await.unwrap();
+
+                        let got: Vec<u16> = target
+                            .async_retrieve_chunk(&[0, 0], &resources)
+                            .await
+                            .unwrap();
+                        assert_eq!(got, data);
+                    }};
+                }
+
+                if use_fs {
+                    run_case!(fs_store.clone());
+                } else {
+                    run_case!(mem_store.clone());
+                }
+            }
+        }
+    }
+}
+
+/// Format-private test codec whose [`zarrs_codec::stream::IncrementalEncoder`] does not support
+/// pre-encoded Zarr subchunk passthrough.
+#[derive(Debug)]
+struct FormatPrivateCodec;
+
+#[derive(Debug)]
+struct FormatPrivateCodecBound {
+    data_type: DataType,
+    fill_value: Option<FillValue>,
+}
+
+#[derive(Debug)]
+struct FormatPrivateIncrementalEncoder;
+
+zarrs_plugin::impl_extension_aliases!(FormatPrivateCodec, v3: "zarrs.test.format_private");
+
+impl CodecTraits for FormatPrivateCodec {
+    fn configuration(
+        &self,
+        _version: zarrs_plugin::ZarrVersion,
+        _options: &CodecMetadataOptions,
+    ) -> Option<Configuration> {
+        Some(Configuration::default())
+    }
+}
+
+impl UnboundArrayToBytesCodecTraits for FormatPrivateCodec {
+    fn into_dyn(self: Arc<Self>) -> Arc<dyn UnboundArrayToBytesCodecTraits> {
+        self
+    }
+
+    fn with_context(
+        &self,
+        data_type: DataType,
+        fill_value: Option<FillValue>,
+        _codec_specific_options: &CodecSpecificOptions,
+    ) -> Result<Arc<dyn ArrayToBytesCodecTraits>, CodecCreateError> {
+        Ok(Arc::new(FormatPrivateCodecBound {
+            data_type,
+            fill_value,
+        }))
+    }
+}
+
+impl zarrs_codec::ArrayCodecTraits for FormatPrivateCodecBound {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn data_type(&self) -> &DataType {
+        &self.data_type
+    }
+
+    fn fill_value(&self) -> Option<&FillValue> {
+        self.fill_value.as_ref()
+    }
+
+    fn recommended_concurrency(
+        &self,
+        _shape: &[NonZeroU64],
+    ) -> Result<RecommendedConcurrency, CodecError> {
+        Ok(RecommendedConcurrency::new_maximum(1))
+    }
+}
+
+impl ArrayToBytesCodecTraits for FormatPrivateCodecBound {
+    fn into_dyn(self: Arc<Self>) -> Arc<dyn ArrayToBytesCodecTraits> {
+        self
+    }
+
+    fn encoded_representation(
+        &self,
+        _shape: &[NonZeroU64],
+    ) -> Result<BytesRepresentation, CodecError> {
+        Ok(BytesRepresentation::UnboundedSize)
+    }
+
+    fn encode<'a>(
+        &self,
+        _bytes: ArrayBytes<'a>,
+        _shape: &[NonZeroU64],
+        _options: &CodecOptions,
+        _resources: &ComputeResources,
+    ) -> Result<CowBytes<'a>, CodecError> {
+        Ok(CowBytes::new())
+    }
+
+    fn decode<'a>(
+        &self,
+        _bytes: CowBytes<'a>,
+        _shape: &[NonZeroU64],
+        _options: &CodecOptions,
+        _resources: &ComputeResources,
+    ) -> Result<ArrayBytes<'a>, CodecError> {
+        Ok(ArrayBytes::new_flen(Vec::new()))
+    }
+
+    fn create_incremental_encoder(
+        self: Arc<Self>,
+        _shape: &[NonZeroU64],
+        _capabilities: zarrs_codec::stream::StreamCapabilities,
+        _options: &CodecOptions,
+    ) -> Result<Option<Box<dyn zarrs_codec::stream::IncrementalEncoder>>, CodecError> {
+        Ok(Some(Box::new(FormatPrivateIncrementalEncoder)))
+    }
+}
+
+impl zarrs_codec::stream::IncrementalEncoder for FormatPrivateIncrementalEncoder {
+    fn subchunk_shape(&self, _subchunk_indices: &[u64]) -> Result<ChunkShape, CodecError> {
+        Ok(vec![NonZeroU64::new(2).unwrap()])
+    }
+
+    fn encode_subchunk(
+        &self,
+        _subchunk_indices: &[u64],
+        _bytes: ArrayBytes<'_>,
+        _resources: &ComputeResources,
+    ) -> Result<Option<zarrs_codec::stream::BytePayload<'static>>, CodecError> {
+        Ok(None)
+    }
+
+    fn record_subchunk(
+        &mut self,
+        _subchunk_indices: &[u64],
+        _span: Option<(u64, u64)>,
+    ) -> Result<(), CodecError> {
+        Ok(())
+    }
+
+    fn finish(
+        self: Box<Self>,
+        _resources: &ComputeResources,
+    ) -> Result<zarrs_codec::stream::StreamEnd<'static>, CodecError> {
+        Ok(zarrs_codec::stream::StreamEnd::erase())
+    }
+}
+
+#[test]
+fn sync_chunk_writer_write_encoded_subchunk_and_validation() {
+    let dir = tempfile::tempdir().unwrap();
+    let fs_store = Arc::new(FilesystemStore::new(dir.path()).unwrap());
+    let resources = Resources::default();
+    let options = CodecOptions::default();
+    let compute = ComputeResources::default();
+    let nz = |v: u64| NonZeroU64::new(v).unwrap();
+
+    for location in [ShardingIndexLocation::End, ShardingIndexLocation::Start] {
+        let mem = Arc::new(MemoryStore::default());
+        let source = build_sharded_array(
+            mem.clone(),
+            vec![4, 6],
+            vec![4, 6],
+            vec![2, 3],
+            location,
+            SubchunkWriteOrder::C,
+            false,
+        );
+        let data: Vec<u16> = (1..=24).collect();
+        source.store_chunk(&[0, 0], &data, &resources).unwrap();
+
+        let chain = source
+            .codecs()
+            .with_context(
+                data_type::uint16(),
+                Some(FillValue::from(7u16)),
+                &CodecSpecificOptions::default(),
+            )
+            .unwrap();
+
+        // Mix pre-encoded subchunks from retrieve_encoded_subchunk, encode_subchunk, and normal
+        // write_subchunk on both buffered (MemoryStore) and multipart (FilesystemStore) sinks.
+        for use_fs in [false, true] {
+            let mut builder = ArrayBuilder::new(vec![4, 6], vec![4, 6], data_type::uint16(), 7u16);
+            let mut sharding = ShardingCodecBuilder::new(vec![nz(2), nz(3)], &data_type::uint16());
+            sharding
+                .index_location(location)
+                .array_to_bytes_codec(Arc::new(BytesCodec::little()));
+            builder.array_to_bytes_codec(sharding.build_arc());
+
+            macro_rules! verify_sink {
+                ($store:expr, $path:expr) => {{
+                    let target = builder.build($store, $path).unwrap();
+                    let mut writer = target.chunk_writer(&[0, 0]).unwrap();
+
+                    // [0, 0]: from retrieve_encoded_subchunk
+                    let enc00 = source
+                        .retrieve_encoded_subchunk(&[0, 0], &resources)
+                        .unwrap()
+                        .unwrap();
+
+                    // Validation failures must error cleanly before opening multipart or poisoning
+                    // Same byte length (12) but transposed shape [3, 2] instead of [2, 3]
+                    let wrong_shape =
+                        EncodedSubchunk::new(enc00.bytes().clone(), vec![nz(3), nz(2)]);
+                    assert!(
+                        writer
+                            .write_encoded_subchunk(&[0, 0], &wrong_shape)
+                            .is_err()
+                    );
+                    let wrong_size =
+                        EncodedSubchunk::new(Bytes::from_static(&[1, 2]), vec![nz(2), nz(3)]);
+                    assert!(writer.write_encoded_subchunk(&[0, 0], &wrong_size).is_err());
+                    assert!(writer.write_encoded_subchunk(&[2, 0], &enc00).is_err());
+                    assert!(writer.write_encoded_subchunk(&[0], &enc00).is_err());
+
+                    // Valid writes still succeed after validation errors
+                    writer.write_encoded_subchunk(&[0, 0], &enc00).unwrap();
+                    // Duplicate rejected
+                    assert!(writer.write_encoded_subchunk(&[0, 0], &enc00).is_err());
+
+                    // [0, 1]: encoded via ArrayToBytesCodecSubchunkingTraits::encode_subchunk
+                    let sub01: Vec<u16> = source.retrieve_subchunk(&[0, 1], &resources).unwrap();
+                    let enc01 = chain
+                        .encode_subchunk(
+                            0,
+                            &[nz(4), nz(6)],
+                            &ArraySubset::new_with_ranges(&[0..2, 3..6]),
+                            ArrayBytes::new_flen(bytemuck::cast_slice::<_, u8>(&sub01).to_vec()),
+                            &options,
+                            &compute,
+                        )
+                        .unwrap();
+                    writer.write_encoded_subchunk(&[0, 1], &enc01).unwrap();
+
+                    // [1, 0]: written via regular write_subchunk
+                    let sub10: Vec<u16> = source.retrieve_subchunk(&[1, 0], &resources).unwrap();
+                    writer.write_subchunk(&[1, 0], sub10, &resources).unwrap();
+
+                    // [1, 1]: via retrieve_encoded_subchunk
+                    let enc11 = source
+                        .retrieve_encoded_subchunk(&[1, 1], &resources)
+                        .unwrap()
+                        .unwrap();
+                    assert_eq!(enc11.shape(), &[nz(2), nz(3)]);
+                    writer.write_encoded_subchunk(&[1, 1], &enc11).unwrap();
+
+                    writer.finish(&resources).unwrap();
+
+                    let got: Vec<u16> = target.retrieve_chunk(&[0, 0], &resources).unwrap();
+                    assert_eq!(got, data);
+                }};
+            }
+
+            let path = format!("/sync_enc_{location:?}_{use_fs}");
+            if use_fs {
+                verify_sink!(fs_store.clone(), &path);
+            } else {
+                verify_sink!(mem.clone(), &path);
+            }
+        }
+    }
+
+    // Validation error before any valid write must not open a multipart upload
+    let mock = Arc::new(MockMultipartStore::new(
+        WriteHints::default().with_multipart(
+            MultipartCapabilities::default()
+                .with_supported(true)
+                .with_patch(MultipartPatch::Anywhere),
+        ),
+    ));
+    let array = build_sharded_array(
+        mock.clone(),
+        vec![4, 4],
+        vec![4, 4],
+        vec![2, 2],
+        ShardingIndexLocation::End,
+        SubchunkWriteOrder::C,
+        false,
+    );
+    let mut writer = array.chunk_writer(&[0, 0]).unwrap();
+    let bad = EncodedSubchunk::new(Bytes::from_static(&[0; 8]), vec![nz(3), nz(2)]);
+    assert!(writer.write_encoded_subchunk(&[0, 0], &bad).is_err());
+    assert_eq!(
+        mock.counters().set_multipart_calls.load(Ordering::SeqCst),
+        0
+    );
+    writer.abort().unwrap();
+
+    // Format-private IncrementalEncoder returns CodecError::UnsupportedEncodedSubchunk
+    let mut builder = ArrayBuilder::new(vec![4], vec![4], data_type::uint8(), 0u8);
+    builder.array_to_bytes_codec(Arc::new(FormatPrivateCodec));
+    let private_array = builder
+        .build(Arc::new(MemoryStore::default()), "/private")
+        .unwrap();
+    let mut writer = private_array.chunk_writer(&[0]).unwrap();
+    let dummy = EncodedSubchunk::new(Bytes::from_static(&[1, 2]), vec![nz(2)]);
+    assert!(matches!(
+        writer.write_encoded_subchunk(&[0], &dummy),
+        Err(ArrayError::CodecError(
+            CodecError::UnsupportedEncodedSubchunk
+        ))
+    ));
+    writer.abort().unwrap();
 }

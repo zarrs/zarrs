@@ -9,7 +9,8 @@ use zarrs_codec::stream::{
     BytePayload, IncrementalEncoder, PatchSupport, StreamCapabilities, StreamEnd,
 };
 use zarrs_codec::{
-    ArrayBytes, ArrayToBytesCodecTraits, CodecError, CodecOptions, CowBytes, RecommendedConcurrency,
+    ArrayBytes, ArrayToBytesCodecTraits, CodecError, CodecOptions, CowBytes, EncodedSubchunk,
+    RecommendedConcurrency,
 };
 use zarrs_metadata::ChunkShape;
 #[cfg(feature = "async")]
@@ -528,6 +529,41 @@ impl SyncChunkWriter {
         self.append_encoded(subchunk_indices, encoded)
     }
 
+    /// Append a pre-encoded level-0 subchunk at `subchunk_indices` without re-encoding.
+    ///
+    /// The encoded payload is validated via [`IncrementalEncoder::validate_encoded_subchunk`]
+    /// before any storage I/O (checking index bounds, duplicate writes, encoded shape, and
+    /// fixed/bounded encoded size). The caller must ensure that `encoded` was produced with a
+    /// compatible subchunk codec (for example, via
+    /// [`SyncArrayReadOps::retrieve_encoded_subchunk`](crate::array::SyncArrayReadOps::retrieve_encoded_subchunk)
+    /// or [`ArrayToBytesCodecSubchunkingTraits::encode_subchunk`](zarrs_codec::ArrayToBytesCodecSubchunkingTraits::encode_subchunk)).
+    ///
+    /// # Errors
+    /// Returns [`ArrayError::CodecError`] with [`CodecError::UnsupportedEncodedSubchunk`] if the
+    /// codec does not support pre-encoded subchunk passthrough, or an [`ArrayError`] if
+    /// `subchunk_indices` is invalid or already written, `encoded` fails validation, or storage
+    /// I/O fails.
+    pub fn write_encoded_subchunk(
+        &mut self,
+        subchunk_indices: &[u64],
+        encoded: &EncodedSubchunk,
+    ) -> Result<(), ArrayError> {
+        if matches!(self.sink, SyncChunkWriterSink::Failed) {
+            return Err(ArrayError::Other(
+                "chunk writer failed after a previous I/O error".to_string(),
+            ));
+        }
+        self.core
+            .encoder
+            .validate_encoded_subchunk(subchunk_indices, encoded)?;
+        self.append_encoded(
+            subchunk_indices,
+            Some(BytePayload::Single(CowBytes::Shared(
+                encoded.bytes().clone(),
+            ))),
+        )
+    }
+
     /// Encode a batch of level-0 subchunks in parallel and append them in input order.
     ///
     /// Compute concurrency is split between subchunks in the batch and the inner codec according
@@ -872,6 +908,42 @@ impl AsyncChunkWriter {
             .core
             .encode_subchunk(subchunk_indices, subchunk_data, resources)?;
         self.append_encoded(subchunk_indices, encoded).await
+    }
+
+    /// Append a pre-encoded level-0 subchunk at `subchunk_indices` without re-encoding.
+    ///
+    /// The encoded payload is validated via [`IncrementalEncoder::validate_encoded_subchunk`]
+    /// before any storage I/O (checking index bounds, duplicate writes, encoded shape, and
+    /// fixed/bounded encoded size). The caller must ensure that `encoded` was produced with a
+    /// compatible subchunk codec (for example, via
+    /// [`AsyncArrayReadOps::async_retrieve_encoded_subchunk`](crate::array::AsyncArrayReadOps::async_retrieve_encoded_subchunk)
+    /// or [`ArrayToBytesCodecSubchunkingTraits::encode_subchunk`](zarrs_codec::ArrayToBytesCodecSubchunkingTraits::encode_subchunk)).
+    ///
+    /// # Errors
+    /// Returns [`ArrayError::CodecError`] with [`CodecError::UnsupportedEncodedSubchunk`] if the
+    /// codec does not support pre-encoded subchunk passthrough, or an [`ArrayError`] if
+    /// `subchunk_indices` is invalid or already written, `encoded` fails validation, or storage
+    /// I/O fails.
+    pub async fn write_encoded_subchunk(
+        &mut self,
+        subchunk_indices: &[u64],
+        encoded: &EncodedSubchunk,
+    ) -> Result<(), ArrayError> {
+        if matches!(self.sink, AsyncChunkWriterSink::Failed) {
+            return Err(ArrayError::Other(
+                "chunk writer failed after a previous I/O error".to_string(),
+            ));
+        }
+        self.core
+            .encoder
+            .validate_encoded_subchunk(subchunk_indices, encoded)?;
+        self.append_encoded(
+            subchunk_indices,
+            Some(BytePayload::Single(CowBytes::Shared(
+                encoded.bytes().clone(),
+            ))),
+        )
+        .await
     }
 
     /// Encode a batch of level-0 subchunks in parallel and append them in input order.

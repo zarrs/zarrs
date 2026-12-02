@@ -5,6 +5,7 @@ use maybe_send_sync::{MaybeSend, MaybeSync};
 use zarrs_chunk_grid::{ArrayIndices, ArraySubset};
 use zarrs_metadata::ChunkShape;
 
+use crate::plan::EncodedSubchunk;
 use crate::{ArrayBytes, CodecError, ComputeResources, CowBytes, RecommendedConcurrency};
 
 /// A zero-copy byte payload: either a single contiguous buffer or a list of non-contiguous parts.
@@ -296,6 +297,26 @@ pub trait IncrementalEncoder: core::fmt::Debug + MaybeSend + MaybeSync {
         bytes: ArrayBytes<'_>,
         resources: &ComputeResources,
     ) -> Result<Option<BytePayload<'static>>, CodecError>;
+
+    /// Validate a pre-encoded subchunk before appending its raw bytes at `subchunk_indices`.
+    ///
+    /// Codecs whose subchunk payload format is private rather than exposed as standalone
+    /// [`EncodedSubchunk`] values leave the default implementation, which returns
+    /// [`CodecError::UnsupportedEncodedSubchunk`].
+    ///
+    /// # Errors
+    /// Returns [`CodecError::UnsupportedEncodedSubchunk`] if pre-encoded subchunk passthrough is
+    /// unsupported, or a [`CodecError`] if `subchunk_indices` is invalid or already recorded,
+    /// `encoded.shape()` does not match the expected encoded subchunk shape, or `encoded.bytes()`
+    /// violates the subchunk codec's encoded representation.
+    #[allow(unused_variables)]
+    fn validate_encoded_subchunk(
+        &self,
+        subchunk_indices: &[u64],
+        encoded: &EncodedSubchunk,
+    ) -> Result<(), CodecError> {
+        Err(CodecError::UnsupportedEncodedSubchunk)
+    }
 
     /// Record a subchunk in the in-memory container index.
     ///

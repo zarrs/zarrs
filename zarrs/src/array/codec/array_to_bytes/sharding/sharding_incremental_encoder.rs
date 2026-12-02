@@ -8,13 +8,16 @@ use zarrs_codec::stream::{
     BytePayload, IncrementalEncoder, PlannedSubchunk, StreamCapabilities, StreamEnd, SubchunkPlan,
 };
 use zarrs_codec::{
-    ArrayBytes, ArrayCodecTraits, CodecError, CodecOptions, ComputeResources,
+    ArrayBytes, ArrayCodecTraits, CodecError, CodecOptions, ComputeResources, EncodedSubchunk,
     RecommendedConcurrency,
 };
 use zarrs_metadata::ChunkShape;
 
 use super::sharding_codec::{ShardingCodecBound, subchunk_order_iterator};
-use super::{ShardingIndexLocation, SubchunkWriteOrder, shard_index_out_of_bounds};
+use super::{
+    ShardingIndexLocation, SubchunkWriteOrder, shard_index_out_of_bounds,
+    validate_subchunk_encoded_size,
+};
 use crate::array::ChunkShapeTraits;
 use crate::array::chunk_grid::RegularBoundedChunkGrid;
 
@@ -225,6 +228,32 @@ impl IncrementalEncoder for ShardingIncrementalEncoder {
             self.codec
                 .encode_subchunk_bytes(bytes, subchunk_shape, &self.options, resources)?;
         Ok(encoded.map(|bytes| BytePayload::Single(bytes.into_static())))
+    }
+
+    fn validate_encoded_subchunk(
+        &self,
+        subchunk_indices: &[u64],
+        encoded: &EncodedSubchunk,
+    ) -> Result<(), CodecError> {
+        let idx = self.ravel_subchunk_indices(subchunk_indices)?;
+        if self.recorded[idx] {
+            return Err(CodecError::Other(format!(
+                "subchunk {subchunk_indices:?} has already been written"
+            )));
+        }
+        let expected_shape = self.subchunk_shape(subchunk_indices)?;
+        if encoded.shape() != expected_shape.as_slice() {
+            return Err(CodecError::Other(format!(
+                "encoded subchunk shape {:?} does not match expected subchunk shape {expected_shape:?}",
+                encoded.shape(),
+            )));
+        }
+        validate_subchunk_encoded_size(
+            &self.codec.inner_codecs,
+            &expected_shape,
+            encoded.bytes().len() as u64,
+        )?;
+        Ok(())
     }
 
     fn record_subchunk(

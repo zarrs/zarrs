@@ -63,7 +63,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Generic `[async_]store_*` methods interpret flat inputs (`Vec`, slices, `ArrayBytes`) in the configured order, while `ndarray` and `Tensor` inputs use their own layout
   - With `ElementOrder::F`, fixed-length reads decode directly into column-major output (zero-copy through `transpose` chains such as Zarr V2 `"order": "F"`), variable-length reads reorder after decoding, and multi-chunk stores gather each chunk directly
   - `*_into` methods are unaffected, as the output target specifies its own layout
-- Add `Array::{chunk_writer, async_chunk_writer}` and `{Sync, Async}ChunkWriter` for incremental streaming chunk writes with lazy multipart opening and buffered fallback
+- Add `Array::{chunk_writer, async_chunk_writer}` and `{Sync, Async}ChunkWriter` (including `write_encoded_subchunk`) for incremental streaming chunk writes with lazy multipart opening and buffered fallback
 - **Breaking**: Rename `retrieve_chunk_subset` to `retrieve_partial_chunk` and `store_chunk_subset` to `store_partial_chunk`, including async and `_into` variants, which accept `&dyn Indexer`
 - **Breaking**: Rename `ArrayBytesDecodeIntoTarget` to `ArrayBytesTarget`, and `{Sync,Async}ArrayReadOps::[async_]retrieve_{chunk,partial_chunk,array_subset}_into` take `&mut ArrayBytesTarget`
 - **Breaking**: `{Sync,Async}ArrayWriteOps::erase_chunks` and `{Sync,Async}ArrayReadOps::retrieve_encoded_chunks` accept `&dyn Indexer`, validate the chunks against the chunk grid, and return an `ArrayError` instead of a `StorageError`, as do `erase_chunk` and `retrieve_encoded_chunk`
