@@ -1,12 +1,32 @@
-use super::{ArrayError, ArrayOps, ArraySubsetTraits, Indexer, IntoArrayBytes, StorageError};
-use zarrs_codec::{CowBytes, Resources};
+use ambisync::ambisync;
+use zarrs_codec::CowBytes;
 
-/// Synchronous array write operations.
+#[cfg(feature = "async")]
+use super::MaybeSend;
+use super::{ArrayError, ArrayOps, ArraySubsetTraits, Indexer, IntoArrayBytes, StorageError};
+use crate::array::Resources;
+
+#[ambisync(
+    sync(
+        declaration {
+            /// Synchronous array write operations.
+            ///
+            /// These operations encode with the array's [`codec_options`](ArrayOps::codec_options) and write
+            /// metadata according to its [`metadata_options`](ArrayOps::metadata_options) and
+            /// [`metadata_erase_version`](ArrayOps::metadata_erase_version).
+            pub trait SyncArrayWriteOps: ArrayOps {}
+        },
+        fns("async_{}"),
+        types("Async{} => Sync{}")
+    ),
+    async(feature = "async")
+)]
+/// Asynchronous array write operations.
 ///
 /// These operations encode with the array's [`codec_options`](ArrayOps::codec_options) and write
 /// metadata according to its [`metadata_options`](ArrayOps::metadata_options) and
 /// [`metadata_erase_version`](ArrayOps::metadata_erase_version).
-pub trait SyncArrayWriteOps: ArrayOps {
+pub trait AsyncArrayWriteOps: ArrayOps {
     /// Store the array metadata.
     ///
     /// The metadata is created with [`ArrayOps::metadata_opt`] and stored through the storage
@@ -14,7 +34,7 @@ pub trait SyncArrayWriteOps: ArrayOps {
     ///
     /// # Errors
     /// Returns [`StorageError`] if there is an underlying store error.
-    fn store_metadata(&self) -> Result<(), StorageError>;
+    async fn async_store_metadata(&self) -> Result<(), StorageError>;
 
     /// Erase the array metadata.
     ///
@@ -23,7 +43,7 @@ pub trait SyncArrayWriteOps: ArrayOps {
     ///
     /// # Errors
     /// Returns a [`StorageError`] if there is an underlying store error.
-    fn erase_metadata(&self) -> Result<(), StorageError>;
+    async fn async_erase_metadata(&self) -> Result<(), StorageError>;
 
     /// Encode `chunk_data` and store at `chunk_indices`.
     ///
@@ -35,7 +55,10 @@ pub trait SyncArrayWriteOps: ArrayOps {
     ///  - the length of `chunk_data` is not equal to the expected length (the product of the number of elements in the chunk and the data type size in bytes),
     ///  - there is a codec encoding error, or
     ///  - an underlying store error.
-    fn store_chunk<'a, T: IntoArrayBytes<'a>>(
+    async fn async_store_chunk<
+        'a,
+        #[sync_bounds(IntoArrayBytes<'a>)] T: IntoArrayBytes<'a> + MaybeSend,
+    >(
         &self,
         chunk_indices: &[u64],
         chunk_data: T,
@@ -52,7 +75,10 @@ pub trait SyncArrayWriteOps: ArrayOps {
     ///  - the length of `chunks_data` is not equal to the expected length (the product of the number of elements in the chunks and the data type size in bytes),
     ///  - there is a codec encoding error, or
     ///  - an underlying store error.
-    fn store_chunks<'a, T: IntoArrayBytes<'a>>(
+    async fn async_store_chunks<
+        'a,
+        #[sync_bounds(IntoArrayBytes<'a>)] T: IntoArrayBytes<'a> + MaybeSend,
+    >(
         &self,
         chunks: &dyn ArraySubsetTraits,
         chunks_data: T,
@@ -65,13 +91,17 @@ pub trait SyncArrayWriteOps: ArrayOps {
     ///
     /// # Errors
     /// Returns an [`ArrayError`] if the chunk key cannot be encoded or there is an underlying store error.
-    fn erase_chunk(&self, chunk_indices: &[u64]) -> Result<(), ArrayError>;
+    async fn async_erase_chunk(&self, chunk_indices: &[u64]) -> Result<(), ArrayError>;
 
     /// Erase the chunks in `chunks`.
     ///
     /// # Errors
     /// Returns an [`ArrayError`] if `chunks` is out-of-bounds of the chunk grid or has an incompatible dimensionality, the chunk key cannot be encoded, or there is an underlying store error.
-    fn erase_chunks(&self, chunks: &dyn Indexer, resources: &Resources) -> Result<(), ArrayError>;
+    async fn async_erase_chunks(
+        &self,
+        chunks: &dyn Indexer,
+        resources: &Resources,
+    ) -> Result<(), ArrayError>;
 
     /// Store `encoded_chunk_bytes` at `chunk_indices`.
     ///
@@ -80,7 +110,7 @@ pub trait SyncArrayWriteOps: ArrayOps {
     ///
     /// # Errors
     /// Returns [`StorageError`] if there is an underlying store error.
-    unsafe fn store_encoded_chunk(
+    async unsafe fn async_store_encoded_chunk(
         &self,
         chunk_indices: &[u64],
         encoded_chunk_bytes: CowBytes<'_>,
