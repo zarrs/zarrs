@@ -9,11 +9,12 @@ use super::{
     DataType, IntoArrayBytes, MaybeSend,
 };
 use crate::array::cache::AsyncArrayCache;
-use crate::array::{ArrayBytes, Indexer};
-use zarrs_codec::{
-    ArrayBytesTarget, AsyncArrayPartialDecoderSubchunkingTraits, AsyncArrayPartialDecoderTraits,
-    AsyncArrayPartialEncoderTraits, CodecError,
+use crate::array::codec::{
+    AsyncArrayPartialDecoderSubchunkingTraits, AsyncArrayPartialDecoderTraits,
+    AsyncArrayPartialEncoderTraits,
 };
+use crate::array::{ArrayBytes, Indexer};
+use zarrs_codec::{ArrayBytesTarget, CodecError};
 use zarrs_storage::StorageError;
 
 #[maybe_send_sync::async_trait]

@@ -11,15 +11,15 @@ use crate::array::cache::{
     CachedArrayMeta, ChunkCacheType, ChunkCacheTypeDecoded, SealedSync, SyncCachedArray,
     SyncChunkCacheTraits,
 };
+#[cfg(feature = "async")]
+use crate::array::codec::AsyncArrayPartialDecoderTraits;
+use crate::array::codec::{ArrayPartialDecoderNoSubchunkingTraits, SyncArrayPartialDecoderTraits};
 use crate::array::{
     ArrayBytes, ArrayError, ChunkShape, ChunkShapeTraits, CodecOptions, DataType, FillValue,
     Indexer, Resources,
 };
-#[cfg(feature = "async")]
-use zarrs_codec::AsyncArrayPartialDecoderTraits;
 use zarrs_codec::{
-    ArrayBytesTarget, ArrayPartialDecoderNoSubchunkingTraits, CodecError,
-    SyncArrayPartialDecoderTraits, copy_fill_value_into, decode_into_array_bytes_target,
+    ArrayBytesTarget, CodecError, copy_fill_value_into, decode_into_array_bytes_target,
 };
 use zarrs_storage::StorageError;
 

@@ -775,10 +775,10 @@ fn collection_indexer() {
 #[cfg(feature = "async")]
 #[test]
 fn collection_async_partial_decode() {
+    use zarrs::array::codec::AsyncBytesPartialDecoderTraits;
     use zarrs::storage::byte_range::ByteRange;
     use zarrs::storage::store::MemoryStore;
     use zarrs::storage::{AsyncWritableStorageTraits, StoreKey};
-    use zarrs_codec::AsyncBytesPartialDecoderTraits;
 
     let store = MemoryStore::new();
     let key = StoreKey::new("data").unwrap();

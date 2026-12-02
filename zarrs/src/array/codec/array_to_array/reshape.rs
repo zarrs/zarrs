@@ -51,7 +51,7 @@
 //! The boxes are chunk or subchunk boundaries.
 //! A subchunk can be resolved when its linear span is an n-dimensional box in both representations.
 //! With some chunk grids, the global subchunk grid may not be fully resolvable.
-//! However, the local subchunk grid of an individual chunk can still be recovered via [`SyncArrayPartialDecoderSubchunkingTraits::local_subchunk_grid`](zarrs_codec::SyncArrayPartialDecoderSubchunkingTraits::local_subchunk_grid).
+//! However, the local subchunk grid of an individual chunk can still be recovered via [`SyncArrayPartialDecoderSubchunkingTraits::local_subchunk_grid`](crate::array::codec::SyncArrayPartialDecoderSubchunkingTraits::local_subchunk_grid).
 
 mod reshape_codec;
 mod reshape_codec_grid_mapping;
@@ -206,13 +206,12 @@ mod tests {
 
     use super::*;
     use crate::array::chunk_grid::{ChunkEdgeLengths, RectilinearChunkGrid, RegularChunkGrid};
-    use crate::array::codec::BytesCodec;
+    use crate::array::codec::{BytesCodec, SyncArrayPartialDecoderTraits};
     use crate::array::{ArrayBytes, ArraySubset, ChunkShapeTraits, DataType, FillValue, data_type};
     use zarrs_chunk_grid::ChunkGrid;
     use zarrs_codec::{
         ChunkGridDecoded, ChunkGridEncoded, CodecOptions, CodecSpecificOptions, ComputeResources,
-        SyncArrayPartialDecoderTraits, UnboundArrayToArrayCodecTraits,
-        UnboundArrayToBytesCodecTraits,
+        UnboundArrayToArrayCodecTraits, UnboundArrayToBytesCodecTraits,
     };
 
     #[test]

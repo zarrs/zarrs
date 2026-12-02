@@ -1,8 +1,9 @@
 #[cfg(doc)]
 use super::SyncArrayReadOps;
 use super::{ArrayError, ArrayOps, ArraySubsetTraits, ChunkGrid, FromArrayBytes, Indexer};
+use crate::array::codec::AsyncArrayPartialDecoderTraits;
 use std::sync::Arc;
-use zarrs_codec::{ArrayBytesTarget, AsyncArrayPartialDecoderTraits, Resources};
+use zarrs_codec::{ArrayBytesTarget, Resources};
 use zarrs_storage::Bytes;
 
 /// Asynchronous array read operations.

@@ -25,18 +25,22 @@ use crate::array::cache::{AsyncArrayCache, AsyncCachedArray, AsyncChunkCacheTrai
 use crate::array::cache::{
     CachedArrayMeta, ChunkCacheTypeDecoded, SyncArrayCache, SyncCachedArray, SyncChunkCacheTraits,
 };
+#[cfg(feature = "async")]
+use crate::array::codec::{
+    AsyncArrayPartialDecoderSubchunkingTraits, AsyncArrayPartialDecoderTraits,
+};
+use crate::array::codec::{
+    SyncArrayPartialDecoderSubchunkingTraits, SyncArrayPartialDecoderTraits,
+};
 use crate::array::concurrency::split_resources;
 use crate::array::{
     ArrayBytes, ArrayError, ArrayIndices, ArrayShape, ArraySubset, ArraySubsetTraits, ChunkGrid,
     CodecOptions, DataType, FillValue, Indexer,
 };
 use zarrs_codec::{
-    ArrayBytesTarget, CodecError, RecommendedConcurrency, Resources,
-    SyncArrayPartialDecoderSubchunkingTraits, SyncArrayPartialDecoderTraits, copy_fill_value_into,
+    ArrayBytesTarget, CodecError, RecommendedConcurrency, Resources, copy_fill_value_into,
     decode_into_array_bytes_target,
 };
-#[cfg(feature = "async")]
-use zarrs_codec::{AsyncArrayPartialDecoderSubchunkingTraits, AsyncArrayPartialDecoderTraits};
 use zarrs_storage::{MaybeSend, MaybeSync, StorageError};
 
 /// A (synchronous or asynchronous) partial decoder `D` of a chunk, opened at most once and only if needed.

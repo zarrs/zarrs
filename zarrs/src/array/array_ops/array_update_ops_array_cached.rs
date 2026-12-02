@@ -8,11 +8,12 @@ use super::{
     SyncReadableWritableStorageTraits,
 };
 use crate::array::cache::SyncArrayCache;
-use crate::array::{ArrayBytes, Indexer};
-use zarrs_codec::{
-    ArrayBytesTarget, CodecError, SyncArrayPartialDecoderSubchunkingTraits,
-    SyncArrayPartialDecoderTraits, SyncArrayPartialEncoderTraits,
+use crate::array::codec::{
+    SyncArrayPartialDecoderSubchunkingTraits, SyncArrayPartialDecoderTraits,
+    SyncArrayPartialEncoderTraits,
 };
+use crate::array::{ArrayBytes, Indexer};
+use zarrs_codec::{ArrayBytesTarget, CodecError};
 use zarrs_storage::StorageError;
 
 pub(super) struct CachedArrayPartialEncoder<TStorage: ?Sized, C: ?Sized, E: ?Sized> {

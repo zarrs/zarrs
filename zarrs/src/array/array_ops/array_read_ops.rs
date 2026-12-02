@@ -4,9 +4,10 @@ use super::{
     Arc, ArrayError, ArrayIndices, ArrayOps, ArraySubsetTraits, ChunkGrid, FromArrayBytes, Indexer,
 };
 use crate::IntoConcurrentLimitIterator;
+use crate::array::codec::SyncArrayPartialDecoderTraits;
 #[cfg(not(target_arch = "wasm32"))]
 use rayon::iter::ParallelIterator;
-use zarrs_codec::{ArrayBytesTarget, CodecError, Resources, SyncArrayPartialDecoderTraits};
+use zarrs_codec::{ArrayBytesTarget, CodecError, Resources};
 use zarrs_storage::{Bytes, MaybeSync};
 
 /// Synchronous array read operations.

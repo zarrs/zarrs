@@ -13,11 +13,12 @@ use super::{
     AsyncReadableWritableStorageTraits, AsyncWritableStorageTraits, CodecOptions, Indexer,
     IntoArrayBytes, MaybeSend, recommended_codec_concurrency,
 };
+use crate::array::codec::AsyncArrayPartialEncoderTraits;
 use crate::array::codec::planned_partial_encoder::{
     AsyncPlannedArrayPartialEncoder, plan_and_drive_partial_encode_async,
 };
 use crate::array::{ArrayIndices, update_array_bytes};
-use zarrs_codec::{ArrayToBytesCodecTraits, AsyncArrayPartialEncoderTraits, CodecError};
+use zarrs_codec::{ArrayToBytesCodecTraits, CodecError};
 
 #[cfg(feature = "async")]
 #[inherent]

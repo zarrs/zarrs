@@ -107,13 +107,14 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
+    use crate::array::codec::SyncBytesPartialDecoderTraits;
     use crate::array::{
         ArrayBytes, ArraySubset, ChunkShape, ChunkShapeTraits, CowBytes, Endianness, FillValue,
         data_type,
     };
     use zarrs_codec::{
         CodecMetadataOptions, CodecOptions, CodecSpecificOptions, CodecTraits, ComputeResources,
-        SyncBytesPartialDecoderTraits, UnboundArrayToBytesCodecTraits,
+        UnboundArrayToBytesCodecTraits,
     };
 
     #[test]

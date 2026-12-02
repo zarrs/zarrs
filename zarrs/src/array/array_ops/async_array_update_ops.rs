@@ -4,8 +4,9 @@ use super::{
 };
 #[cfg(doc)]
 use super::{ArrayOps, SyncArrayUpdateOps};
+use crate::array::codec::AsyncArrayPartialEncoderTraits;
 use std::sync::Arc;
-use zarrs_codec::{AsyncArrayPartialEncoderTraits, Resources};
+use zarrs_codec::Resources;
 
 /// Asynchronous array read/write update operations.
 ///

@@ -14,15 +14,14 @@ use super::chunk_cache_type::validate_chunk_indices;
 use super::{AsyncChunkCacheTraits, SealedAsync};
 use super::{SealedSync, SyncChunkCacheTraits};
 use crate::array::array_ops::{fill_value_bytes, subchunk_grid_at_level};
+#[cfg(feature = "async")]
+use crate::array::codec::AsyncArrayPartialDecoderTraits;
+use crate::array::codec::SyncArrayPartialDecoderTraits;
 use crate::array::{
     Array, ArrayBytes, ArrayError, ArraySubset, ArraySubsetTraits, ChunkGrid, ChunkShape,
     ChunkShapeTraits, CodecChainBound, CodecOptions, DataType, FillValue, Indexer,
 };
-#[cfg(feature = "async")]
-use zarrs_codec::AsyncArrayPartialDecoderTraits;
-use zarrs_codec::{
-    ArrayBytesTarget, Resources, SyncArrayPartialDecoderTraits, decode_into_array_bytes_target,
-};
+use zarrs_codec::{ArrayBytesTarget, Resources, decode_into_array_bytes_target};
 #[cfg(feature = "async")]
 use zarrs_storage::AsyncReadableStorageTraits;
 use zarrs_storage::{Bytes, MaybeSend, MaybeSync, SyncReadableStorageTraits};

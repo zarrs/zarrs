@@ -5,15 +5,17 @@ use zarrs_data_type::DataType;
 use zarrs_plugin::{MaybeSend, MaybeSync};
 use zarrs_storage::StorageError;
 
-use crate::{
-    ArrayBytes, ArrayBytesTarget, ArrayPartialDecoderNoSubchunkingTraits, CodecError, CodecOptions,
-    InvalidNumberOfElementsError, Resources, decode_into_array_bytes_target,
+use zarrs_codec::{
+    ArrayBytes, ArrayBytesTarget, CodecError, CodecOptions, InvalidNumberOfElementsError,
+    Resources, decode_into_array_bytes_target,
 };
+
+use super::ArrayPartialDecoderNoSubchunkingTraits;
 
 /// Subchunking traits for an asynchronous partial array decoder.
 ///
 /// This is the asynchronous equivalent of
-/// [`SyncArrayPartialDecoderSubchunkingTraits`](crate::SyncArrayPartialDecoderSubchunkingTraits).
+/// [`SyncArrayPartialDecoderSubchunkingTraits`](super::SyncArrayPartialDecoderSubchunkingTraits).
 ///
 /// Implement [`ArrayPartialDecoderNoSubchunkingTraits`] instead of this trait for a partial decoder
 /// without subchunks.

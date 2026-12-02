@@ -7,7 +7,9 @@ use std::sync::{Arc, Mutex};
 use zarrs::array::{ComputeResources, Resources};
 
 use itertools::Itertools;
-use zarrs::array::codec::{BytesCodec, ShardingCodecBuilder, SqueezeCodec, VlenCodec};
+use zarrs::array::codec::{
+    BytesCodec, ShardingCodecBuilder, SqueezeCodec, SyncBytesPartialEncoderTraits, VlenCodec,
+};
 #[cfg(feature = "transpose")]
 use zarrs::array::codec::{TransposeCodec, TransposeOrder};
 use zarrs::array::{
@@ -15,8 +17,7 @@ use zarrs::array::{
     IndexerError, data_type,
 };
 use zarrs_codec::{
-    ArrayToBytesCodecTraits, CodecOptions, CodecSpecificOptions, SyncBytesPartialEncoderTraits,
-    UnboundArrayToBytesCodecTraits,
+    ArrayToBytesCodecTraits, CodecOptions, CodecSpecificOptions, UnboundArrayToBytesCodecTraits,
 };
 use zarrs_data_type::FillValue;
 

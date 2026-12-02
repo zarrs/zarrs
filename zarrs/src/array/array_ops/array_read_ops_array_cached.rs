@@ -18,9 +18,10 @@ use crate::array::array_bytes_internal::{
 use crate::array::cache::{
     SyncArrayCache, retrieve_chunk_overlap_bytes, retrieve_chunk_overlap_into,
 };
+use crate::array::codec::SyncArrayPartialDecoderTraits;
 use crate::array::concurrency::concurrency_chunks_and_codec;
 use crate::array::{ArrayBytes, DataType};
-use zarrs_codec::{ArrayBytesTarget, SyncArrayPartialDecoderTraits};
+use zarrs_codec::ArrayBytesTarget;
 use zarrs_storage::Bytes;
 
 /// Retrieve `array_subset`, which spans `chunks`, with elements in C order.

@@ -7,7 +7,7 @@ use zarrs_storage::{
     PartialReadMeta, PartialReadOptions, StorageError, StoreKey, WritePayload,
 };
 
-use crate::{CodecError, CodecOptions, CowBytes, Resources};
+use zarrs_codec::{CodecError, CodecOptions, CowBytes, Resources};
 
 /// Asynchronous partial bytes decoder traits.
 #[maybe_send_sync::async_trait]

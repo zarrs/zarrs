@@ -1333,7 +1333,7 @@ mod tests {
             assert_eq!(ranges.len(), 1, "scattered ranges should coalesce to 1");
 
             // Drive TaskTarget::Value against present bytes.
-            let handle: Arc<dyn zarrs_codec::SyncBytesPartialDecoderTraits> =
+            let handle: Arc<dyn crate::array::codec::SyncBytesPartialDecoderTraits> =
                 Arc::new(encoded.to_vec());
             let task = codec
                 .clone()
@@ -1399,7 +1399,7 @@ mod tests {
             }
 
             // Missing chunk produces fill value via the bounding range path.
-            let missing: Arc<dyn zarrs_codec::SyncBytesPartialDecoderTraits> =
+            let missing: Arc<dyn crate::array::codec::SyncBytesPartialDecoderTraits> =
                 Arc::new(std::sync::Mutex::new(None::<Vec<u8>>));
             let task = codec
                 .plan_decode(

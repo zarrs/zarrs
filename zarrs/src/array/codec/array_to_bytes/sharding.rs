@@ -643,12 +643,12 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use super::*;
+    use crate::array::codec::SyncBytesPartialDecoderTraits;
     use crate::array::codec::bytes_to_bytes::test_unbounded::TestUnboundedCodec;
     use crate::array::{ArrayBytes, ArraySubset, ChunkShapeTraits, data_type};
     use zarrs_chunk_grid::Indexer;
     use zarrs_codec::{
-        BytesToBytesCodecTraits, CodecSpecificOptions, Resources, SyncBytesPartialDecoderTraits,
-        UnboundArrayToBytesCodecTraits,
+        BytesToBytesCodecTraits, CodecSpecificOptions, Resources, UnboundArrayToBytesCodecTraits,
     };
 
     /// Decode a shard index with a single entry, without index codecs.
@@ -2024,8 +2024,8 @@ mod tests {
 
     #[test]
     fn nested_sharding_partial_encode_preserves_untouched_inner_subchunks() {
+        use crate::array::codec::SyncArrayPartialEncoderTraits;
         use std::sync::atomic::{AtomicUsize, Ordering};
-        use zarrs_codec::SyncArrayPartialEncoderTraits;
         use zarrs_storage::store::MemoryStore;
         use zarrs_storage::{StoreKey, SyncReadableStorageTraits, SyncWritableStorageTraits};
 

@@ -544,12 +544,12 @@ mod tests {
     use zarrs_metadata::v3::MetadataV3;
     use zarrs_plugin::ExtensionName;
 
-    use crate::array::codec::BytesCodec;
+    use crate::array::codec::{BytesCodec, SyncBytesPartialDecoderTraits};
     use crate::array::element::{Element, ElementOwned};
     use crate::array::{ArrayBytes, ArraySubset, CowBytes, data_type};
     use zarrs_codec::{
         Codec, CodecMetadataOptions, CodecOptions, CodecSpecificOptions, ComputeResources,
-        Resources, SyncBytesPartialDecoderTraits, UnboundArrayToBytesCodecTraits,
+        Resources, UnboundArrayToBytesCodecTraits,
     };
     use zarrs_metadata_ext::codec::packbits::PackBitsPaddingEncoding;
 

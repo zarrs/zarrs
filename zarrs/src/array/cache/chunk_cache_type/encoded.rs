@@ -12,6 +12,9 @@ use crate::array::cache::{
     CachedArrayMeta, ChunkCacheType, ChunkCacheTypeEncoded, SealedSync, SyncCachedArray,
     SyncChunkCacheTraits,
 };
+#[cfg(feature = "async")]
+use crate::array::codec::AsyncArrayPartialDecoderTraits;
+use crate::array::codec::SyncArrayPartialDecoderTraits;
 use crate::array::codec::planned_partial_decoder::{
     NoExternalHandle, PlannedArrayPartialDecoder, plan_and_drive_decode_into_sync,
     plan_and_drive_decode_sync,
@@ -19,11 +22,7 @@ use crate::array::codec::planned_partial_decoder::{
 use crate::array::{
     ArrayBytes, ArrayError, ChunkShape, ChunkShapeTraits, CodecOptions, Indexer, Resources,
 };
-#[cfg(feature = "async")]
-use zarrs_codec::AsyncArrayPartialDecoderTraits;
-use zarrs_codec::{
-    ArrayBytesTarget, ArrayToBytesCodecTraits, CodecError, SyncArrayPartialDecoderTraits,
-};
+use zarrs_codec::{ArrayBytesTarget, ArrayToBytesCodecTraits, CodecError};
 
 impl ChunkCacheType for ChunkCacheTypeEncoded {
     fn size(&self) -> usize {

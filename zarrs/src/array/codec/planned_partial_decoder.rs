@@ -9,19 +9,21 @@ use zarrs_codec::plan::{
 };
 use zarrs_codec::{
     ArrayBytes, ArrayBytesTarget, ArrayToBytesCodecTraits, CodecError, CodecOptions, CowBytes,
-    Resources, SyncArrayPartialDecoderSubchunkingTraits, SyncArrayPartialDecoderTraits,
-    SyncBytesPartialDecoderTraits,
-};
-#[cfg(feature = "async")]
-use zarrs_codec::{
-    AsyncArrayPartialDecoderSubchunkingTraits, AsyncArrayPartialDecoderTraits,
-    AsyncBytesPartialDecoderTraits,
+    Resources,
 };
 use zarrs_data_type::DataType;
 use zarrs_storage::byte_range::ByteRangeIterator;
 use zarrs_storage::{Bytes, StorageError};
 
-use super::driver;
+#[cfg(feature = "async")]
+use super::{
+    AsyncArrayPartialDecoderSubchunkingTraits, AsyncArrayPartialDecoderTraits,
+    AsyncBytesPartialDecoderTraits,
+};
+use super::{
+    SyncArrayPartialDecoderSubchunkingTraits, SyncArrayPartialDecoderTraits,
+    SyncBytesPartialDecoderTraits, driver,
+};
 
 /// Placeholder handle used when a [`PreparedDecoder`] or in-memory task requires no external I/O.
 pub(crate) struct NoExternalHandle;

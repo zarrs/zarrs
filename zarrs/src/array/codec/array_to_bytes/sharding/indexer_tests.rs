@@ -4,14 +4,14 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use super::*;
-use crate::array::codec::default_array_to_bytes_codec;
+#[cfg(feature = "async")]
+use crate::array::codec::AsyncBytesPartialDecoderTraits;
+use crate::array::codec::{SyncBytesPartialDecoderTraits, default_array_to_bytes_codec};
 use crate::array::{ArrayBytesFixedDisjointView, ArraySubset, Element, data_type};
 use unsafe_cell_slice::UnsafeCellSlice;
-#[cfg(feature = "async")]
-use zarrs_codec::AsyncBytesPartialDecoderTraits;
 use zarrs_codec::{
     ArrayBytesTarget, CodecCreateError, CodecMetadataOptions, CodecSpecificOptions, CodecTraits,
-    ComputeResources, Resources, SyncBytesPartialDecoderTraits, UnboundArrayToBytesCodecTraits,
+    ComputeResources, Resources, UnboundArrayToBytesCodecTraits,
 };
 use zarrs_metadata::Configuration;
 use zarrs_plugin::ZarrVersion;

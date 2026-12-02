@@ -67,9 +67,29 @@ pub use bytes_to_bytes::zlib::*;
 #[cfg(feature = "zstd")]
 pub use bytes_to_bytes::zstd::*;
 
+#[cfg(feature = "async")]
+mod array_partial_async;
+mod array_partial_sync;
+#[cfg(feature = "async")]
+mod bytes_partial_async;
+mod bytes_partial_sync;
 pub(crate) mod driver;
 pub(crate) mod planned_partial_decoder;
 pub(crate) mod planned_partial_encoder;
+
+pub use array_partial_sync::{
+    ArrayPartialDecoderNoSubchunkingTraits, SyncArrayPartialDecoderSubchunkingTraits,
+    SyncArrayPartialDecoderTraits, SyncArrayPartialEncoderTraits,
+};
+pub use bytes_partial_sync::{SyncBytesPartialDecoderTraits, SyncBytesPartialEncoderTraits};
+
+#[cfg(feature = "async")]
+pub use array_partial_async::{
+    AsyncArrayPartialDecoderSubchunkingTraits, AsyncArrayPartialDecoderTraits,
+    AsyncArrayPartialEncoderTraits,
+};
+#[cfg(feature = "async")]
+pub use bytes_partial_async::{AsyncBytesPartialDecoderTraits, AsyncBytesPartialEncoderTraits};
 
 /// Re-export the `zarrs_codec` API.
 ///
@@ -137,19 +157,21 @@ pub(crate) mod test_helpers {
 
     use zarrs_codec::{
         ArrayToBytesCodecTraits, BytesToBytesCodecTraits, CodecError, CodecOptions,
-        CodecSpecificOptions, Resources, SyncArrayPartialDecoderTraits,
-        SyncArrayPartialEncoderTraits, SyncBytesPartialDecoderTraits,
-        SyncBytesPartialEncoderTraits, UnboundArrayToArrayCodecTraits,
+        CodecSpecificOptions, Resources, UnboundArrayToArrayCodecTraits,
         UnboundArrayToBytesCodecTraits,
-    };
-    #[cfg(feature = "async")]
-    use zarrs_codec::{
-        AsyncArrayPartialDecoderTraits, AsyncArrayPartialEncoderTraits,
-        AsyncBytesPartialDecoderTraits, AsyncBytesPartialEncoderTraits,
     };
     use zarrs_data_type::{DataType, FillValue};
 
-    use super::{BytesCodec, CodecChain, CodecChainBound};
+    #[cfg(feature = "async")]
+    use super::{
+        AsyncArrayPartialDecoderTraits, AsyncArrayPartialEncoderTraits,
+        AsyncBytesPartialDecoderTraits, AsyncBytesPartialEncoderTraits,
+    };
+    use super::{
+        BytesCodec, CodecChain, CodecChainBound, SyncArrayPartialDecoderTraits,
+        SyncArrayPartialEncoderTraits, SyncBytesPartialDecoderTraits,
+        SyncBytesPartialEncoderTraits,
+    };
 
     pub(crate) fn bound_a2b_partial_decoder(
         codec: Arc<dyn ArrayToBytesCodecTraits>,

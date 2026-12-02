@@ -63,10 +63,11 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use super::{ArrayBytes, ArrayError};
-use crate::array::{ArrayIndices, Indexer};
 #[cfg(feature = "async")]
-use zarrs_codec::AsyncArrayPartialDecoderTraits;
-use zarrs_codec::{CodecOptions, Resources, SyncArrayPartialDecoderTraits};
+use crate::array::codec::AsyncArrayPartialDecoderTraits;
+use crate::array::codec::SyncArrayPartialDecoderTraits;
+use crate::array::{ArrayIndices, Indexer};
+use zarrs_codec::{CodecOptions, Resources};
 
 use zarrs_storage::{Bytes, MaybeSend, MaybeSync};
 

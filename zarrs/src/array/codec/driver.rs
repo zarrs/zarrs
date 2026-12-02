@@ -12,14 +12,13 @@ use zarrs_codec::plan::{
     ReadIntent, Reads, ResolvedRange, Task, TaskStep, TaskValue, WriteOp,
 };
 use zarrs_codec::stream::BytePayload;
-#[cfg(feature = "async")]
-use zarrs_codec::{AsyncBytesPartialDecoderTraits, AsyncBytesPartialEncoderTraits};
-use zarrs_codec::{
-    CodecError, CodecOptions, CowBytes, RecommendedConcurrency, Resources,
-    SyncBytesPartialDecoderTraits, SyncBytesPartialEncoderTraits,
-};
+use zarrs_codec::{CodecError, CodecOptions, CowBytes, RecommendedConcurrency, Resources};
 use zarrs_storage::byte_range::ByteRange;
 use zarrs_storage::{PartialReadOptions, WritePayload};
+
+#[cfg(feature = "async")]
+use super::{AsyncBytesPartialDecoderTraits, AsyncBytesPartialEncoderTraits};
+use super::{SyncBytesPartialDecoderTraits, SyncBytesPartialEncoderTraits};
 
 use crate::IntoConcurrentLimitIterator;
 use crate::array::concurrency::split_resources;
@@ -1834,7 +1833,7 @@ mod tests {
             size_calls: AtomicUsize,
         }
 
-        impl zarrs_codec::SyncBytesPartialDecoderTraits for NoMetaSizeHandle {
+        impl crate::array::codec::SyncBytesPartialDecoderTraits for NoMetaSizeHandle {
             fn exists(&self) -> Result<bool, StorageError> {
                 Ok(self.data.is_some())
             }

@@ -12,6 +12,7 @@ use super::{
     SyncArrayReadOps, SyncReadableStorageTraits, recommended_codec_concurrency,
 };
 use crate::IntoConcurrentLimitIterator;
+use crate::array::codec::SyncArrayPartialDecoderTraits;
 use crate::array::codec::planned_partial_decoder::{
     PlannedArrayPartialDecoder, plan_and_drive_decode_into_sync, plan_and_drive_decode_sync,
 };
@@ -19,10 +20,7 @@ use crate::array::{ArrayBytes, ArraySubset, ChunkShapeTraits};
 #[cfg(not(target_arch = "wasm32"))]
 use rayon::iter::ParallelIterator;
 use zarrs_codec::plan::ByteSource;
-use zarrs_codec::{
-    ArrayBytesTarget, InvalidNumberOfElementsError, SyncArrayPartialDecoderTraits,
-    copy_fill_value_into,
-};
+use zarrs_codec::{ArrayBytesTarget, InvalidNumberOfElementsError, copy_fill_value_into};
 use zarrs_storage::Bytes;
 
 #[inherent]

@@ -10,10 +10,11 @@ use super::array_cache::array_cache_sealed::SyncArrayCacheOps;
 #[cfg(feature = "async")]
 use super::{AsyncCachedArray, AsyncChunkCacheTraits};
 use super::{CachedArrayMeta, SyncCachedArray, SyncChunkCacheTraits};
-use crate::array::{ArrayBytes, ArrayError, ArraySubset, ArraySubsetTraits, CodecOptions, Indexer};
 #[cfg(feature = "async")]
-use zarrs_codec::AsyncArrayPartialDecoderTraits;
-use zarrs_codec::{Resources, SyncArrayPartialDecoderTraits};
+use crate::array::codec::AsyncArrayPartialDecoderTraits;
+use crate::array::codec::SyncArrayPartialDecoderTraits;
+use crate::array::{ArrayBytes, ArrayError, ArraySubset, ArraySubsetTraits, CodecOptions, Indexer};
+use zarrs_codec::Resources;
 
 mod decoded;
 

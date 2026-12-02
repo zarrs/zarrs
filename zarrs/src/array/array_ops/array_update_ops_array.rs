@@ -14,11 +14,12 @@ use super::{
     recommended_codec_concurrency,
 };
 use crate::IntoConcurrentLimitIterator;
+use crate::array::codec::SyncArrayPartialEncoderTraits;
 use crate::array::codec::planned_partial_encoder::{
     SyncPlannedArrayPartialEncoder, plan_and_drive_partial_encode_sync,
 };
 use crate::array::{ArrayBytes, ArrayIndices, ArraySubsetTraits, update_array_bytes};
-use zarrs_codec::{ArrayToBytesCodecTraits, CodecError, SyncArrayPartialEncoderTraits};
+use zarrs_codec::{ArrayToBytesCodecTraits, CodecError};
 
 #[inherent]
 impl<TStorage: ?Sized + SyncReadableWritableStorageTraits + 'static> SyncArrayUpdateOps

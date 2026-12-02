@@ -6,14 +6,8 @@ use zarrs_plugin::{ExtensionName, MaybeSend, MaybeSync, ZarrVersion};
 use crate::{Codec, CodecCreateError, CodecMetadataOptions};
 
 pub(crate) mod array;
-#[cfg(feature = "async")]
-pub(crate) mod array_partial_async;
-pub(crate) mod array_partial_sync;
 pub(crate) mod array_to_array;
 pub(crate) mod array_to_bytes;
-#[cfg(feature = "async")]
-pub(crate) mod bytes_partial_async;
-pub(crate) mod bytes_partial_sync;
 pub(crate) mod bytes_to_bytes;
 
 /// Trait for creating a codec from Zarr V2 metadata.

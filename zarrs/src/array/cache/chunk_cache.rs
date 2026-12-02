@@ -226,9 +226,10 @@ pub type AsyncChunkCachePartialDecoder = AsyncChunkCache<AsyncChunkCacheTypePart
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use zarrs_codec::{
-        ArrayBytes, CodecError, CodecOptions, Resources, SyncArrayPartialDecoderTraits,
+    use crate::array::codec::{
+        ArrayPartialDecoderNoSubchunkingTraits, SyncArrayPartialDecoderTraits,
     };
+    use zarrs_codec::{ArrayBytes, CodecError, CodecOptions, Resources};
     use zarrs_storage::Bytes;
 
     use super::*;
@@ -718,7 +719,7 @@ mod tests {
         held: AtomicUsize,
     }
 
-    impl zarrs_codec::ArrayPartialDecoderNoSubchunkingTraits for GrowingPartialDecoder {}
+    impl ArrayPartialDecoderNoSubchunkingTraits for GrowingPartialDecoder {}
 
     impl SyncArrayPartialDecoderTraits for GrowingPartialDecoder {
         fn data_type(&self) -> &DataType {
@@ -804,7 +805,7 @@ mod tests {
         }
     }
 
-    impl zarrs_codec::ArrayPartialDecoderNoSubchunkingTraits for DropQueriesCache {}
+    impl ArrayPartialDecoderNoSubchunkingTraits for DropQueriesCache {}
 
     impl SyncArrayPartialDecoderTraits for DropQueriesCache {
         fn data_type(&self) -> &DataType {

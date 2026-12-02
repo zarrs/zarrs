@@ -12,20 +12,21 @@ use zarrs_codec::plan::{
 };
 use zarrs_codec::{
     ArrayBytes, ArrayBytesTarget, ArrayToBytesCodecTraits, CodecError, CodecOptions, Resources,
-    SyncArrayPartialDecoderSubchunkingTraits, SyncArrayPartialDecoderTraits,
-    SyncArrayPartialEncoderTraits, SyncBytesPartialEncoderTraits,
-};
-#[cfg(feature = "async")]
-use zarrs_codec::{
-    AsyncArrayPartialDecoderSubchunkingTraits, AsyncArrayPartialDecoderTraits,
-    AsyncArrayPartialEncoderTraits, AsyncBytesPartialEncoderTraits,
 };
 use zarrs_data_type::DataType;
 use zarrs_metadata::ChunkShape;
 use zarrs_storage::StorageError;
 
-use super::driver;
 use super::planned_partial_decoder::{NoExternalHandle, expect_array_value};
+#[cfg(feature = "async")]
+use super::{
+    AsyncArrayPartialDecoderSubchunkingTraits, AsyncArrayPartialDecoderTraits,
+    AsyncArrayPartialEncoderTraits, AsyncBytesPartialEncoderTraits,
+};
+use super::{
+    SyncArrayPartialDecoderSubchunkingTraits, SyncArrayPartialDecoderTraits,
+    SyncArrayPartialEncoderTraits, SyncBytesPartialEncoderTraits, driver,
+};
 
 fn expect_prepared_value(value: TaskValue<'_>) -> Result<Arc<dyn PreparedDecoder>, CodecError> {
     if let TaskValue::Prepared(prepared) = value {
@@ -565,8 +566,6 @@ mod tests {
     use zarrs_codec::{
         ArrayBytes, ArrayCodecTraits, ArrayToBytesCodecTraits, BytesRepresentation, CodecError,
         CodecOptions, ComputeResources, CowBytes, RecommendedConcurrency, Resources,
-        SyncArrayPartialDecoderSubchunkingTraits, SyncArrayPartialDecoderTraits,
-        SyncArrayPartialEncoderTraits,
     };
     use zarrs_data_type::{DataType, FillValue};
     use zarrs_storage::byte_range::ByteRange;
@@ -574,6 +573,10 @@ mod tests {
     use zarrs_storage::{StorageError, StoreKey, SyncWritableStorageTraits};
 
     use super::SyncPlannedArrayPartialEncoder;
+    use crate::array::codec::{
+        SyncArrayPartialDecoderSubchunkingTraits, SyncArrayPartialDecoderTraits,
+        SyncArrayPartialEncoderTraits,
+    };
     use crate::array::data_type;
 
     #[derive(Debug)]
@@ -825,13 +828,13 @@ mod tests {
     #[cfg(feature = "async")]
     #[tokio::test]
     async fn async_encoder_clears_state_on_future_cancellation() {
-        use std::future::Future;
-        use std::pin::Pin;
-        use std::task::{Context, Poll};
-        use zarrs_codec::{
+        use crate::array::codec::{
             AsyncArrayPartialDecoderTraits, AsyncArrayPartialEncoderTraits,
             AsyncBytesPartialDecoderTraits, AsyncBytesPartialEncoderTraits,
         };
+        use std::future::Future;
+        use std::pin::Pin;
+        use std::task::{Context, Poll};
         use zarrs_storage::OffsetBytesIterator;
         use zarrs_storage::byte_range::ByteRangeIterator;
 

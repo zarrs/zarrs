@@ -4,7 +4,8 @@ use super::{
 };
 #[cfg(doc)]
 use super::{ArrayOps, ArraySubset};
-use zarrs_codec::{Resources, SyncArrayPartialEncoderTraits};
+use crate::array::codec::SyncArrayPartialEncoderTraits;
+use zarrs_codec::Resources;
 
 /// Synchronous array read/write update operations.
 ///
