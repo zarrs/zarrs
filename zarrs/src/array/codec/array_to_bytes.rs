@@ -4,7 +4,11 @@
 mod decode_into_test_util;
 
 pub mod bytes;
-pub mod codec_chain;
+pub mod codec_chain {
+    //! Re-exports [`CodecChain`] and [`CodecChainBound`] from [`zarrs_codec`].
+
+    pub use zarrs_codec::{CodecChain, CodecChainBound};
+}
 pub mod optional;
 pub mod packbits;
 pub mod vlen;

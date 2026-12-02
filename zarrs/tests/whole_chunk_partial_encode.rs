@@ -7,7 +7,8 @@ use std::sync::Arc;
 
 use zarrs::array::{
     ArrayBytes, ArrayBytesOffsets, ArraySubset, CodecChain, CodecChainBound, DataType, FillValue,
-    Resources, data_type,
+    PlannedArrayPartialDecoder, Resources, SyncArrayPartialDecoderTraits,
+    SyncArrayPartialEncoderTraits, SyncPlannedArrayPartialEncoder, data_type,
 };
 use zarrs::metadata::v3::MetadataV3;
 use zarrs::storage::store::MemoryStore;
@@ -110,21 +111,21 @@ fn whole_chunk_partial_encode() {
         let handle = Arc::new((store.clone(), key.clone()));
 
         // The existing chunk is replaced without being decoded
-        case.codec
-            .clone()
-            .partial_encoder(handle.clone(), &shape(), &options, &Resources::default())
-            .unwrap()
+        SyncPlannedArrayPartialEncoder::new(case.codec.clone(), handle.clone(), &shape())
             .partial_encode(&whole, &case.data, &options, &Resources::default())
             .unwrap_or_else(|err| panic!("{name}: {err}"));
 
-        let decoded = case
-            .codec
-            .clone()
-            .partial_decoder(handle, &shape(), &options, &Resources::default())
-            .unwrap()
-            .partial_decode(&whole, &options, &Resources::default())
-            .unwrap()
-            .into_owned();
+        let decoded = PlannedArrayPartialDecoder::prepare_sync(
+            case.codec.clone(),
+            handle,
+            &shape(),
+            &options,
+            &Resources::default(),
+        )
+        .unwrap()
+        .partial_decode(&whole, &options, &Resources::default())
+        .unwrap()
+        .into_owned();
         assert_eq!(decoded, case.data, "{name}");
     }
 }
@@ -164,25 +165,28 @@ mod r#async {
             let handle = Arc::new((store.clone(), key.clone()));
 
             // The existing chunk is replaced without being decoded
-            case.codec
-                .clone()
-                .async_partial_encoder(handle.clone(), &shape(), &options, &Resources::default())
-                .await
-                .unwrap()
+            use zarrs::array::{
+                AsyncArrayPartialDecoderTraits, AsyncArrayPartialEncoderTraits,
+                AsyncPlannedArrayPartialEncoder,
+            };
+            AsyncPlannedArrayPartialEncoder::new(case.codec.clone(), handle.clone(), &shape())
                 .partial_encode(&whole, &case.data, &options, &Resources::default())
                 .await
                 .unwrap_or_else(|err| panic!("{name}: {err}"));
 
-            let decoded = case
-                .codec
-                .clone()
-                .async_partial_decoder(handle, &shape(), &options, &Resources::default())
-                .await
-                .unwrap()
-                .partial_decode(&whole, &options, &Resources::default())
-                .await
-                .unwrap()
-                .into_owned();
+            let decoded = PlannedArrayPartialDecoder::prepare_async(
+                case.codec.clone(),
+                handle,
+                &shape(),
+                &options,
+                &Resources::default(),
+            )
+            .await
+            .unwrap()
+            .partial_decode(&whole, &options, &Resources::default())
+            .await
+            .unwrap()
+            .into_owned();
             assert_eq!(decoded, case.data, "{name}");
         }
     }

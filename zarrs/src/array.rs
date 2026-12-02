@@ -107,13 +107,15 @@ pub use self::chunk_writer::AsyncChunkWriter;
 pub use self::chunk_writer::SyncChunkWriter;
 pub use self::codec::{
     ArrayPartialDecoderNoSubchunkingTraits, CodecChain, CodecChainBound, CodecIoError,
-    SyncArrayPartialDecoderSubchunkingTraits, SyncArrayPartialDecoderTraits,
-    SyncArrayPartialEncoderTraits, SyncBytesPartialDecoderTraits, SyncBytesPartialEncoderTraits,
+    PlannedArrayPartialDecoder, SyncArrayPartialDecoderSubchunkingTraits,
+    SyncArrayPartialDecoderTraits, SyncArrayPartialEncoderTraits, SyncBytesPartialDecoderTraits,
+    SyncBytesPartialEncoderTraits, SyncPlannedArrayPartialEncoder,
 };
 #[cfg(feature = "async")]
 pub use self::codec::{
     AsyncArrayPartialDecoderSubchunkingTraits, AsyncArrayPartialDecoderTraits,
     AsyncArrayPartialEncoderTraits, AsyncBytesPartialDecoderTraits, AsyncBytesPartialEncoderTraits,
+    AsyncPlannedArrayPartialEncoder,
 };
 pub use self::element::{Element, ElementError, ElementOwned};
 pub use self::element_order::ElementOrder;

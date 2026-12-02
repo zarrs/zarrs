@@ -311,12 +311,15 @@ where
     let input_handle: Arc<dyn zarrs::array::SyncBytesPartialDecoderTraits> =
         Arc::new((storage_transformer, array.chunk_key(&[0, 0]).unwrap()));
 
-    Ok(array.codecs_bound().clone().partial_decoder(
-        input_handle,
-        &array.chunk_shape(&[0, 0])?,
-        array.codec_options(),
-        &Resources::default(),
-    )?)
+    Ok(Arc::new(
+        zarrs::array::PlannedArrayPartialDecoder::prepare_sync(
+            array.codecs_bound().clone(),
+            input_handle,
+            &array.chunk_shape(&[0, 0])?,
+            array.codec_options(),
+            &Resources::default(),
+        )?,
+    ))
 }
 
 #[test]

@@ -2104,7 +2104,7 @@ mod tests {
                 decodes: Arc::clone(&decodes),
                 encodes: Arc::clone(&encodes),
             });
-            let leaf_chain = CodecChainBound::from_bound_for_test(vec![], counting, vec![]);
+            let leaf_chain = Arc::new(CodecChainBound::new(vec![], counting, vec![]).unwrap());
             let index_chain = CodecChain::new(
                 vec![],
                 Arc::new(crate::array::codec::BytesCodec::little()),
@@ -2127,7 +2127,7 @@ mod tests {
                 options: ShardingCodecOptions::default(),
                 require_divisible_subchunks: false,
             });
-            let inner_chain = CodecChainBound::from_bound_for_test(vec![], inner_shard, vec![]);
+            let inner_chain = Arc::new(CodecChainBound::new(vec![], inner_shard, vec![]).unwrap());
 
             // Outer shard: 2 outer subchunks of size 8 inside a 16-element shard.
             let outer_shard = Arc::new(ShardingCodecBound {

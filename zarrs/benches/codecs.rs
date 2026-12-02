@@ -24,7 +24,10 @@ use zarrs::array::codec::{
     BloscCodec,
     bytes_to_bytes::blosc::{BloscCompressor, BloscShuffleMode},
 };
-use zarrs::array::codec::{BytesCodec, PackBitsCodec, ShardingCodecBuilder};
+use zarrs::array::codec::{
+    BytesCodec, PackBitsCodec, PlannedArrayPartialDecoder, ShardingCodecBuilder,
+    SyncArrayPartialDecoderTraits,
+};
 use zarrs::array::{BytesRepresentation, Element, Endianness, data_type};
 use zarrs_codec::{BytesToBytesCodecTraits, CodecOptions, UnboundArrayToBytesCodecTraits};
 use zarrs_data_type::FillValue;
@@ -276,15 +279,14 @@ fn codec_packbits(c: &mut Criterion) {
                     .unwrap()
             });
         });
-        let partial_decoder = codec
-            .clone()
-            .partial_decoder(
-                std::sync::Arc::new(encoded),
-                &shape_2d,
-                &CodecOptions::default(),
-                &Resources::default(),
-            )
-            .unwrap();
+        let partial_decoder = PlannedArrayPartialDecoder::prepare_sync(
+            codec.clone(),
+            std::sync::Arc::new(encoded),
+            &shape_2d,
+            &CodecOptions::default(),
+            &Resources::default(),
+        )
+        .unwrap();
         group.throughput(Throughput::Bytes(
             bytes.len() as u64 / 1024 * subset.shape()[1],
         ));
@@ -722,9 +724,14 @@ fn a2a_partial_decode_bench_with(
             .unwrap()
             .into_static(),
     );
-    let partial_decoder = chain
-        .partial_decoder(encoded, &chunk_shape, &options, &resources)
-        .unwrap();
+    let partial_decoder = PlannedArrayPartialDecoder::prepare_sync(
+        chain,
+        encoded,
+        &chunk_shape,
+        &options,
+        &resources,
+    )
+    .unwrap();
     let subset_shape = subset.shape().to_vec();
     let subset_elements = subset.num_elements();
     let subset_full = ArraySubset::new_with_shape(subset_shape.clone());

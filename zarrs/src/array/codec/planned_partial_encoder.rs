@@ -110,7 +110,7 @@ where
 ///
 /// Concurrent operations through the same encoder instance are serialized internally, and any
 /// failed encode or erase clears cached state so subsequent calls re-read from storage.
-pub(crate) struct SyncPlannedArrayPartialEncoder<H: ?Sized> {
+pub struct SyncPlannedArrayPartialEncoder<H: ?Sized> {
     codec: Arc<dyn ArrayToBytesCodecTraits>,
     handle: Arc<H>,
     shape: ChunkShape,
@@ -121,7 +121,8 @@ pub(crate) struct SyncPlannedArrayPartialEncoder<H: ?Sized> {
 
 impl<H: ?Sized> SyncPlannedArrayPartialEncoder<H> {
     /// Create a new synchronous planned partial encoder over `handle` for chunks of `shape`.
-    pub(crate) fn new(
+    #[must_use]
+    pub fn new(
         codec: Arc<dyn ArrayToBytesCodecTraits>,
         handle: Arc<H>,
         shape: &[NonZeroU64],
@@ -334,7 +335,7 @@ where
 /// mutex, and any failed encode, erase, or cancelled future clears cached state so subsequent
 /// calls re-read from storage.
 #[cfg(feature = "async")]
-pub(crate) struct AsyncPlannedArrayPartialEncoder<H: ?Sized> {
+pub struct AsyncPlannedArrayPartialEncoder<H: ?Sized> {
     codec: Arc<dyn ArrayToBytesCodecTraits>,
     handle: Arc<H>,
     shape: ChunkShape,
@@ -346,7 +347,8 @@ pub(crate) struct AsyncPlannedArrayPartialEncoder<H: ?Sized> {
 #[cfg(feature = "async")]
 impl<H: ?Sized> AsyncPlannedArrayPartialEncoder<H> {
     /// Create a new asynchronous planned partial encoder over `handle` for chunks of `shape`.
-    pub(crate) fn new(
+    #[must_use]
+    pub fn new(
         codec: Arc<dyn ArrayToBytesCodecTraits>,
         handle: Arc<H>,
         shape: &[NonZeroU64],

@@ -179,12 +179,14 @@ async fn sharding_optional_codec<T: ElementOwned + Clone + PartialEq + Debug>(
         vec![vec![2, 2], vec![3, 3], vec![2, 3]],
         vec![vec![1, 1], vec![0, 0]],
     ];
-    let partial_decoder = codec.clone().partial_decoder(
-        Arc::new(encoded.clone()),
-        &shard_shape,
-        &options,
-        &Resources::default(),
-    )?;
+    let partial_decoder: Arc<dyn zarrs::array::SyncArrayPartialDecoderTraits> =
+        Arc::new(zarrs::array::PlannedArrayPartialDecoder::prepare_sync(
+            codec.clone(),
+            Arc::new(encoded.clone()),
+            &shard_shape,
+            &options,
+            &Resources::default(),
+        )?);
     let decoded = partial_decoder.partial_decode(&indexer, &options, &Resources::default())?;
     assert_eq!(T::from_array_bytes(&data_type, decoded)?, expected);
 
@@ -227,15 +229,16 @@ async fn sharding_optional_codec<T: ElementOwned + Clone + PartialEq + Debug>(
 
     #[cfg(feature = "async")]
     {
-        let partial_decoder = codec
-            .clone()
-            .async_partial_decoder(
+        let partial_decoder: Arc<dyn zarrs::array::AsyncArrayPartialDecoderTraits> = Arc::new(
+            zarrs::array::PlannedArrayPartialDecoder::prepare_async(
+                codec.clone(),
                 Arc::new(encoded),
                 &shard_shape,
                 &options,
                 &Resources::default(),
             )
-            .await?;
+            .await?,
+        );
         let decoded = partial_decoder
             .partial_decode(&indexer, &options, &Resources::default())
             .await?;

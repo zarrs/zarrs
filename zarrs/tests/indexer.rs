@@ -274,26 +274,30 @@ fn indexer_partial_decode_impl<T: ElementOwned>(
     );
 
     let partial_decoder = if _async {
-        bound_codec
-            .clone()
-            .async_partial_decoder(
+        let decoder: Arc<dyn zarrs::array::AsyncArrayPartialDecoderTraits> = Arc::new(
+            zarrs::array::PlannedArrayPartialDecoder::prepare_async(
+                bound_codec.clone(),
                 encoded_chunk.clone(),
                 shape,
                 &CodecOptions::default(),
                 &Resources::default(),
             )
             .await
-            .unwrap()
+            .unwrap(),
+        );
+        decoder
     } else {
-        bound_codec
-            .clone()
-            .partial_decoder(
+        let decoder: Arc<dyn zarrs::array::SyncArrayPartialDecoderTraits> = Arc::new(
+            zarrs::array::PlannedArrayPartialDecoder::prepare_sync(
+                bound_codec.clone(),
                 encoded_chunk,
                 shape,
                 &CodecOptions::default(),
                 &Resources::default(),
             )
-            .unwrap()
+            .unwrap(),
+        );
+        decoder
     };
 
     T::from_array_bytes(
@@ -341,15 +345,12 @@ fn indexer_partial_encode_impl<T: ElementOwned>(
 
     // TODO: Async partial encoder
     let output = Arc::new(Mutex::new(Some(encoded_chunk.to_vec())));
-    let partial_encoder = bound_codec
-        .clone()
-        .partial_encoder(
-            output.clone(),
-            shape,
-            &CodecOptions::default(),
-            &Resources::default(),
-        )
-        .unwrap();
+    let partial_encoder = zarrs::array::SyncPlannedArrayPartialEncoder::new(
+        bound_codec.clone(),
+        output.clone(),
+        shape,
+    );
+    use zarrs::array::SyncArrayPartialEncoderTraits;
     assert_eq!(
         partial_encoder.supports_partial_encode(),
         bound_codec.supports_partial_encode() && output.supports_partial_encode()

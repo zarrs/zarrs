@@ -1091,16 +1091,16 @@ fn sharded_partial_decoder_reshaped_target_matches_subset_and_fallback() {
         .unwrap()
         .into_vec();
 
+    use zarrs::array::codec::{PlannedArrayPartialDecoder, SyncArrayPartialDecoderTraits};
     // ShardingPartialDecoder reshapes compatible flat targets for full-shard and single-subchunk subsets
-    let partial_decoder = sharding
-        .clone()
-        .partial_decoder(
-            Arc::new(encoded),
-            &shard_shape,
-            &CodecOptions::default(),
-            &Resources::default(),
-        )
-        .unwrap();
+    let partial_decoder = PlannedArrayPartialDecoder::prepare_sync(
+        sharding.clone(),
+        Arc::new(encoded),
+        &shard_shape,
+        &CodecOptions::default(),
+        &Resources::default(),
+    )
+    .unwrap();
     for (subset, expected_slice) in [
         (ArraySubset::new_with_ranges(&[0..4, 0..2]), &expected[..]),
         (ArraySubset::new_with_ranges(&[2..4, 0..2]), &expected[8..]),
@@ -1197,15 +1197,16 @@ async fn async_sharded_partial_decoder_reshaped_target_matches_subset() {
         .unwrap()
         .into_vec();
 
-    let async_partial_decoder = sharding
-        .async_partial_decoder(
-            Arc::new(encoded),
-            &shard_shape,
-            &CodecOptions::default(),
-            &Resources::default(),
-        )
-        .await
-        .unwrap();
+    use zarrs::array::codec::{AsyncArrayPartialDecoderTraits, PlannedArrayPartialDecoder};
+    let async_partial_decoder = PlannedArrayPartialDecoder::prepare_async(
+        sharding,
+        Arc::new(encoded),
+        &shard_shape,
+        &CodecOptions::default(),
+        &Resources::default(),
+    )
+    .await
+    .unwrap();
     let mut output = vec![0u8; expected.len()];
     {
         // SAFETY: one non-overlapping view, dropped before reading `output`.

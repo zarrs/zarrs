@@ -1068,18 +1068,13 @@ mod tests {
             .unwrap()
             .into_vec();
         let output = Arc::new(Mutex::new(Some(encoded_chunk)));
-        let partial_encoder = crate::array::CodecChainBound::from_bound_for_test(
-            vec![codec.clone()],
-            bytes_codec.clone(),
-            vec![],
-        )
-        .partial_encoder(
-            output.clone(),
-            shape,
-            &CodecOptions::default(),
-            &Resources::default(),
-        )
-        .unwrap();
+        use crate::array::codec::SyncArrayPartialEncoderTraits;
+        let chain = Arc::new(
+            crate::array::CodecChainBound::new(vec![codec.clone()], bytes_codec.clone(), vec![])
+                .unwrap(),
+        );
+        let partial_encoder =
+            crate::array::SyncPlannedArrayPartialEncoder::new(chain, output.clone(), shape);
         assert!(partial_encoder.supports_partial_encode());
 
         let bytes = crate::array::transmute_to_bytes_vec(elements_partial_encode);

@@ -124,8 +124,8 @@ enum ExternalHandle<H: ?Sized> {
     Present(Arc<H>),
 }
 
-/// A partial array decoder backed by a reusable [`PreparedDecoder`] and driven via the sans-I/O drivers.
-pub(crate) struct PlannedArrayPartialDecoder<H: ?Sized> {
+/// A partial array decoder backed by a reusable [`PreparedDecoder`] and driven via [`driver::drive`] and [`driver::async_drive`].
+pub struct PlannedArrayPartialDecoder<H: ?Sized> {
     prepared: Arc<dyn PreparedDecoder>,
     input_handle: ExternalHandle<H>,
     data_type: DataType,
@@ -241,7 +241,8 @@ impl<H: ?Sized> PlannedArrayPartialDecoder<H> {
     /// Construct a planned partial decoder from an already-prepared decoder.
     ///
     /// Drops `input_handle` immediately if `prepared.needs_external_io()` is `false`.
-    pub(crate) fn from_prepared(
+    #[must_use]
+    pub fn from_prepared(
         prepared: Arc<dyn PreparedDecoder>,
         input_handle: Arc<H>,
         data_type: DataType,
@@ -321,7 +322,10 @@ where
     H: SyncBytesPartialDecoderTraits + ?Sized + 'static,
 {
     /// Prepare a synchronous planned partial decoder for `codec` over `input_handle`.
-    pub(crate) fn prepare_sync(
+    ///
+    /// # Errors
+    /// Returns a [`CodecIoError`] if preparation fails.
+    pub fn prepare_sync(
         codec: Arc<dyn ArrayToBytesCodecTraits>,
         input_handle: Arc<H>,
         shape: &[NonZeroU64],
@@ -345,7 +349,10 @@ where
     H: AsyncBytesPartialDecoderTraits + ?Sized + 'static,
 {
     /// Prepare an asynchronous planned partial decoder for `codec` over `input_handle`.
-    pub(crate) async fn prepare_async(
+    ///
+    /// # Errors
+    /// Returns a [`CodecIoError`] if preparation fails.
+    pub async fn prepare_async(
         codec: Arc<dyn ArrayToBytesCodecTraits>,
         input_handle: Arc<H>,
         shape: &[NonZeroU64],

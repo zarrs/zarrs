@@ -181,24 +181,27 @@ async fn sharding_decode_into_target_shape() -> Result<(), Box<dyn std::error::E
             &options,
             &ComputeResources::default(),
         )?;
-        let partial_decoder = codec.clone().partial_decoder(
-            Arc::new(encoded.clone()),
-            &shard_shape,
-            &options,
-            &Resources::default(),
-        )?;
+        let partial_decoder: Arc<dyn zarrs::array::SyncArrayPartialDecoderTraits> =
+            Arc::new(zarrs::array::PlannedArrayPartialDecoder::prepare_sync(
+                codec.clone(),
+                Arc::new(encoded.clone()),
+                &shard_shape,
+                &options,
+                &Resources::default(),
+            )?);
         let decoded_subset =
             partial_decoder.partial_decode(&subset, &options, &Resources::default())?;
         #[cfg(feature = "async")]
-        let async_partial_decoder = codec
-            .clone()
-            .async_partial_decoder(
+        let async_partial_decoder: Arc<dyn zarrs::array::AsyncArrayPartialDecoderTraits> = Arc::new(
+            zarrs::array::PlannedArrayPartialDecoder::prepare_async(
+                codec.clone(),
                 Arc::new(encoded.clone()),
                 &shard_shape,
                 &options,
                 &Resources::default(),
             )
-            .await?;
+            .await?,
+        );
 
         for layout in layouts(32) {
             let mut buffers = LayoutBuffers::new(&data_type, &layout);

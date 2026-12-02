@@ -274,16 +274,16 @@ where
     let input_handle: Arc<dyn zarrs::array::AsyncBytesPartialDecoderTraits> =
         Arc::new((storage_transformer, array.chunk_key(&[0, 0]).unwrap()));
 
-    Ok(array
-        .codecs_bound()
-        .clone()
-        .async_partial_decoder(
+    Ok(Arc::new(
+        zarrs::array::PlannedArrayPartialDecoder::prepare_async(
+            array.codecs_bound().clone(),
             input_handle,
             &array.chunk_shape(&[0, 0])?,
             array.codec_options(),
             &Resources::default(),
         )
-        .await?)
+        .await?,
+    ))
 }
 
 #[tokio::test]

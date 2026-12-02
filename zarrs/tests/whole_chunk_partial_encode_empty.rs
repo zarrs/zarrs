@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use zarrs::array::{
     ArrayBytes, ArrayBytesOffsets, ArraySubset, CodecChain, CodecChainBound, DataType, FillValue,
-    Resources, data_type,
+    Resources, SyncArrayPartialEncoderTraits, SyncPlannedArrayPartialEncoder, data_type,
 };
 use zarrs::metadata::v3::MetadataV3;
 use zarrs::storage::store::MemoryStore;
@@ -103,10 +103,7 @@ fn whole_chunk_partial_encode_empty() {
             let key = StoreKey::new("c").unwrap();
             let handle = Arc::new((store.clone(), key.clone()));
             let encode = |bytes: &ArrayBytes| {
-                case.codec
-                    .clone()
-                    .partial_encoder(handle.clone(), &shape(), &options, &Resources::default())
-                    .unwrap()
+                SyncPlannedArrayPartialEncoder::new(case.codec.clone(), handle.clone(), &shape())
                     .partial_encode(&whole, bytes, &options, &Resources::default())
                     .unwrap();
             };
@@ -156,19 +153,17 @@ mod r#async {
                 let key = StoreKey::new("c").unwrap();
                 let handle = Arc::new((store.clone(), key.clone()));
                 let encode = async |bytes: &ArrayBytes<'_>| {
-                    case.codec
-                        .clone()
-                        .async_partial_encoder(
-                            handle.clone(),
-                            &shape(),
-                            &options,
-                            &Resources::default(),
-                        )
-                        .await
-                        .unwrap()
-                        .partial_encode(&whole, bytes, &options, &Resources::default())
-                        .await
-                        .unwrap();
+                    use zarrs::array::{
+                        AsyncArrayPartialEncoderTraits, AsyncPlannedArrayPartialEncoder,
+                    };
+                    AsyncPlannedArrayPartialEncoder::new(
+                        case.codec.clone(),
+                        handle.clone(),
+                        &shape(),
+                    )
+                    .partial_encode(&whole, bytes, &options, &Resources::default())
+                    .await
+                    .unwrap();
                 };
                 encode(&case.data).await;
                 assert!(store.get(&key).await.unwrap().is_some(), "{name}");
