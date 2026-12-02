@@ -305,4 +305,82 @@ impl<TStorage: ?Sized> Array<TStorage> {
             )
             .map_err(ArrayError::CodecError)
     }
+
+    /// Decode the encoded chunk `chunk_encoded` with `chunk_shape` asynchronously, offloading to
+    /// Rayon when eligible.
+    #[cfg(feature = "async")]
+    pub(super) async fn async_decode_chunk(
+        &self,
+        chunk_encoded: Bytes,
+        chunk_shape: &[NonZeroU64],
+        options: &CodecOptions,
+        resources: &Resources,
+    ) -> Result<ArrayBytes<'static>, ArrayError> {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let work_bytes =
+                zarrs_codec::plan::whole_chunk_hint(self.codecs_bound().as_ref(), chunk_shape)
+                    .compute_bytes
+                    .max(chunk_encoded.len() as u64);
+            if crate::array::codec::driver::should_offload(work_bytes, resources) {
+                let codecs = self.codecs_bound().clone();
+                let shape: smallvec::SmallVec<[NonZeroU64; 4]> = chunk_shape.into();
+                let options = *options;
+                let compute = resources.compute().clone();
+                return crate::array::codec::driver::spawn_on_rayon(move || {
+                    Ok(codecs
+                        .decode(CowBytes::Shared(chunk_encoded), &shape, &options, &compute)?
+                        .into_owned())
+                })
+                .await
+                .map_err(ArrayError::CodecError);
+            }
+        }
+        self.decode_chunk(chunk_encoded, chunk_shape, options, resources)
+    }
+
+    /// Decode the encoded chunk `chunk_encoded` with `chunk_shape` directly into a `'static`
+    /// [`OwnedFixedTarget`](zarrs_codec::plan::OwnedFixedTarget), offloading to Rayon when
+    /// eligible.
+    #[cfg(feature = "async")]
+    pub(super) async fn async_decode_chunk_owned(
+        &self,
+        chunk_encoded: Bytes,
+        chunk_shape: &[NonZeroU64],
+        mut output_target: zarrs_codec::plan::OwnedFixedTarget,
+        options: &CodecOptions,
+        resources: &Resources,
+    ) -> Result<(), ArrayError> {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let work_bytes =
+                zarrs_codec::plan::whole_chunk_hint(self.codecs_bound().as_ref(), chunk_shape)
+                    .compute_bytes
+                    .max(chunk_encoded.len() as u64);
+            if crate::array::codec::driver::should_offload(work_bytes, resources) {
+                let codecs = self.codecs_bound().clone();
+                let shape: smallvec::SmallVec<[NonZeroU64; 4]> = chunk_shape.into();
+                let options = *options;
+                let compute = resources.compute().clone();
+                return crate::array::codec::driver::spawn_on_rayon(move || {
+                    codecs.decode_into(
+                        CowBytes::Shared(chunk_encoded).into(),
+                        &shape,
+                        output_target.target_mut(),
+                        &options,
+                        &compute,
+                    )
+                })
+                .await
+                .map_err(ArrayError::CodecError);
+            }
+        }
+        self.decode_chunk_into(
+            chunk_encoded,
+            chunk_shape,
+            output_target.target_mut(),
+            options,
+            resources,
+        )
+    }
 }

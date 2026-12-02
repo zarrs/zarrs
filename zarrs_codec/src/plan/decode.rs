@@ -372,7 +372,13 @@ pub fn whole_chunk_hint(codec: &dyn ArrayToBytesCodecTraits, shape: &[NonZeroU64
         .iter()
         .try_fold(1u64, |acc, d| acc.checked_mul(d.get()))
         .unwrap_or(u64::MAX);
-    let elem_size = codec.data_type().as_fixed().map_or(1, |f| f.size()) as u64;
+    let mut dt = codec.data_type();
+    let mut mask_bytes = 0u64;
+    while let Some(inner) = dt.optional_inner() {
+        mask_bytes += 1;
+        dt = inner;
+    }
+    let elem_size = dt.as_fixed().map_or(1, |f| f.size() as u64) + mask_bytes;
     StepHint {
         compute_bytes: num_elements.saturating_mul(elem_size),
     }

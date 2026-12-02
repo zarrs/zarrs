@@ -5,6 +5,8 @@ use std::sync::Arc;
 
 use crate::array::Resources;
 use zarrs_chunk_grid::{ChunkGrid, Indexer};
+#[cfg(feature = "async")]
+use zarrs_codec::plan::OwnedFixedTarget;
 use zarrs_codec::plan::{
     ByteSource, DecodeRequest, PlanIndexer, PrepareDecode, PreparedDecoder, TaskTarget, TaskValue,
 };
@@ -118,6 +120,35 @@ impl SyncBytesPartialDecoderTraits for MissingExternalHandle {
     }
 }
 
+#[cfg(feature = "async")]
+#[maybe_send_sync::async_trait]
+impl AsyncBytesPartialDecoderTraits for MissingExternalHandle {
+    async fn exists(&self) -> Result<bool, StorageError> {
+        Ok(false)
+    }
+
+    async fn size(&self) -> Result<Option<u64>, StorageError> {
+        Ok(None)
+    }
+
+    fn size_held(&self) -> usize {
+        0
+    }
+
+    async fn partial_decode_many<'a>(
+        &'a self,
+        _decoded_regions: ByteRangeIterator<'a>,
+        _options: &CodecOptions,
+        _resources: &Resources,
+    ) -> Result<Option<Vec<CowBytes<'a>>>, StorageError> {
+        Ok(None)
+    }
+
+    fn supports_partial_decode(&self) -> bool {
+        true
+    }
+}
+
 enum ExternalHandle<H: ?Sized> {
     None,
     Missing,
@@ -193,18 +224,58 @@ pub(crate) fn plan_and_drive_decode_into_sync<H: SyncBytesPartialDecoderTraits +
     Ok(())
 }
 
+/// Decoded fixed element size in bytes (including 1 byte per optional validity mask layer), or
+/// `None` for variable-length data types.
+#[cfg(feature = "async")]
+pub(crate) fn fixed_decoded_elem_size(mut data_type: &DataType) -> Option<u64> {
+    let mut mask_bytes = 0u64;
+    while let Some(inner) = data_type.optional_inner() {
+        mask_bytes += 1;
+        data_type = inner;
+    }
+    data_type.as_fixed().map(|f| f.size() as u64 + mask_bytes)
+}
+
 /// Plan and drive a one-shot asynchronous partial decode directly, without building a reusable
 /// [`PreparedDecoder`] facade.
+///
+/// Offloads eligible compute steps to Rayon when [`Resources::compute_offload_threshold`] is
+/// enabled and `indexer` is an array subset.
 #[cfg(feature = "async")]
 pub(crate) async fn plan_and_drive_decode_async<H: AsyncBytesPartialDecoderTraits + ?Sized>(
     codec: Arc<dyn ArrayToBytesCodecTraits>,
-    source: ByteSource<'_>,
+    source: ByteSource<'static>,
     handle: &H,
     shape: &[NonZeroU64],
     indexer: &dyn Indexer,
     options: &CodecOptions,
     resources: &Resources,
 ) -> Result<ArrayBytes<'static>, CodecIoError> {
+    if driver::offload_active(resources)
+        && let Some(subset) = indexer.as_array_subset()
+    {
+        let eligible = match fixed_decoded_elem_size(codec.data_type()) {
+            Some(elem_size) => {
+                let work_bytes = if codec.as_subchunking().is_some() {
+                    subset.num_elements().saturating_mul(elem_size)
+                } else {
+                    zarrs_codec::plan::whole_chunk_hint(codec.as_ref(), shape).compute_bytes
+                };
+                driver::should_offload(work_bytes, resources)
+            }
+            None => true,
+        };
+        if eligible {
+            let request = DecodeRequest {
+                indexer: PlanIndexer::Subset(subset.to_array_subset()),
+                target: TaskTarget::Value,
+            };
+            let task = codec.plan_decode(source, shape, request, options)?;
+            return Ok(expect_array_value(
+                driver::async_drive_offload(task, handle, options, resources).await?,
+            )?);
+        }
+    }
     let request = DecodeRequest {
         indexer: PlanIndexer::Borrowed(indexer),
         target: TaskTarget::Value,
@@ -213,6 +284,31 @@ pub(crate) async fn plan_and_drive_decode_async<H: AsyncBytesPartialDecoderTrait
     Ok(expect_array_value(
         driver::async_drive(task, handle, options, resources).await?,
     )?)
+}
+
+/// Plan and drive a one-shot asynchronous partial decode directly into an owned `'static` fixed
+/// target, offloading eligible compute steps to Rayon.
+#[cfg(feature = "async")]
+#[expect(clippy::too_many_arguments)]
+pub(crate) async fn plan_and_drive_decode_owned_async<
+    H: AsyncBytesPartialDecoderTraits + ?Sized,
+>(
+    codec: Arc<dyn ArrayToBytesCodecTraits>,
+    source: ByteSource<'static>,
+    handle: &H,
+    shape: &[NonZeroU64],
+    indexer: PlanIndexer<'static>,
+    output_target: OwnedFixedTarget,
+    options: &CodecOptions,
+    resources: &Resources,
+) -> Result<(), CodecIoError> {
+    let request = DecodeRequest {
+        indexer,
+        target: TaskTarget::Owned(output_target),
+    };
+    let task = codec.plan_decode(source, shape, request, options)?;
+    let _ = driver::async_drive_offload(task, handle, options, resources).await?;
+    Ok(())
 }
 
 /// Plan and drive a one-shot asynchronous partial decode into `output_target` directly.
@@ -363,7 +459,7 @@ where
         let prepared = match codec.prepare_decode(ByteSource::external(), shape, options)? {
             PrepareDecode::Ready(prepared) => prepared,
             PrepareDecode::Plan(task) => expect_prepared_value(
-                driver::async_drive(task, &*input_handle, options, resources).await?,
+                driver::async_drive_offload(task, &*input_handle, options, resources).await?,
             )?,
         };
         Ok(Self::from_prepared(prepared, input_handle, data_type))
@@ -509,6 +605,43 @@ where
         options: &CodecOptions,
         resources: &Resources,
     ) -> Result<ArrayBytes<'a>, CodecIoError> {
+        if driver::offload_active(resources)
+            && let Some(subset) = indexer.as_array_subset()
+        {
+            let eligible = match fixed_decoded_elem_size(&self.data_type) {
+                Some(elem_size) => driver::should_offload(
+                    subset.num_elements().saturating_mul(elem_size),
+                    resources,
+                ),
+                None => true,
+            };
+            if eligible {
+                let request = DecodeRequest {
+                    indexer: PlanIndexer::Subset(subset.to_array_subset()),
+                    target: TaskTarget::Value,
+                };
+                let task = self.prepared.clone().plan_decode(request, options)?;
+                let value = match &self.input_handle {
+                    ExternalHandle::Present(handle) => {
+                        driver::async_drive_offload(task, &**handle, options, resources).await?
+                    }
+                    ExternalHandle::Missing => {
+                        driver::async_drive_offload(
+                            task,
+                            &MissingExternalHandle,
+                            options,
+                            resources,
+                        )
+                        .await?
+                    }
+                    ExternalHandle::None => {
+                        driver::async_drive_offload(task, &NoExternalHandle, options, resources)
+                            .await?
+                    }
+                };
+                return Ok(expect_array_value(value)?);
+            }
+        }
         let request = DecodeRequest {
             indexer: PlanIndexer::Borrowed(indexer),
             target: TaskTarget::Value,

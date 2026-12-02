@@ -53,6 +53,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `chunk_concurrent_minimum` is private array state initialized from `Config`; `concurrency_chunks_and_codec` takes the minimum directly instead of `CodecOptions`
   - Add `Resources::{io_target,set_io_target,with_io_target}` (default `32`; `0` unconstrained) and `Resources::{read_coalescing,set_read_coalescing,with_read_coalescing}` overrides, plus `{Sync,Async}BytesPartialDecoderTraits::read_hints`
   - Coalesce nearby byte ranges of the same key in the sans-I/O read and write drivers according to `ReadHints::coalescing` (or `Resources::read_coalescing`), splitting spans above `max_coalesced_bytes` and bounding concurrent I/O with `Resources::io_target`
+  - Add `Resources::{compute_offload_threshold,set_compute_offload_threshold,with_compute_offload_threshold}` (default `Some(65536)` on native targets, `None` on `wasm32`) to offload eligible `'static` async decode work onto Rayon (including fixed-length and F-ordered `async_retrieve_*` reads via `OwnedFixedTarget`, while keeping caller-borrowed `*_into` paths inline)
 - **Breaking**: Add operation traits decoupling array methods from the `Array` type: `ArrayOps`, `ArrayMutOps`, `{Sync,Async}ArrayReadOps`, `{Sync,Async}ArrayWriteOps`, and `{Sync,Async}ArrayUpdateOps`
   - These are implemented as inherent traits on `Array` and `ArrayCached`
   - Array getter methods provided by these traits are no longer `const`
@@ -186,7 +187,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking**: Separate storage errors from codec errors and expose the sans-I/O task drivers
   - Add `CodecIoError` (re-exported from `zarrs::array` and `zarrs::array::codec`, convertible into `ArrayError`) and remove `CodecError::StorageError`
   - `{Sync,Async}BytesPartial{Decoder,Encoder}Traits` return `StorageError` directly; `{Sync,Async}ArrayPartial{Decoder,Encoder}Traits`, `{Sync,Async}ArrayPartialDecoderSubchunkingTraits`, and `PlannedArrayPartialDecoder` / `{Sync,Async}PlannedArrayPartialEncoder` return `CodecIoError`
-  - Expose `zarrs::array::codec::driver::{drive, async_drive, drive_write, async_drive_write}`
+  - Expose `zarrs::array::codec::driver::{drive, async_drive, async_drive_offload, drive_write, async_drive_write}`
 - **Breaking**: Move `{Sync,Async}{Array,Bytes}Partial{Decoder,Encoder}Traits`, `{Sync,Async}ArrayPartialDecoderSubchunkingTraits`, and `ArrayPartialDecoderNoSubchunkingTraits` (and their `(storage, key)` and in-memory implementations) from `zarrs_codec` into `zarrs` (re-exported from `zarrs::array` and `zarrs::array::codec`)
 - **Breaking**: Replace per-codec partial decoder and encoder factories with planned partial decoding and encoding across all codec chains and array read/update operations
   - Remove `partial_decoder`, `async_partial_decoder`, `partial_encoder`, and `async_partial_encoder` from `ArrayToArrayCodecTraits`, `ArrayToBytesCodecTraits`, and `BytesToBytesCodecTraits`, remove `CodecPartialDefault`, `PartialDecoderCapability`, `PartialEncoderCapability`, `CodecTraits::partial_decoder_capability`, `CodecTraits::partial_encoder_capability`, and `ByteIntervalPartialDecoder`, and remove `ShardingPartialDecoder` and `ShardingPartialEncoder`

@@ -7,7 +7,11 @@ use futures::{StreamExt, TryStreamExt};
 use inherent::inherent;
 #[cfg(not(target_arch = "wasm32"))]
 use rayon::iter::ParallelIterator;
+#[cfg(feature = "async")]
+use zarrs_codec::ArrayToBytesCodecTraits;
 use zarrs_codec::plan::{ByteSource, TaskValue, plan_retrieve_encoded_subchunk};
+#[cfg(feature = "async")]
+use zarrs_codec::plan::{OwnedFixedTarget, OwnedOutput, PlanIndexer};
 use zarrs_codec::{
     ArrayBytesTarget, CodecError, EncodedSubchunk, InvalidNumberOfElementsError,
     copy_fill_value_into,
@@ -28,6 +32,8 @@ use super::{
 use super::{AsyncArrayReadOps, AsyncReadableStorageTraits};
 use crate::IntoConcurrentLimitIterator;
 #[cfg(feature = "async")]
+use crate::array::ElementOrder;
+#[cfg(feature = "async")]
 use crate::array::codec::AsyncArrayPartialDecoderTraits;
 use crate::array::codec::SyncArrayPartialDecoderTraits;
 use crate::array::codec::planned_partial_decoder::{
@@ -36,6 +42,7 @@ use crate::array::codec::planned_partial_decoder::{
 #[cfg(feature = "async")]
 use crate::array::codec::planned_partial_decoder::{
     plan_and_drive_decode_async, plan_and_drive_decode_into_async,
+    plan_and_drive_decode_owned_async,
 };
 use crate::array::{ArrayBytes, ArraySubset, ChunkShapeTraits, Resources};
 
@@ -55,10 +62,41 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits + 'static> AsyncArrayReadOps
     ) -> Result<T, ArrayError> {
         let options = self.codec_options();
         let chunk_shape = self.chunk_shape(chunk_indices)?;
+        let shape_u64 = bytemuck::must_cast_slice(&chunk_shape);
+        ambisync::async_only! {
+            if self.element_order().is_reordered(shape_u64)
+                && self.should_offload_fixed_work(
+                    chunk_shape.num_elements_u64(),
+                    &chunk_shape,
+                    resources,
+                )
+                // SAFETY: compact F-order strides map distinct indices to distinct elements.
+                && let Some((owned, target)) = unsafe {
+                    OwnedOutput::new_strided(
+                        self.data_type(),
+                        shape_u64,
+                        &ElementOrder::F.strides(shape_u64),
+                    )
+                }?
+            {
+                self.async_retrieve_chunk_owned_with_shape(
+                    chunk_indices,
+                    &chunk_shape,
+                    target,
+                    options,
+                    resources,
+                )
+                .await?;
+                // SAFETY: retrieval wrote every element and valid 0/1 mask bytes, and `target`
+                // has been dropped inside `async_retrieve_chunk_owned_with_shape`.
+                let bytes = unsafe { owned.into_array_bytes() }?;
+                return T::from_array_bytes(bytes, shape_u64, self.data_type(), ElementOrder::F);
+            }
+        }
         super::async_retrieve_in_order(
             self.data_type(),
             self.element_order(),
-            bytemuck::must_cast_slice(&chunk_shape),
+            shape_u64,
             async |target| {
                 self.async_retrieve_chunk_into_with_options(
                     chunk_indices,
@@ -114,10 +152,49 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits + 'static> AsyncArrayReadOps
         let options = self.codec_options();
         let chunk_shape = self.chunk_shape(chunk_indices)?;
         super::validate_partial_chunk_subset(indexer, bytemuck::must_cast_slice(&chunk_shape))?;
+        let order = super::indexer_element_order(indexer, self.element_order());
+        let output_shape = indexer.output_shape();
+        ambisync::async_only! {
+            if order.is_reordered(&output_shape)
+                && let Some(subset) = indexer.as_array_subset()
+                && self.should_offload_fixed_work(
+                    subset.num_elements(),
+                    &chunk_shape,
+                    resources,
+                )
+                // SAFETY: compact F-order strides map distinct indices to distinct elements.
+                && let Some((owned, target)) = unsafe {
+                    OwnedOutput::new_strided(
+                        self.data_type(),
+                        &output_shape,
+                        &ElementOrder::F.strides(&output_shape),
+                    )
+                }?
+            {
+                self.async_retrieve_partial_chunk_owned_with_shape(
+                    chunk_indices,
+                    &chunk_shape,
+                    subset.to_array_subset(),
+                    target,
+                    options,
+                    resources,
+                )
+                .await?;
+                // SAFETY: retrieval wrote every element and valid 0/1 mask bytes, and `target`
+                // has been dropped inside `async_retrieve_partial_chunk_owned_with_shape`.
+                let bytes = unsafe { owned.into_array_bytes() }?;
+                return T::from_array_bytes(
+                    bytes,
+                    &output_shape,
+                    self.data_type(),
+                    ElementOrder::F,
+                );
+            }
+        }
         super::async_retrieve_in_order(
             self.data_type(),
-            super::indexer_element_order(indexer, self.element_order()),
-            &indexer.output_shape(),
+            order,
+            &output_shape,
             async |target| {
                 self.async_retrieve_partial_chunk_into_with_shape(
                     chunk_indices,
@@ -169,6 +246,42 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits + 'static> AsyncArrayReadOps
     ) -> Result<T, ArrayError> {
         let chunks = super::array_subset_chunks(self, array_subset)?;
         let array_subset_shape = array_subset.shape();
+        ambisync::async_only! {
+            if self.element_order().is_reordered(&array_subset_shape)
+                && !chunks.is_empty()
+                && self.should_offload_fixed_work(
+                    array_subset.num_elements(),
+                    &self.chunk_shape(chunks.start())?,
+                    resources,
+                )
+                // SAFETY: compact F-order strides map distinct indices to distinct elements.
+                && let Some((owned, target)) = unsafe {
+                    OwnedOutput::new_strided(
+                        self.data_type(),
+                        &array_subset_shape,
+                        &ElementOrder::F.strides(&array_subset_shape),
+                    )
+                }?
+            {
+                self.async_retrieve_array_subset_into_owned(
+                    array_subset,
+                    &chunks,
+                    target,
+                    self.codec_options(),
+                    resources,
+                )
+                .await?;
+                // SAFETY: retrieval wrote every element and valid 0/1 mask bytes, and `target`
+                // has been dropped inside `async_retrieve_array_subset_into_owned`.
+                let bytes = unsafe { owned.into_array_bytes() }?;
+                return T::from_array_bytes(
+                    bytes,
+                    &array_subset_shape,
+                    self.data_type(),
+                    ElementOrder::F,
+                );
+            }
+        }
         super::async_retrieve_in_order(
             self.data_type(),
             self.element_order(),
@@ -288,8 +401,10 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits + 'static> AsyncArrayReadOps
             &element_indices,
             options,
         )?;
-        let value =
-            crate::array::codec::driver::async_drive(task, &handle, options, resources).await?;
+        let value = ambisync::alt!(
+            sync => crate::array::codec::driver::drive(task, &handle, options, resources)?,
+            async => crate::array::codec::driver::async_drive_offload(task, &handle, options, resources).await?,
+        );
         if let TaskValue::EncodedSubchunk(subchunk) = value {
             Ok(subchunk)
         } else {
@@ -360,19 +475,28 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits + 'static> AsyncArrayReadOps
         };
         let options = self.codec_options();
         let chunk_shape = self.chunk_shape(chunk_indices)?;
-        // One retrieval decodes the chunk, and takes it so that its bytes can be decoded in place if they are unique
-        let chunk_encoded = std::cell::Cell::new(Some(chunk_encoded));
-        let take_encoded = || chunk_encoded.take().expect("one retrieval");
-        super::retrieve_in_order(
-            self.data_type(),
-            self.element_order(),
-            bytemuck::must_cast_slice(&chunk_shape),
-            |target| {
-                self.decode_chunk_into(take_encoded(), &chunk_shape, target, options, resources)
+        ambisync::alt!(
+            sync => {
+                // One retrieval decodes the chunk, and takes it so that its bytes can be decoded in place if they are unique
+                let chunk_encoded = std::cell::Cell::new(Some(chunk_encoded));
+                let take_encoded = || chunk_encoded.take().expect("one retrieval");
+                super::retrieve_in_order(
+                    self.data_type(),
+                    self.element_order(),
+                    bytemuck::must_cast_slice(&chunk_shape),
+                    |target| {
+                        self.decode_chunk_into(take_encoded(), &chunk_shape, target, options, resources)
+                    },
+                    || self.decode_chunk(take_encoded(), &chunk_shape, options, resources),
+                )
+                .map(Some)
             },
-            || self.decode_chunk(take_encoded(), &chunk_shape, options, resources),
+            async => {
+                self.async_decode_chunk_in_order(chunk_encoded, &chunk_shape, options, resources)
+                    .await
+                    .map(Some)
+            },
         )
-        .map(Some)
     }
 
     #[allow(clippy::missing_errors_doc)]
@@ -460,29 +584,76 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits + 'static> Array<TStorage> {
                 );
 
                 // Delegate to appropriate helper based on data type size
-                let bytes = if let Some(buffers) =
-                    FixedDecodeBuffers::new(self.data_type(), array_subset_shape)
-                {
-                    self.async_retrieve_multi_chunk_fixed(
-                        array_subset,
-                        chunks,
-                        buffers,
-                        chunk_concurrent_limit,
-                        options,
-                        &resources,
-                    )
-                    .await?
-                } else {
-                    self.async_retrieve_multi_chunk_variable(
-                        array_subset,
-                        chunks,
-                        array_subset_shape,
-                        chunk_concurrent_limit,
-                        options,
-                        &resources,
-                    )
-                    .await?
-                };
+                let bytes = ambisync::alt!(
+                    sync => {
+                        if let Some(buffers) =
+                            FixedDecodeBuffers::new(self.data_type(), array_subset_shape)
+                        {
+                            self.retrieve_multi_chunk_fixed(
+                                array_subset,
+                                chunks,
+                                buffers,
+                                chunk_concurrent_limit,
+                                options,
+                                &resources,
+                            )?
+                        } else {
+                            self.retrieve_multi_chunk_variable(
+                                array_subset,
+                                chunks,
+                                array_subset_shape,
+                                chunk_concurrent_limit,
+                                options,
+                                &resources,
+                            )?
+                        }
+                    },
+                    async => {
+                        if self.should_offload_fixed_work(
+                            array_subset.num_elements(),
+                            &chunk_shape,
+                            &resources,
+                        ) && let Some((owned, owned_target)) =
+                            OwnedOutput::new(self.data_type(), array_subset_shape)?
+                        {
+                            self.async_retrieve_multi_chunk_fixed_owned(
+                                array_subset,
+                                chunks,
+                                owned_target,
+                                chunk_concurrent_limit,
+                                options,
+                                &resources,
+                            )
+                            .await?;
+                            // SAFETY: chunks cover `array_subset`, every chunk wrote its disjoint
+                            // slice, and `owned_target` was dropped inside
+                            // `async_retrieve_multi_chunk_fixed_owned`.
+                            unsafe { owned.into_array_bytes() }?
+                        } else if let Some(buffers) =
+                            FixedDecodeBuffers::new(self.data_type(), array_subset_shape)
+                        {
+                            self.async_retrieve_multi_chunk_fixed(
+                                array_subset,
+                                chunks,
+                                buffers,
+                                chunk_concurrent_limit,
+                                options,
+                                &resources,
+                            )
+                            .await?
+                        } else {
+                            self.async_retrieve_multi_chunk_variable(
+                                array_subset,
+                                chunks,
+                                array_subset_shape,
+                                chunk_concurrent_limit,
+                                options,
+                                &resources,
+                            )
+                            .await?
+                        }
+                    },
+                );
                 bytes.validate(array_subset.num_elements(), self.data_type())?;
                 Ok(bytes.into_owned())
             }
@@ -514,7 +685,10 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits + 'static> Array<TStorage> {
         resources: &Resources,
     ) -> Result<ArrayBytes<'static>, ArrayError> {
         if let Some(chunk_encoded) = self.async_retrieve_encoded_chunk(chunk_indices).await? {
-            self.decode_chunk(chunk_encoded, chunk_shape, options, resources)
+            ambisync::alt!(
+                sync => self.decode_chunk(chunk_encoded, chunk_shape, options, resources),
+                async => self.async_decode_chunk(chunk_encoded, chunk_shape, options, resources).await,
+            )
         } else {
             super::fill_value_bytes(
                 self.data_type(),
@@ -681,8 +855,10 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits + 'static> Array<TStorage> {
             return Ok(None);
         };
         let chunk_shape = self.chunk_shape(chunk_indices)?;
-        self.decode_chunk(chunk_encoded, &chunk_shape, options, resources)
-            .map(Some)
+        ambisync::alt!(
+            sync => self.decode_chunk(chunk_encoded, &chunk_shape, options, resources).map(Some),
+            async => self.async_decode_chunk(chunk_encoded, &chunk_shape, options, resources).await.map(Some),
+        )
     }
 
     pub(in crate::array) async fn async_partial_decoder_with_options(
@@ -795,6 +971,283 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits + 'static> Array<TStorage> {
         .await?;
         // SAFETY: decoding covers the array subset and satisfies the target's output requirements
         Ok(unsafe { buffers.into_array_bytes() })
+    }
+}
+
+#[cfg(feature = "async")]
+impl<TStorage: ?Sized + AsyncReadableStorageTraits + 'static> Array<TStorage> {
+    /// Returns `true` if a fixed-length decode of `num_elements` across chunks of `chunk_shape`
+    /// can meet `resources.compute_offload_threshold()`.
+    fn should_offload_fixed_work(
+        &self,
+        num_elements: u64,
+        chunk_shape: &[NonZeroU64],
+        resources: &Resources,
+    ) -> bool {
+        let Some(elem_size) =
+            crate::array::codec::planned_partial_decoder::fixed_decoded_elem_size(self.data_type())
+        else {
+            return false;
+        };
+        let chunk_work = chunk_shape.num_elements_u64().saturating_mul(elem_size);
+        let work_bytes = if self.codecs_bound().as_subchunking().is_some() {
+            num_elements.saturating_mul(elem_size).min(chunk_work)
+        } else {
+            chunk_work
+        };
+        crate::array::codec::driver::should_offload(work_bytes, resources)
+    }
+
+    /// Fill a `'static` [`OwnedFixedTarget`] with this array's fill value, offloading large fills
+    /// to Rayon when eligible.
+    async fn async_fill_value_owned(
+        &self,
+        mut output_target: OwnedFixedTarget,
+        resources: &Resources,
+    ) -> Result<(), ArrayError> {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let elem_size = self.data_type().as_fixed().map_or(1, |f| f.size()) as u64;
+            let work_bytes = output_target.num_elements().saturating_mul(elem_size);
+            if crate::array::codec::driver::should_offload(work_bytes, resources) {
+                let data_type = self.data_type().clone();
+                let fill_value = self.fill_value().clone();
+                return crate::array::codec::driver::spawn_on_rayon(move || {
+                    copy_fill_value_into(&data_type, &fill_value, output_target.target_mut())
+                })
+                .await
+                .map_err(ArrayError::CodecError);
+            }
+        }
+        let _ = resources;
+        copy_fill_value_into(
+            self.data_type(),
+            self.fill_value(),
+            output_target.target_mut(),
+        )
+        .map_err(ArrayError::CodecError)
+    }
+
+    /// Decode `chunk_encoded` in `self.element_order()`, offloading eligible decode work to Rayon.
+    async fn async_decode_chunk_in_order<T: FromArrayBytes>(
+        &self,
+        chunk_encoded: Bytes,
+        chunk_shape: &[NonZeroU64],
+        options: &CodecOptions,
+        resources: &Resources,
+    ) -> Result<T, ArrayError> {
+        let shape_u64 = bytemuck::must_cast_slice(chunk_shape);
+        let order = self.element_order();
+        if !order.is_reordered(shape_u64) {
+            let bytes = self
+                .async_decode_chunk(chunk_encoded, chunk_shape, options, resources)
+                .await?;
+            return T::from_array_bytes(bytes, shape_u64, self.data_type(), order);
+        }
+        if self.should_offload_fixed_work(chunk_shape.num_elements_u64(), chunk_shape, resources)
+            // SAFETY: compact F-order strides map distinct indices to distinct elements.
+            && let Some((owned, target)) = unsafe {
+                OwnedOutput::new_strided(
+                    self.data_type(),
+                    shape_u64,
+                    &ElementOrder::F.strides(shape_u64),
+                )
+            }?
+        {
+            self.async_decode_chunk_owned(chunk_encoded, chunk_shape, target, options, resources)
+                .await?;
+            // SAFETY: `decode_into` writes every element and valid 0/1 mask bytes, and `target`
+            // was dropped inside `async_decode_chunk_owned`.
+            let bytes = unsafe { owned.into_array_bytes() }?;
+            return T::from_array_bytes(bytes, shape_u64, self.data_type(), ElementOrder::F);
+        }
+        if let Some(mut buffers) = FixedDecodeBuffers::new(self.data_type(), shape_u64) {
+            self.decode_chunk_into(
+                chunk_encoded,
+                chunk_shape,
+                &mut buffers.target_in_order(ElementOrder::F)?,
+                options,
+                resources,
+            )?;
+            // SAFETY: `decode_chunk_into` writes every element and valid 0/1 mask bytes.
+            return unsafe { super::from_f_order_buffers(buffers, shape_u64, self.data_type()) };
+        }
+        let bytes = self
+            .async_decode_chunk(chunk_encoded, chunk_shape, options, resources)
+            .await?;
+        super::from_c_order_in_f_order(&bytes, shape_u64, self.data_type())
+    }
+
+    /// Retrieve the chunk at `chunk_indices` directly into a `'static` [`OwnedFixedTarget`],
+    /// offloading eligible decode work to Rayon.
+    async fn async_retrieve_chunk_owned_with_shape(
+        &self,
+        chunk_indices: &[u64],
+        chunk_shape: &[NonZeroU64],
+        output_target: OwnedFixedTarget,
+        options: &CodecOptions,
+        resources: &Resources,
+    ) -> Result<(), ArrayError> {
+        if output_target.num_elements() != chunk_shape.num_elements_u64() {
+            return Err(ArrayError::CodecError(
+                InvalidNumberOfElementsError::new(
+                    output_target.num_elements(),
+                    chunk_shape.num_elements_u64(),
+                )
+                .into(),
+            ));
+        }
+        if let Some(chunk_encoded) = self.async_retrieve_encoded_chunk(chunk_indices).await? {
+            self.async_decode_chunk_owned(
+                chunk_encoded,
+                chunk_shape,
+                output_target,
+                options,
+                resources,
+            )
+            .await
+        } else {
+            self.async_fill_value_owned(output_target, resources).await
+        }
+    }
+
+    /// Retrieve `subset` of the chunk at `chunk_indices` directly into a `'static`
+    /// [`OwnedFixedTarget`], offloading eligible decode work to Rayon.
+    async fn async_retrieve_partial_chunk_owned_with_shape(
+        &self,
+        chunk_indices: &[u64],
+        chunk_shape: &[NonZeroU64],
+        subset: ArraySubset,
+        output_target: OwnedFixedTarget,
+        options: &CodecOptions,
+        resources: &Resources,
+    ) -> Result<(), ArrayError> {
+        if subset.covers_array(bytemuck::must_cast_slice(chunk_shape)) {
+            return self
+                .async_retrieve_chunk_owned_with_shape(
+                    chunk_indices,
+                    chunk_shape,
+                    output_target,
+                    options,
+                    resources,
+                )
+                .await;
+        }
+        let chunk_key = self.chunk_key(chunk_indices)?;
+        let storage_transformer = self.async_readable_storage().await?;
+        let input_handle = (storage_transformer, chunk_key);
+        plan_and_drive_decode_owned_async(
+            self.codecs_bound().clone(),
+            ByteSource::external(),
+            &input_handle,
+            chunk_shape,
+            PlanIndexer::Subset(subset),
+            output_target,
+            options,
+            resources,
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// Retrieve `array_subset` spanning `chunks` directly into a `'static` [`OwnedFixedTarget`].
+    async fn async_retrieve_array_subset_into_owned(
+        &self,
+        array_subset: &dyn ArraySubsetTraits,
+        chunks: &ArraySubset,
+        output_target: OwnedFixedTarget,
+        options: &CodecOptions,
+        resources: &Resources,
+    ) -> Result<(), ArrayError> {
+        let num_chunks = chunks.num_elements_usize();
+        match num_chunks {
+            0 => self.async_fill_value_owned(output_target, resources).await,
+            1 => {
+                let chunk_indices = chunks.start();
+                let chunk_shape = self.chunk_shape(chunk_indices)?;
+                let chunk_subset = self.chunk_subset(chunk_indices)?;
+                if chunk_subset == array_subset {
+                    self.async_retrieve_chunk_owned_with_shape(
+                        chunk_indices,
+                        &chunk_shape,
+                        output_target,
+                        options,
+                        resources,
+                    )
+                    .await
+                } else {
+                    self.async_retrieve_partial_chunk_owned_with_shape(
+                        chunk_indices,
+                        &chunk_shape,
+                        array_subset.relative_to(chunk_subset.start())?,
+                        output_target,
+                        options,
+                        resources,
+                    )
+                    .await
+                }
+            }
+            _ => {
+                let chunk_shape = self.chunk_shape(chunks.start())?;
+                let codec_concurrency = recommended_codec_concurrency(self, &chunk_shape)?;
+                let (chunk_concurrent_limit, resources) = concurrency_chunks_and_codec(
+                    num_chunks,
+                    self.chunk_concurrent_minimum,
+                    resources,
+                    &codec_concurrency,
+                );
+                self.async_retrieve_multi_chunk_fixed_owned(
+                    array_subset,
+                    chunks,
+                    output_target,
+                    chunk_concurrent_limit,
+                    options,
+                    &resources,
+                )
+                .await
+            }
+        }
+    }
+
+    /// Retrieve multiple fixed-length chunks into disjoint subdivisions of a `'static`
+    /// [`OwnedFixedTarget`], offloading eligible chunk and subchunk decodes to Rayon.
+    async fn async_retrieve_multi_chunk_fixed_owned(
+        &self,
+        array_subset: &dyn ArraySubsetTraits,
+        chunks: &dyn ArraySubsetTraits,
+        owned_target: OwnedFixedTarget,
+        chunk_concurrent_limit: usize,
+        options: &CodecOptions,
+        resources: &Resources,
+    ) -> Result<(), ArrayError> {
+        let array_subset_start = array_subset.start();
+        let owned_target = &owned_target;
+        let retrieve_chunk = |chunk_indices: ArrayIndices| {
+            let array_subset_start = &array_subset_start;
+            async move {
+                let chunk_subset = self.chunk_subset(&chunk_indices)?;
+                let chunk_subset_overlap = chunk_subset.overlap(array_subset)?;
+                let chunk_subset_in_view = chunk_subset_overlap.relative_to(array_subset_start)?;
+                // SAFETY: chunks partition the array into pairwise disjoint subsets, so their
+                // overlaps with `array_subset` are pairwise disjoint within `owned_target`.
+                let chunk_target = unsafe { owned_target.subdivide(chunk_subset_in_view) }?;
+                let chunk_shape = self.chunk_shape(&chunk_indices)?;
+                self.async_retrieve_partial_chunk_owned_with_shape(
+                    &chunk_indices,
+                    &chunk_shape,
+                    chunk_subset_overlap.relative_to(chunk_subset.start())?,
+                    chunk_target,
+                    options,
+                    resources,
+                )
+                .await
+            }
+        };
+        futures::stream::iter(&chunks.indices())
+            .map(Ok)
+            .try_for_each_concurrent(Some(chunk_concurrent_limit), retrieve_chunk)
+            .await?;
+        Ok(())
     }
 }
 

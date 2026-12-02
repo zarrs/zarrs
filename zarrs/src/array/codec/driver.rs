@@ -1,6 +1,15 @@
 //! Sans-I/O task drivers over synchronous and asynchronous byte handles.
 
 mod coalesce;
+#[cfg(feature = "async")]
+mod offload;
+
+#[cfg(feature = "async")]
+pub use offload::async_drive_offload;
+#[cfg(all(feature = "async", not(target_arch = "wasm32")))]
+pub(crate) use offload::spawn_on_rayon;
+#[cfg(feature = "async")]
+pub(crate) use offload::{offload_active, should_offload};
 
 use std::ops::ControlFlow;
 
@@ -406,7 +415,14 @@ fn extract_coalescable_ranges(
 /// How a coalesced `Children::Indexed` fork member runs its compute step once reads arrive.
 enum CoalescedIndexedMember<'a> {
     /// Invoke `indexed.compute(child_idx, reads, ctx)`.
-    Indexed { child_idx: usize },
+    Indexed {
+        child_idx: usize,
+        #[cfg_attr(
+            not(all(feature = "async", not(target_arch = "wasm32"))),
+            allow(dead_code)
+        )]
+        hint: zarrs_codec::plan::StepHint,
+    },
     /// Invoke `step.run(reads, ctx)` produced by advancing a zero-cost planning hop.
     Step {
         child_idx: usize,
@@ -508,7 +524,7 @@ fn plan_fork_indexed<'a>(
                 }
                 if all_coalescable {
                     let cand_idx = member_slots.len();
-                    member_slots.push(Some(CoalescedIndexedMember::Indexed { child_idx }));
+                    member_slots.push(Some(CoalescedIndexedMember::Indexed { child_idx, hint }));
                     candidates.push(ForkReadCandidate {
                         candidate_idx: cand_idx,
                         resolved,
@@ -970,7 +986,7 @@ fn drive_fork_indexed_coalesced_sync<'a, H: SyncBytesPartialDecoderTraits + ?Siz
      -> Result<(usize, TaskValue<'a>), CodecIoError> {
         let ctx = ComputeCtx::new(member_resources.compute().clone());
         let (child_idx, outcome) = match member {
-            CoalescedIndexedMember::Indexed { child_idx } => {
+            CoalescedIndexedMember::Indexed { child_idx, .. } => {
                 (child_idx, indexed.compute(child_idx, reads, &ctx)?)
             }
             CoalescedIndexedMember::Step { child_idx, step } => (child_idx, step.run(reads, &ctx)?),
@@ -1904,7 +1920,7 @@ async fn async_run_indexed_fork_work<'a, H: AsyncBytesPartialDecoderTraits + ?Si
             };
             for (member, (_cand_idx, reads)) in std::iter::zip(members, member_reads) {
                 let (child_idx, outcome) = match member {
-                    CoalescedIndexedMember::Indexed { child_idx } => {
+                    CoalescedIndexedMember::Indexed { child_idx, .. } => {
                         (child_idx, indexed.compute(child_idx, reads, &ctx)?)
                     }
                     CoalescedIndexedMember::Step { child_idx, step } => {

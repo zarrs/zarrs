@@ -6,6 +6,14 @@ use zarrs_storage::ReadCoalescing;
 /// The default per-operation I/O concurrency target.
 const DEFAULT_IO_TARGET: usize = 32;
 
+/// The default decoded-byte threshold at which async compute steps are offloaded to Rayon.
+#[cfg(not(target_arch = "wasm32"))]
+const DEFAULT_COMPUTE_OFFLOAD_THRESHOLD: Option<u64> = Some(64 * 1024);
+
+/// On `wasm32`, Rayon is unavailable so async compute offload is disabled by default.
+#[cfg(target_arch = "wasm32")]
+const DEFAULT_COMPUTE_OFFLOAD_THRESHOLD: Option<u64> = None;
+
 /// Resources available to an array operation.
 ///
 /// These are passed at each call and control how much of the system an operation may use.
@@ -17,11 +25,13 @@ const DEFAULT_IO_TARGET: usize = 32;
 /// - `compute_target`: number of threads available to Rayon (`1` on `wasm32`)
 /// - `io_target`: `32`
 /// - `read_coalescing`: `None` (use the store's [`ReadHints::coalescing`](zarrs_storage::ReadHints::coalescing) hint)
+/// - `compute_offload_threshold`: `Some(65536)` (`None` on `wasm32`)
 #[derive(Debug, Clone)]
 pub struct Resources {
     compute: ComputeResources,
     io_target: usize,
     read_coalescing: Option<ReadCoalescing>,
+    compute_offload_threshold: Option<u64>,
 }
 
 impl Default for Resources {
@@ -41,6 +51,7 @@ impl From<ComputeResources> for Resources {
             compute,
             io_target: DEFAULT_IO_TARGET,
             read_coalescing: None,
+            compute_offload_threshold: DEFAULT_COMPUTE_OFFLOAD_THRESHOLD,
         }
     }
 }
@@ -132,6 +143,30 @@ impl Resources {
         self.read_coalescing = read_coalescing;
         self
     }
+
+    /// Return the async compute offload threshold in bytes, if enabled.
+    ///
+    /// When `Some(threshold)`, asynchronous read drivers offload eligible `'static` compute steps
+    /// whose estimated compute size is at least `threshold` bytes onto Rayon so they do not block
+    /// the async executor. When `None` (or on `wasm32`, or when polled on a Rayon thread), compute
+    /// steps run inline on the polling task.
+    #[must_use]
+    pub fn compute_offload_threshold(&self) -> Option<u64> {
+        self.compute_offload_threshold
+    }
+
+    /// Set the async compute offload threshold in bytes (`None` disables offloading).
+    pub fn set_compute_offload_threshold(&mut self, threshold: Option<u64>) -> &mut Self {
+        self.compute_offload_threshold = threshold;
+        self
+    }
+
+    /// Set the async compute offload threshold in bytes (`None` disables offloading).
+    #[must_use]
+    pub fn with_compute_offload_threshold(mut self, threshold: Option<u64>) -> Self {
+        self.compute_offload_threshold = threshold;
+        self
+    }
 }
 
 #[cfg(test)]
@@ -151,11 +186,19 @@ mod tests {
         );
         assert_eq!(resources.io_target(), DEFAULT_IO_TARGET);
         assert_eq!(resources.read_coalescing(), None);
+        assert_eq!(
+            resources.compute_offload_threshold(),
+            DEFAULT_COMPUTE_OFFLOAD_THRESHOLD
+        );
 
-        let resources = resources.with_compute_target(0).with_io_target(0);
+        let resources = resources
+            .with_compute_target(0)
+            .with_io_target(0)
+            .with_compute_offload_threshold(None);
         assert_eq!(resources.compute_target(), 0);
         assert_eq!(resources.compute().compute_target(), 0);
         assert_eq!(resources.io_target(), 0);
+        assert_eq!(resources.compute_offload_threshold(), None);
     }
 
     #[test]
@@ -170,13 +213,19 @@ mod tests {
             .set_compute(ComputeResources::new(3))
             .set_compute_target(2)
             .set_io_target(8)
-            .set_read_coalescing(Some(coalescing));
+            .set_read_coalescing(Some(coalescing))
+            .set_compute_offload_threshold(Some(16 * 1024));
         assert_eq!(resources.compute_target(), 2);
         assert_eq!(resources.io_target(), 8);
         assert_eq!(resources.read_coalescing(), Some(coalescing));
+        assert_eq!(resources.compute_offload_threshold(), Some(16 * 1024));
         assert_eq!(clone.compute_target(), 12);
         assert_eq!(clone.io_target(), DEFAULT_IO_TARGET);
         assert_eq!(clone.read_coalescing(), None);
+        assert_eq!(
+            clone.compute_offload_threshold(),
+            DEFAULT_COMPUTE_OFFLOAD_THRESHOLD
+        );
         let mut compute = compute;
         compute.set_compute_target(5);
         let updated = resources
