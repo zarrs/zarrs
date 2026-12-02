@@ -1,5 +1,6 @@
 //! Sans-I/O task drivers over synchronous and asynchronous byte handles.
 
+mod budget;
 mod coalesce;
 #[cfg(feature = "async")]
 mod offload;
@@ -36,6 +37,10 @@ use zarrs_storage::{
 #[cfg(feature = "async")]
 use super::{AsyncBytesPartialDecoderTraits, AsyncBytesPartialEncoderTraits};
 use super::{CodecIoError, SyncBytesPartialDecoderTraits, SyncBytesPartialEncoderTraits};
+use budget::{
+    BudgetContext, BudgetPermit, ByteBudget, ChildFinishGuard, estimate_fetch_bytes,
+    estimate_ranges_bytes,
+};
 use coalesce::{
     CoalescedForkGroup, CoalescedRanges, ForkReadCandidate, effective_read_coalescing,
     group_fork_reads, known_range,
@@ -1089,25 +1094,33 @@ fn sync_fetch_root<'a, H: SyncBytesPartialDecoderTraits + ?Sized>(
 }
 
 /// Execute a [`PreparedFetch`] synchronously with shared read-only `state` (inside forks / nested
-/// tasks), serving hits from any prefetched window and passing `if_match` on storage reads.
-fn sync_fetch_shared<'a, H: SyncBytesPartialDecoderTraits + ?Sized>(
+/// tasks), serving hits from any prefetched window, gating external fetches with `budget`, and
+/// passing `if_match` on storage reads.
+fn sync_fetch_shared<'a, 'b, H: SyncBytesPartialDecoderTraits + ?Sized>(
     prepared: PreparedFetch<'a, '_>,
     input: &H,
     options: &CodecOptions,
     resources: &Resources,
     state: &DriveState,
-) -> Result<Reads<'a>, CodecIoError> {
-    if state.is_inactive() {
-        return sync_fetch_plain(prepared, input, options, resources);
-    }
+    budget: BudgetContext<'b>,
+) -> Result<(Reads<'a>, BudgetPermit<'b>), CodecIoError> {
     let PreparedFetch::External { fetch, size_source } = prepared else {
-        return sync_fetch_plain(prepared, input, options, resources);
+        return Ok((
+            sync_fetch_plain(prepared, input, options, resources)?,
+            BudgetPermit::empty(),
+        ));
     };
-    if let Some(reads) = state.try_serve_fetch(&fetch, size_source)? {
-        return Ok(reads);
+    if !state.is_inactive()
+        && let Some(reads) = state.try_serve_fetch(&fetch, size_source)?
+    {
+        return Ok((reads, BudgetPermit::empty()));
     }
-    if state.if_match().is_some() || size_source.is_some() {
-        return Ok(sync_fetch_meta(
+    let permit = match budget.limit() {
+        Some(limit) => budget.acquire_sync(estimate_fetch_bytes(&fetch, limit)),
+        None => BudgetPermit::empty(),
+    };
+    let reads = if !state.is_inactive() && (state.if_match().is_some() || size_source.is_some()) {
+        sync_fetch_meta(
             fetch,
             size_source,
             state.read_options(),
@@ -1115,14 +1128,16 @@ fn sync_fetch_shared<'a, H: SyncBytesPartialDecoderTraits + ?Sized>(
             options,
             resources,
         )?
-        .0);
-    }
-    sync_fetch_plain(
-        PreparedFetch::External { fetch, size_source },
-        input,
-        options,
-        resources,
-    )
+        .0
+    } else {
+        sync_fetch_plain(
+            PreparedFetch::External { fetch, size_source },
+            input,
+            options,
+            resources,
+        )?
+    };
+    Ok((reads, permit))
 }
 
 /// Drive a pre-extracted [`TaskStep`] synchronously to completion.
@@ -1133,24 +1148,33 @@ fn drive_task_step_sync<'a, H: SyncBytesPartialDecoderTraits + ?Sized>(
     resources: &Resources,
     coalescing: Option<ReadCoalescing>,
     state: &DriveState,
+    mut budget: BudgetContext<'_>,
 ) -> Result<TaskValue<'a>, CodecIoError> {
     let outcome = match step {
         TaskStep::Ready(outcome) => outcome,
         TaskStep::Deferred(step) => {
-            let reads = sync_fetch_shared(
+            let (reads, permit) = sync_fetch_shared(
                 prepare_step(&step, coalescing)?,
                 input,
                 options,
                 resources,
                 state,
+                budget,
             )?;
             let ctx = ComputeCtx::new(resources.compute().clone());
-            step.run(reads, &ctx)?
+            let out = step.run(reads, &ctx)?;
+            if permit.is_active() {
+                budget = budget.into_nested();
+            }
+            drop(permit);
+            out
         }
     };
     match outcome_step(outcome)? {
         ControlFlow::Break(value) => Ok(value),
-        ControlFlow::Continue(next) => drive_with_state(next, input, options, resources, state),
+        ControlFlow::Continue(next) => {
+            drive_with_state(next, input, options, resources, state, budget)
+        }
     }
 }
 
@@ -1165,6 +1189,7 @@ fn drive_indexed_step_sync<'a, H: SyncBytesPartialDecoderTraits + ?Sized>(
     resources: &Resources,
     coalescing: Option<ReadCoalescing>,
     state: &DriveState,
+    mut budget: BudgetContext<'_>,
 ) -> Result<TaskValue<'a>, CodecIoError> {
     let outcome = match step {
         ChildStep::Skip => return Ok(TaskValue::None),
@@ -1174,18 +1199,27 @@ fn drive_indexed_step_sync<'a, H: SyncBytesPartialDecoderTraits + ?Sized>(
         }
         ChildStep::Read { source, intent, .. } => {
             let prepared = prepare_read_intent(Some(&source), &intent, coalescing)?;
-            let reads = sync_fetch_shared(prepared, input, options, resources, state)?;
+            let (reads, permit) =
+                sync_fetch_shared(prepared, input, options, resources, state, budget)?;
             let ctx = ComputeCtx::new(resources.compute().clone());
-            indexed.compute(index, reads, &ctx)?
+            let out = indexed.compute(index, reads, &ctx)?;
+            if permit.is_active() {
+                budget = budget.into_nested();
+            }
+            drop(permit);
+            out
         }
     };
     match outcome_step(outcome)? {
         ControlFlow::Break(value) => Ok(value),
-        ControlFlow::Continue(next) => drive_with_state(next, input, options, resources, state),
+        ControlFlow::Continue(next) => {
+            drive_with_state(next, input, options, resources, state, budget)
+        }
     }
 }
 
 /// Execute one child of an [`IndexedTasks`] synchronously.
+#[expect(clippy::too_many_arguments)]
 fn drive_indexed_child_sync<'a, H: SyncBytesPartialDecoderTraits + ?Sized>(
     indexed: &(dyn IndexedTasks<'a> + 'a),
     index: usize,
@@ -1194,10 +1228,11 @@ fn drive_indexed_child_sync<'a, H: SyncBytesPartialDecoderTraits + ?Sized>(
     resources: &Resources,
     coalescing: Option<ReadCoalescing>,
     state: &DriveState,
+    budget: BudgetContext<'_>,
 ) -> Result<TaskValue<'a>, CodecIoError> {
     let step = indexed.step(index)?;
     drive_indexed_step_sync(
-        indexed, index, step, input, options, resources, coalescing, state,
+        indexed, index, step, input, options, resources, coalescing, state, budget,
     )
 }
 
@@ -1216,6 +1251,7 @@ fn drive_fork_indexed_coalesced_sync<'a, H: SyncBytesPartialDecoderTraits + ?Siz
     input: &H,
     options: &CodecOptions,
     state: &DriveState,
+    parent_budget: BudgetContext<'_>,
 ) -> Result<Option<Vec<TaskValue<'a>>>, CodecIoError> {
     let work = plan_fork_indexed(indexed, coalescing, ctx, state)?;
     if work.is_empty() {
@@ -1233,6 +1269,16 @@ fn drive_fork_indexed_coalesced_sync<'a, H: SyncBytesPartialDecoderTraits + ?Siz
         group_resources.io_target(),
         member_outer,
     );
+    let local_budget = (group_outer > 1)
+        .then(|| {
+            group_resources
+                .fetched_bytes_limit()
+                .map(|limit| ByteBudget::new(limit, work.len(), parent_budget.budget()))
+        })
+        .flatten();
+    let nested_budget = local_budget
+        .as_ref()
+        .map_or_else(|| parent_budget.into_nested(), BudgetContext::Nested);
 
     let run_member = |(member, (_cand_idx, reads)): (
         CoalescedIndexedMember<'a>,
@@ -1248,94 +1294,116 @@ fn drive_fork_indexed_coalesced_sync<'a, H: SyncBytesPartialDecoderTraits + ?Siz
         };
         let val = match outcome_step(outcome)? {
             ControlFlow::Break(value) => value,
-            ControlFlow::Continue(next) => {
-                drive_with_state(next, input, options, &member_resources, state)?
-            }
+            ControlFlow::Continue(next) => drive_with_state(
+                next,
+                input,
+                options,
+                &member_resources,
+                state,
+                nested_budget,
+            )?,
         };
         Ok((child_idx, val))
     };
 
-    let run_work =
-        |item: IndexedForkWork<'a>| -> Result<SmallVec<[(usize, TaskValue<'a>); 1]>, CodecIoError> {
-            match item {
-                IndexedForkWork::SingleChild { child_idx, step } => {
-                    let val = drive_indexed_step_sync(
-                        indexed,
-                        child_idx,
-                        step,
-                        input,
-                        options,
-                        &group_resources,
-                        Some(coalescing),
-                        state,
-                    )?;
-                    if wants_values {
-                        Ok(SmallVec::from_buf([(child_idx, val)]))
-                    } else {
-                        Ok(SmallVec::new())
-                    }
-                }
-                IndexedForkWork::SingleTask { child_idx, step } => {
-                    let val = drive_task_step_sync(
-                        step,
-                        input,
-                        options,
-                        &group_resources,
-                        Some(coalescing),
-                        state,
-                    )?;
-                    if wants_values {
-                        Ok(SmallVec::from_buf([(child_idx, val)]))
-                    } else {
-                        Ok(SmallVec::new())
-                    }
-                }
-                IndexedForkWork::Group { group, members } => {
-                    let raw = sync_fetch_range_slice(
-                        &group.fetch_ranges,
-                        input,
-                        options,
-                        &group_resources,
-                        state,
-                    )?;
-                    let member_reads = group.split_reads(raw)?;
-                    if wants_values {
-                        let batch = if member_outer <= 1 || members.len() <= 1 {
-                            std::iter::zip(members, member_reads)
-                                .map(&run_member)
-                                .collect::<Result<SmallVec<_>, _>>()?
-                        } else {
-                            let pairs: Vec<_> = std::iter::zip(members, member_reads).collect();
-                            let vec_vals = pairs
-                                .concurrent_limit(member_outer)
-                                .map(&run_member)
-                                .collect::<Result<Vec<_>, _>>()?;
-                            SmallVec::from_vec(vec_vals)
-                        };
-                        Ok(batch)
-                    } else {
-                        if member_outer <= 1 || members.len() <= 1 {
-                            std::iter::zip(members, member_reads)
-                                .try_for_each(|m| run_member(m).map(|_| ()))?;
-                        } else {
-                            let pairs: Vec<_> = std::iter::zip(members, member_reads).collect();
-                            pairs
-                                .concurrent_limit(member_outer)
-                                .try_for_each(|m| run_member(m).map(|_| ()))?;
-                        }
-                        Ok(SmallVec::new())
-                    }
+    let run_work = |(work_idx, item): (usize, IndexedForkWork<'a>)| -> Result<SmallVec<[(usize, TaskValue<'a>); 1]>, CodecIoError> {
+        let _finish = ChildFinishGuard::new(local_budget.as_ref(), work_idx);
+        let work_budget = local_budget.as_ref().map_or(parent_budget, |budget| {
+            BudgetContext::Child {
+                budget,
+                index: work_idx,
+            }
+        });
+        match item {
+            IndexedForkWork::SingleChild { child_idx, step } => {
+                let val = drive_indexed_step_sync(
+                    indexed,
+                    child_idx,
+                    step,
+                    input,
+                    options,
+                    &group_resources,
+                    Some(coalescing),
+                    state,
+                    work_budget,
+                )?;
+                if wants_values {
+                    Ok(SmallVec::from_buf([(child_idx, val)]))
+                } else {
+                    Ok(SmallVec::new())
                 }
             }
-        };
+            IndexedForkWork::SingleTask { child_idx, step } => {
+                let val = drive_task_step_sync(
+                    step,
+                    input,
+                    options,
+                    &group_resources,
+                    Some(coalescing),
+                    state,
+                    work_budget,
+                )?;
+                if wants_values {
+                    Ok(SmallVec::from_buf([(child_idx, val)]))
+                } else {
+                    Ok(SmallVec::new())
+                }
+            }
+            IndexedForkWork::Group { group, members } => {
+                let _permit = match work_budget.limit() {
+                    Some(limit) => {
+                        work_budget.acquire_sync(estimate_ranges_bytes(&group.fetch_ranges, limit))
+                    }
+                    None => BudgetPermit::empty(),
+                };
+                let raw = sync_fetch_range_slice(
+                    &group.fetch_ranges,
+                    input,
+                    options,
+                    &group_resources,
+                    state,
+                )?;
+                let member_reads = group.split_reads(raw)?;
+                if wants_values {
+                    let batch = if member_outer <= 1 || members.len() <= 1 {
+                        std::iter::zip(members, member_reads)
+                            .map(&run_member)
+                            .collect::<Result<SmallVec<_>, _>>()?
+                    } else {
+                        let pairs: Vec<_> = std::iter::zip(members, member_reads).collect();
+                        let vec_vals = pairs
+                            .concurrent_limit(member_outer)
+                            .map(&run_member)
+                            .collect::<Result<Vec<_>, _>>()?;
+                        SmallVec::from_vec(vec_vals)
+                    };
+                    Ok(batch)
+                } else {
+                    if member_outer <= 1 || members.len() <= 1 {
+                        std::iter::zip(members, member_reads)
+                            .try_for_each(|m| run_member(m).map(|_| ()))?;
+                    } else {
+                        let pairs: Vec<_> = std::iter::zip(members, member_reads).collect();
+                        pairs
+                            .concurrent_limit(member_outer)
+                            .try_for_each(|m| run_member(m).map(|_| ()))?;
+                    }
+                    Ok(SmallVec::new())
+                }
+            }
+        }
+    };
 
     if wants_values {
         let batches = if group_outer <= 1 {
             work.into_iter()
+                .enumerate()
                 .map(run_work)
                 .collect::<Result<Vec<_>, _>>()?
         } else {
-            work.concurrent_limit(group_outer)
+            let indexed_work: Vec<_> = work.into_iter().enumerate().collect();
+            indexed_work
+                .concurrent_limit(group_outer)
                 .map(run_work)
                 .collect::<Result<Vec<_>, _>>()?
         };
@@ -1343,9 +1411,12 @@ fn drive_fork_indexed_coalesced_sync<'a, H: SyncBytesPartialDecoderTraits + ?Siz
     } else {
         if group_outer <= 1 {
             work.into_iter()
+                .enumerate()
                 .try_for_each(|item| run_work(item).map(|_| ()))?;
         } else {
-            work.concurrent_limit(group_outer)
+            let indexed_work: Vec<_> = work.into_iter().enumerate().collect();
+            indexed_work
+                .concurrent_limit(group_outer)
                 .try_for_each(|item| run_work(item).map(|_| ()))?;
         }
         Ok(None)
@@ -1367,6 +1438,7 @@ fn drive_fork_tasks_coalesced_sync<'a, H: SyncBytesPartialDecoderTraits + ?Sized
     input: &H,
     options: &CodecOptions,
     state: &DriveState,
+    parent_budget: BudgetContext<'_>,
 ) -> Result<Option<Vec<TaskValue<'a>>>, CodecIoError> {
     let work = plan_fork_tasks(tasks, coalescing, ctx, state)?;
     if work.is_empty() {
@@ -1384,6 +1456,16 @@ fn drive_fork_tasks_coalesced_sync<'a, H: SyncBytesPartialDecoderTraits + ?Sized
         group_resources.io_target(),
         member_outer,
     );
+    let local_budget = (group_outer > 1)
+        .then(|| {
+            group_resources
+                .fetched_bytes_limit()
+                .map(|limit| ByteBudget::new(limit, work.len(), parent_budget.budget()))
+        })
+        .flatten();
+    let nested_budget = local_budget
+        .as_ref()
+        .map_or_else(|| parent_budget.into_nested(), BudgetContext::Nested);
 
     let run_member = |((child_idx, step), (_cand_idx, reads)): (
         (usize, DeferredStep<'a>),
@@ -1394,77 +1476,98 @@ fn drive_fork_tasks_coalesced_sync<'a, H: SyncBytesPartialDecoderTraits + ?Sized
         let outcome = step.run(reads, &ctx)?;
         let val = match outcome_step(outcome)? {
             ControlFlow::Break(value) => value,
-            ControlFlow::Continue(next) => {
-                drive_with_state(next, input, options, &member_resources, state)?
-            }
+            ControlFlow::Continue(next) => drive_with_state(
+                next,
+                input,
+                options,
+                &member_resources,
+                state,
+                nested_budget,
+            )?,
         };
         Ok((child_idx, val))
     };
 
-    let run_work =
-        |item: TaskForkWork<'a>| -> Result<SmallVec<[(usize, TaskValue<'a>); 1]>, CodecIoError> {
-            match item {
-                TaskForkWork::Single { child_idx, step } => {
-                    let val = drive_task_step_sync(
-                        step,
-                        input,
-                        options,
-                        &group_resources,
-                        Some(coalescing),
-                        state,
-                    )?;
-                    if wants_values {
-                        Ok(SmallVec::from_buf([(child_idx, val)]))
-                    } else {
-                        Ok(SmallVec::new())
-                    }
-                }
-                TaskForkWork::Group { group, steps } => {
-                    let raw = sync_fetch_range_slice(
-                        &group.fetch_ranges,
-                        input,
-                        options,
-                        &group_resources,
-                        state,
-                    )?;
-                    let member_reads = group.split_reads(raw)?;
-                    if wants_values {
-                        let batch = if member_outer <= 1 || steps.len() <= 1 {
-                            std::iter::zip(steps, member_reads)
-                                .map(&run_member)
-                                .collect::<Result<SmallVec<_>, _>>()?
-                        } else {
-                            let pairs: Vec<_> = std::iter::zip(steps, member_reads).collect();
-                            let vec_vals = pairs
-                                .concurrent_limit(member_outer)
-                                .map(&run_member)
-                                .collect::<Result<Vec<_>, _>>()?;
-                            SmallVec::from_vec(vec_vals)
-                        };
-                        Ok(batch)
-                    } else {
-                        if member_outer <= 1 || steps.len() <= 1 {
-                            std::iter::zip(steps, member_reads)
-                                .try_for_each(|pair| run_member(pair).map(|_| ()))?;
-                        } else {
-                            let pairs: Vec<_> = std::iter::zip(steps, member_reads).collect();
-                            pairs
-                                .concurrent_limit(member_outer)
-                                .try_for_each(|pair| run_member(pair).map(|_| ()))?;
-                        }
-                        Ok(SmallVec::new())
-                    }
+    let run_work = |(work_idx, item): (usize, TaskForkWork<'a>)| -> Result<SmallVec<[(usize, TaskValue<'a>); 1]>, CodecIoError> {
+        let _finish = ChildFinishGuard::new(local_budget.as_ref(), work_idx);
+        let work_budget = local_budget.as_ref().map_or(parent_budget, |budget| {
+            BudgetContext::Child {
+                budget,
+                index: work_idx,
+            }
+        });
+        match item {
+            TaskForkWork::Single { child_idx, step } => {
+                let val = drive_task_step_sync(
+                    step,
+                    input,
+                    options,
+                    &group_resources,
+                    Some(coalescing),
+                    state,
+                    work_budget,
+                )?;
+                if wants_values {
+                    Ok(SmallVec::from_buf([(child_idx, val)]))
+                } else {
+                    Ok(SmallVec::new())
                 }
             }
-        };
+            TaskForkWork::Group { group, steps } => {
+                let _permit = match work_budget.limit() {
+                    Some(limit) => {
+                        work_budget.acquire_sync(estimate_ranges_bytes(&group.fetch_ranges, limit))
+                    }
+                    None => BudgetPermit::empty(),
+                };
+                let raw = sync_fetch_range_slice(
+                    &group.fetch_ranges,
+                    input,
+                    options,
+                    &group_resources,
+                    state,
+                )?;
+                let member_reads = group.split_reads(raw)?;
+                if wants_values {
+                    let batch = if member_outer <= 1 || steps.len() <= 1 {
+                        std::iter::zip(steps, member_reads)
+                            .map(&run_member)
+                            .collect::<Result<SmallVec<_>, _>>()?
+                    } else {
+                        let pairs: Vec<_> = std::iter::zip(steps, member_reads).collect();
+                        let vec_vals = pairs
+                            .concurrent_limit(member_outer)
+                            .map(&run_member)
+                            .collect::<Result<Vec<_>, _>>()?;
+                        SmallVec::from_vec(vec_vals)
+                    };
+                    Ok(batch)
+                } else {
+                    if member_outer <= 1 || steps.len() <= 1 {
+                        std::iter::zip(steps, member_reads)
+                            .try_for_each(|pair| run_member(pair).map(|_| ()))?;
+                    } else {
+                        let pairs: Vec<_> = std::iter::zip(steps, member_reads).collect();
+                        pairs
+                            .concurrent_limit(member_outer)
+                            .try_for_each(|pair| run_member(pair).map(|_| ()))?;
+                    }
+                    Ok(SmallVec::new())
+                }
+            }
+        }
+    };
 
     if wants_values {
         let batches = if group_outer <= 1 {
             work.into_iter()
+                .enumerate()
                 .map(run_work)
                 .collect::<Result<Vec<_>, _>>()?
         } else {
-            work.concurrent_limit(group_outer)
+            let indexed_work: Vec<_> = work.into_iter().enumerate().collect();
+            indexed_work
+                .concurrent_limit(group_outer)
                 .map(run_work)
                 .collect::<Result<Vec<_>, _>>()?
         };
@@ -1472,9 +1575,12 @@ fn drive_fork_tasks_coalesced_sync<'a, H: SyncBytesPartialDecoderTraits + ?Sized
     } else {
         if group_outer <= 1 {
             work.into_iter()
+                .enumerate()
                 .try_for_each(|item| run_work(item).map(|_| ()))?;
         } else {
-            work.concurrent_limit(group_outer)
+            let indexed_work: Vec<_> = work.into_iter().enumerate().collect();
+            indexed_work
+                .concurrent_limit(group_outer)
                 .try_for_each(|item| run_work(item).map(|_| ()))?;
         }
         Ok(None)
@@ -1492,6 +1598,7 @@ fn drive_fork_sync<'a, H: SyncBytesPartialDecoderTraits + ?Sized>(
     ctx: &ComputeCtx,
     coalescing: Option<ReadCoalescing>,
     state: &DriveState,
+    parent_budget: BudgetContext<'_>,
 ) -> Result<Outcome<'a>, CodecIoError> {
     let len = children.len();
     if len == 0 {
@@ -1506,11 +1613,18 @@ fn drive_fork_sync<'a, H: SyncBytesPartialDecoderTraits + ?Sized>(
                     return Ok(apply_join(join, Some(Vec::new()), ctx)?);
                 };
                 drop(tasks);
-                drive_with_state(child, input, options, resources, state)?
+                drive_with_state(child, input, options, resources, state, parent_budget)?
             }
             Children::Indexed(indexed) => {
                 let val = drive_indexed_child_sync(
-                    &*indexed, 0, input, options, resources, coalescing, state,
+                    &*indexed,
+                    0,
+                    input,
+                    options,
+                    resources,
+                    coalescing,
+                    state,
+                    parent_budget,
                 )?;
                 drop(indexed);
                 val
@@ -1536,6 +1650,7 @@ fn drive_fork_sync<'a, H: SyncBytesPartialDecoderTraits + ?Sized>(
                 input,
                 options,
                 state,
+                parent_budget,
             )?,
             Children::Indexed(indexed) => {
                 let res = drive_fork_indexed_coalesced_sync(
@@ -1550,6 +1665,7 @@ fn drive_fork_sync<'a, H: SyncBytesPartialDecoderTraits + ?Sized>(
                     input,
                     options,
                     state,
+                    parent_budget,
                 )?;
                 drop(indexed);
                 res
@@ -1561,6 +1677,13 @@ fn drive_fork_sync<'a, H: SyncBytesPartialDecoderTraits + ?Sized>(
     let io_outer = effective_io_limit(len, resources);
     let outer = compute_outer.min(io_outer).max(1);
     let inner_resources = with_split_io_target(inner_resources, resources.io_target(), outer);
+    let local_budget = (outer > 1)
+        .then(|| {
+            resources
+                .fetched_bytes_limit()
+                .map(|limit| ByteBudget::new(limit, len, parent_budget.budget()))
+        })
+        .flatten();
     let values = match children {
         Children::Tasks(tasks) => {
             if wants_values {
@@ -1568,14 +1691,34 @@ fn drive_fork_sync<'a, H: SyncBytesPartialDecoderTraits + ?Sized>(
                     tasks
                         .into_iter()
                         .map(|child| {
-                            drive_with_state(child, input, options, &inner_resources, state)
+                            drive_with_state(
+                                child,
+                                input,
+                                options,
+                                &inner_resources,
+                                state,
+                                parent_budget,
+                            )
                         })
                         .collect::<Result<Vec<_>, _>>()?
                 } else {
-                    tasks
+                    let indexed_tasks: Vec<_> = tasks.into_iter().enumerate().collect();
+                    indexed_tasks
                         .concurrent_limit(outer)
-                        .map(|child| {
-                            drive_with_state(child, input, options, &inner_resources, state)
+                        .map(|(i, child)| {
+                            let _finish = ChildFinishGuard::new(local_budget.as_ref(), i);
+                            let child_budget =
+                                local_budget.as_ref().map_or(parent_budget, |budget| {
+                                    BudgetContext::Child { budget, index: i }
+                                });
+                            drive_with_state(
+                                child,
+                                input,
+                                options,
+                                &inner_resources,
+                                state,
+                                child_budget,
+                            )
                         })
                         .collect::<Result<Vec<_>, _>>()?
                 };
@@ -1583,12 +1726,36 @@ fn drive_fork_sync<'a, H: SyncBytesPartialDecoderTraits + ?Sized>(
             } else {
                 if outer <= 1 {
                     tasks.into_iter().try_for_each(|child| {
-                        drive_with_state(child, input, options, &inner_resources, state).map(|_| ())
+                        drive_with_state(
+                            child,
+                            input,
+                            options,
+                            &inner_resources,
+                            state,
+                            parent_budget,
+                        )
+                        .map(|_| ())
                     })?;
                 } else {
-                    tasks.concurrent_limit(outer).try_for_each(|child| {
-                        drive_with_state(child, input, options, &inner_resources, state).map(|_| ())
-                    })?;
+                    let indexed_tasks: Vec<_> = tasks.into_iter().enumerate().collect();
+                    indexed_tasks
+                        .concurrent_limit(outer)
+                        .try_for_each(|(i, child)| {
+                            let _finish = ChildFinishGuard::new(local_budget.as_ref(), i);
+                            let child_budget =
+                                local_budget.as_ref().map_or(parent_budget, |budget| {
+                                    BudgetContext::Child { budget, index: i }
+                                });
+                            drive_with_state(
+                                child,
+                                input,
+                                options,
+                                &inner_resources,
+                                state,
+                                child_budget,
+                            )
+                            .map(|_| ())
+                        })?;
                 }
                 None
             }
@@ -1607,6 +1774,7 @@ fn drive_fork_sync<'a, H: SyncBytesPartialDecoderTraits + ?Sized>(
                                 &inner_resources,
                                 None,
                                 state,
+                                parent_budget,
                             )
                         })
                         .collect::<Result<Vec<_>, _>>()?
@@ -1614,6 +1782,11 @@ fn drive_fork_sync<'a, H: SyncBytesPartialDecoderTraits + ?Sized>(
                     (0..len)
                         .concurrent_limit(outer)
                         .map(|i| {
+                            let _finish = ChildFinishGuard::new(local_budget.as_ref(), i);
+                            let child_budget =
+                                local_budget.as_ref().map_or(parent_budget, |budget| {
+                                    BudgetContext::Child { budget, index: i }
+                                });
                             drive_indexed_child_sync(
                                 indexed_ref,
                                 i,
@@ -1622,6 +1795,7 @@ fn drive_fork_sync<'a, H: SyncBytesPartialDecoderTraits + ?Sized>(
                                 &inner_resources,
                                 None,
                                 state,
+                                child_budget,
                             )
                         })
                         .collect::<Result<Vec<_>, _>>()?
@@ -1638,11 +1812,16 @@ fn drive_fork_sync<'a, H: SyncBytesPartialDecoderTraits + ?Sized>(
                             &inner_resources,
                             None,
                             state,
+                            parent_budget,
                         )
                         .map(|_| ())
                     })?;
                 } else {
                     (0..len).concurrent_limit(outer).try_for_each(|i| {
+                        let _finish = ChildFinishGuard::new(local_budget.as_ref(), i);
+                        let child_budget = local_budget.as_ref().map_or(parent_budget, |budget| {
+                            BudgetContext::Child { budget, index: i }
+                        });
                         drive_indexed_child_sync(
                             indexed_ref,
                             i,
@@ -1651,6 +1830,7 @@ fn drive_fork_sync<'a, H: SyncBytesPartialDecoderTraits + ?Sized>(
                             &inner_resources,
                             None,
                             state,
+                            child_budget,
                         )
                         .map(|_| ())
                     })?;
@@ -1671,6 +1851,7 @@ fn drive_with_state<'a, H: SyncBytesPartialDecoderTraits + ?Sized>(
     options: &CodecOptions,
     resources: &Resources,
     state: &DriveState,
+    mut budget: BudgetContext<'_>,
 ) -> Result<TaskValue<'a>, CodecIoError> {
     let ctx = ComputeCtx::new(resources.compute().clone());
     let coalescing = effective_read_coalescing(resources, input.read_hints().coalescing);
@@ -1678,14 +1859,20 @@ fn drive_with_state<'a, H: SyncBytesPartialDecoderTraits + ?Sized>(
         let outcome = match task.into_step() {
             TaskStep::Ready(outcome) => outcome,
             TaskStep::Deferred(step) => {
-                let reads = sync_fetch_shared(
+                let (reads, permit) = sync_fetch_shared(
                     prepare_step(&step, coalescing)?,
                     input,
                     options,
                     resources,
                     state,
+                    budget,
                 )?;
-                step.run(reads, &ctx)?
+                let out = step.run(reads, &ctx)?;
+                if permit.is_active() {
+                    budget = budget.into_nested();
+                }
+                drop(permit);
+                out
             }
         };
         match outcome {
@@ -1693,7 +1880,7 @@ fn drive_with_state<'a, H: SyncBytesPartialDecoderTraits + ?Sized>(
             Outcome::Next(next) => task = *next,
             Outcome::Fork { children, join } => {
                 match outcome_step(drive_fork_sync(
-                    children, join, input, options, resources, &ctx, coalescing, state,
+                    children, join, input, options, resources, &ctx, coalescing, state, budget,
                 )?)? {
                     ControlFlow::Break(value) => return Ok(value),
                     ControlFlow::Continue(next) => task = next,
@@ -1739,7 +1926,15 @@ fn drive_root_with_state<'a, H: SyncBytesPartialDecoderTraits + ?Sized>(
             Outcome::Next(next) => task = *next,
             Outcome::Fork { children, join } => {
                 match outcome_step(drive_fork_sync(
-                    children, join, input, options, resources, &ctx, coalescing, state,
+                    children,
+                    join,
+                    input,
+                    options,
+                    resources,
+                    &ctx,
+                    coalescing,
+                    state,
+                    BudgetContext::None,
                 )?)? {
                     ControlFlow::Break(value) => return Ok(value),
                     ControlFlow::Continue(next) => task = next,
@@ -1795,7 +1990,7 @@ pub(crate) fn drive_plain<'a, H: SyncBytesPartialDecoderTraits + ?Sized>(
     resources: &Resources,
 ) -> Result<TaskValue<'a>, CodecIoError> {
     let state = DriveState::default();
-    drive_with_state(task, input, options, resources, &state)
+    drive_with_state(task, input, options, resources, &state, BudgetContext::None)
 }
 
 /// Drive a sans-I/O read [`Task`] to completion against a synchronous byte partial decoder.
@@ -1843,7 +2038,15 @@ pub fn drive_write<'a, H: SyncBytesPartialEncoderTraits + ?Sized>(
             Outcome::Next(next) => task = *next,
             Outcome::Fork { children, join } => {
                 match outcome_step(drive_fork_sync(
-                    children, join, handle, options, resources, &ctx, coalescing, &state,
+                    children,
+                    join,
+                    handle,
+                    options,
+                    resources,
+                    &ctx,
+                    coalescing,
+                    &state,
+                    BudgetContext::None,
                 )?)? {
                     ControlFlow::Break(value) => return Ok(value),
                     ControlFlow::Continue(next) => task = next,
@@ -2383,32 +2586,56 @@ async fn async_fetch_shared_active<'a, H: AsyncBytesPartialDecoderTraits + ?Size
 }
 
 /// Execute a [`PreparedFetch`] asynchronously with shared read-only `state` (inside forks / nested
-/// tasks), serving hits from any prefetched window and passing `if_match` on storage reads.
+/// tasks), serving hits from any prefetched window, gating external fetches with `budget`, and
+/// passing `if_match` on storage reads.
 #[cfg(feature = "async")]
-async fn async_fetch_shared<'a, H: AsyncBytesPartialDecoderTraits + ?Sized>(
+async fn async_fetch_shared<'a, 'b, H: AsyncBytesPartialDecoderTraits + ?Sized>(
     prepared: PreparedFetch<'a, '_>,
     input: &H,
     options: &CodecOptions,
     resources: &Resources,
     state: &DriveState,
-) -> Result<Reads<'a>, CodecIoError> {
-    if state.is_inactive() {
-        return async_fetch_plain(prepared, input, options, resources).await;
+    budget: BudgetContext<'b>,
+) -> Result<(Reads<'a>, BudgetPermit<'b>), CodecIoError> {
+    let PreparedFetch::External { fetch, size_source } = prepared else {
+        return Ok((
+            async_fetch_plain(prepared, input, options, resources).await?,
+            BudgetPermit::empty(),
+        ));
+    };
+    if !state.is_inactive()
+        && let Some(reads) = state.try_serve_fetch(&fetch, size_source)?
+    {
+        return Ok((reads, BudgetPermit::empty()));
     }
-    match prepared {
-        PreparedFetch::Immediate(reads) => Ok(reads),
-        PreparedFetch::External { fetch, size_source } => {
-            Box::pin(async_fetch_shared_active(
-                fetch,
-                size_source,
-                input,
-                options,
-                resources,
-                state,
-            ))
-            .await
+    let permit = match budget.limit() {
+        Some(limit) => {
+            budget
+                .acquire_async(estimate_fetch_bytes(&fetch, limit))
+                .await
         }
-    }
+        None => BudgetPermit::empty(),
+    };
+    let reads = if !state.is_inactive() {
+        Box::pin(async_fetch_shared_active(
+            fetch,
+            size_source,
+            input,
+            options,
+            resources,
+            state,
+        ))
+        .await?
+    } else {
+        async_fetch_plain(
+            PreparedFetch::External { fetch, size_source },
+            input,
+            options,
+            resources,
+        )
+        .await?
+    };
+    Ok((reads, permit))
 }
 
 /// Convert a single-child `IndexedTasks` `ChildStep::Read` into a `Task` so the flat loop's
@@ -2462,13 +2689,20 @@ fn drive_fork_async_boxed<'a, 'b, 'c, H: AsyncBytesPartialDecoderTraits + ?Sized
     options: &'b CodecOptions,
     resources: &'b Resources,
     state: &'b DriveState,
+    parent_budget: BudgetContext<'b>,
 ) -> BoxForkFuture<'c, Result<Outcome<'a>, CodecIoError>>
 where
     'a: 'c,
     'b: 'c,
 {
     Box::pin(drive_fork_async(
-        children, join, input, options, resources, state,
+        children,
+        join,
+        input,
+        options,
+        resources,
+        state,
+        parent_budget,
     ))
 }
 
@@ -2480,27 +2714,35 @@ async fn async_drive_task_step<'a, H: AsyncBytesPartialDecoderTraits + ?Sized>(
     options: &CodecOptions,
     resources: &Resources,
     state: &DriveState,
+    mut budget: BudgetContext<'_>,
 ) -> Result<TaskValue<'a>, CodecIoError> {
     let outcome = match step {
         TaskStep::Ready(outcome) => outcome,
         TaskStep::Deferred(step) => {
             let coalescing = effective_read_coalescing(resources, input.read_hints().coalescing);
             let prepared = prepare_step(&step, coalescing)?;
-            let reads = async_fetch_shared(prepared, input, options, resources, state).await?;
+            let (reads, permit) =
+                async_fetch_shared(prepared, input, options, resources, state, budget).await?;
             let ctx = ComputeCtx::new(resources.compute().clone());
-            step.run(reads, &ctx)?
+            let out = step.run(reads, &ctx)?;
+            if permit.is_active() {
+                budget = budget.into_nested();
+            }
+            drop(permit);
+            out
         }
     };
     match outcome_step(outcome)? {
         ControlFlow::Break(value) => Ok(value),
         ControlFlow::Continue(next) => {
-            async_drive_with_state(next, input, options, resources, state).await
+            async_drive_with_state(next, input, options, resources, state, budget).await
         }
     }
 }
 
 /// Execute an already-obtained [`ChildStep`] of an [`IndexedTasks`] asynchronously.
 #[cfg(feature = "async")]
+#[expect(clippy::too_many_arguments)]
 async fn async_drive_indexed_step<'a, H: AsyncBytesPartialDecoderTraits + ?Sized>(
     indexed: &(dyn IndexedTasks<'a> + 'a),
     index: usize,
@@ -2509,6 +2751,7 @@ async fn async_drive_indexed_step<'a, H: AsyncBytesPartialDecoderTraits + ?Sized
     options: &CodecOptions,
     resources: &Resources,
     state: &DriveState,
+    mut budget: BudgetContext<'_>,
 ) -> Result<TaskValue<'a>, CodecIoError> {
     let outcome = match step {
         ChildStep::Skip => return Ok(TaskValue::None),
@@ -2519,20 +2762,26 @@ async fn async_drive_indexed_step<'a, H: AsyncBytesPartialDecoderTraits + ?Sized
         ChildStep::Read { source, intent, .. } => {
             let coalescing = effective_read_coalescing(resources, input.read_hints().coalescing);
             let prepared = prepare_read_intent(Some(&source), &intent, coalescing)?;
-            let reads = async_fetch_shared(prepared, input, options, resources, state).await?;
+            let (reads, permit) =
+                async_fetch_shared(prepared, input, options, resources, state, budget).await?;
             let ctx = ComputeCtx::new(resources.compute().clone());
-            indexed.compute(index, reads, &ctx)?
+            let out = indexed.compute(index, reads, &ctx)?;
+            if permit.is_active() {
+                budget = budget.into_nested();
+            }
+            drop(permit);
+            out
         }
     };
     match outcome_step(outcome)? {
         ControlFlow::Break(value) => Ok(value),
         ControlFlow::Continue(next) => {
-            async_drive_with_state(next, input, options, resources, state).await
+            async_drive_with_state(next, input, options, resources, state, budget).await
         }
     }
 }
 
-/// Execute one child of an [`IndexedTasks`] asynchronously.
+/// Execute one child of an [`IndexedTasks`] asynchronously with an optional fork budget.
 #[cfg(feature = "async")]
 async fn async_drive_indexed_child<'a, H: AsyncBytesPartialDecoderTraits + ?Sized>(
     indexed: &(dyn IndexedTasks<'a> + 'a),
@@ -2541,14 +2790,51 @@ async fn async_drive_indexed_child<'a, H: AsyncBytesPartialDecoderTraits + ?Size
     options: &CodecOptions,
     resources: &Resources,
     state: &DriveState,
+    budget: Option<&ByteBudget<'_>>,
 ) -> Result<TaskValue<'a>, CodecIoError> {
+    let _finish = ChildFinishGuard::new(budget, index);
+    let child_budget = budget.map_or(BudgetContext::None, |b| BudgetContext::Child {
+        budget: b,
+        index,
+    });
     let step = indexed.step(index)?;
-    async_drive_indexed_step(indexed, index, step, input, options, resources, state).await
+    async_drive_indexed_step(
+        indexed,
+        index,
+        step,
+        input,
+        options,
+        resources,
+        state,
+        child_budget,
+    )
+    .await
+}
+
+/// Execute one child [`Task`] of a `Children::Tasks` fork asynchronously with an optional budget.
+#[cfg(feature = "async")]
+async fn async_drive_fork_task_child<'a, H: AsyncBytesPartialDecoderTraits + ?Sized>(
+    child: Task<'a>,
+    index: usize,
+    input: &H,
+    options: &CodecOptions,
+    resources: &Resources,
+    state: &DriveState,
+    budget: Option<&ByteBudget<'_>>,
+) -> Result<TaskValue<'a>, CodecIoError> {
+    let _finish = ChildFinishGuard::new(budget, index);
+    let child_budget = budget.map_or(BudgetContext::None, |b| BudgetContext::Child {
+        budget: b,
+        index,
+    });
+    async_drive_with_state(child, input, options, resources, state, child_budget).await
 }
 
 /// Execute one [`IndexedForkWork`] item asynchronously.
 #[cfg(feature = "async")]
+#[expect(clippy::too_many_arguments)]
 async fn async_run_indexed_fork_work<'a, H: AsyncBytesPartialDecoderTraits + ?Sized>(
+    work_idx: usize,
     item: IndexedForkWork<'a>,
     indexed: &(dyn IndexedTasks<'a> + 'a),
     wants_values: bool,
@@ -2556,11 +2842,24 @@ async fn async_run_indexed_fork_work<'a, H: AsyncBytesPartialDecoderTraits + ?Si
     options: &CodecOptions,
     resources: &Resources,
     state: &DriveState,
+    budget: Option<&ByteBudget<'_>>,
 ) -> Result<SmallVec<[(usize, TaskValue<'a>); 1]>, CodecIoError> {
+    let _finish = ChildFinishGuard::new(budget, work_idx);
+    let child_budget = budget.map_or(BudgetContext::None, |b| BudgetContext::Child {
+        budget: b,
+        index: work_idx,
+    });
     match item {
         IndexedForkWork::SingleChild { child_idx, step } => {
             let val = async_drive_indexed_step(
-                indexed, child_idx, step, input, options, resources, state,
+                indexed,
+                child_idx,
+                step,
+                input,
+                options,
+                resources,
+                state,
+                child_budget,
             )
             .await?;
             if wants_values {
@@ -2570,7 +2869,8 @@ async fn async_run_indexed_fork_work<'a, H: AsyncBytesPartialDecoderTraits + ?Si
             }
         }
         IndexedForkWork::SingleTask { child_idx, step } => {
-            let val = async_drive_task_step(step, input, options, resources, state).await?;
+            let val =
+                async_drive_task_step(step, input, options, resources, state, child_budget).await?;
             if wants_values {
                 Ok(SmallVec::from_buf([(child_idx, val)]))
             } else {
@@ -2578,29 +2878,54 @@ async fn async_run_indexed_fork_work<'a, H: AsyncBytesPartialDecoderTraits + ?Si
             }
         }
         IndexedForkWork::Group { group, members } => {
-            let raw =
-                async_fetch_range_slice(&group.fetch_ranges, input, options, resources, state)
-                    .await?;
-            let member_reads = group.split_reads(raw)?;
-            let ctx = ComputeCtx::new(resources.compute().clone());
+            let outcomes = {
+                let _permit = match child_budget.limit() {
+                    Some(limit) => {
+                        child_budget
+                            .acquire_async(estimate_ranges_bytes(&group.fetch_ranges, limit))
+                            .await
+                    }
+                    None => BudgetPermit::empty(),
+                };
+                let raw =
+                    async_fetch_range_slice(&group.fetch_ranges, input, options, resources, state)
+                        .await?;
+                let member_reads = group.split_reads(raw)?;
+                let ctx = ComputeCtx::new(resources.compute().clone());
+                let mut outcomes =
+                    SmallVec::<[(usize, Outcome<'a>); 1]>::with_capacity(members.len());
+                for (member, (_cand_idx, reads)) in std::iter::zip(members, member_reads) {
+                    let (child_idx, outcome) = match member {
+                        CoalescedIndexedMember::Indexed { child_idx, .. } => {
+                            (child_idx, indexed.compute(child_idx, reads, &ctx)?)
+                        }
+                        CoalescedIndexedMember::Step { child_idx, step } => {
+                            (child_idx, step.run(reads, &ctx)?)
+                        }
+                    };
+                    outcomes.push((child_idx, outcome));
+                }
+                outcomes
+            };
+            let nested_budget = child_budget.into_nested();
             let mut batch = if wants_values {
-                SmallVec::with_capacity(members.len())
+                SmallVec::with_capacity(outcomes.len())
             } else {
                 SmallVec::new()
             };
-            for (member, (_cand_idx, reads)) in std::iter::zip(members, member_reads) {
-                let (child_idx, outcome) = match member {
-                    CoalescedIndexedMember::Indexed { child_idx, .. } => {
-                        (child_idx, indexed.compute(child_idx, reads, &ctx)?)
-                    }
-                    CoalescedIndexedMember::Step { child_idx, step } => {
-                        (child_idx, step.run(reads, &ctx)?)
-                    }
-                };
+            for (child_idx, outcome) in outcomes {
                 let val = match outcome_step(outcome)? {
                     ControlFlow::Break(value) => value,
                     ControlFlow::Continue(next) => {
-                        async_drive_with_state(next, input, options, resources, state).await?
+                        async_drive_with_state(
+                            next,
+                            input,
+                            options,
+                            resources,
+                            state,
+                            nested_budget,
+                        )
+                        .await?
                     }
                 };
                 if wants_values {
@@ -2614,17 +2939,26 @@ async fn async_run_indexed_fork_work<'a, H: AsyncBytesPartialDecoderTraits + ?Si
 
 /// Execute one [`TaskForkWork`] item asynchronously.
 #[cfg(feature = "async")]
+#[expect(clippy::too_many_arguments)]
 async fn async_run_task_fork_work<'a, H: AsyncBytesPartialDecoderTraits + ?Sized>(
+    work_idx: usize,
     item: TaskForkWork<'a>,
     wants_values: bool,
     input: &H,
     options: &CodecOptions,
     resources: &Resources,
     state: &DriveState,
+    budget: Option<&ByteBudget<'_>>,
 ) -> Result<SmallVec<[(usize, TaskValue<'a>); 1]>, CodecIoError> {
+    let _finish = ChildFinishGuard::new(budget, work_idx);
+    let child_budget = budget.map_or(BudgetContext::None, |b| BudgetContext::Child {
+        budget: b,
+        index: work_idx,
+    });
     match item {
         TaskForkWork::Single { child_idx, step } => {
-            let val = async_drive_task_step(step, input, options, resources, state).await?;
+            let val =
+                async_drive_task_step(step, input, options, resources, state, child_budget).await?;
             if wants_values {
                 Ok(SmallVec::from_buf([(child_idx, val)]))
             } else {
@@ -2632,22 +2966,46 @@ async fn async_run_task_fork_work<'a, H: AsyncBytesPartialDecoderTraits + ?Sized
             }
         }
         TaskForkWork::Group { group, steps } => {
-            let raw =
-                async_fetch_range_slice(&group.fetch_ranges, input, options, resources, state)
-                    .await?;
-            let member_reads = group.split_reads(raw)?;
-            let ctx = ComputeCtx::new(resources.compute().clone());
+            let outcomes = {
+                let _permit = match child_budget.limit() {
+                    Some(limit) => {
+                        child_budget
+                            .acquire_async(estimate_ranges_bytes(&group.fetch_ranges, limit))
+                            .await
+                    }
+                    None => BudgetPermit::empty(),
+                };
+                let raw =
+                    async_fetch_range_slice(&group.fetch_ranges, input, options, resources, state)
+                        .await?;
+                let member_reads = group.split_reads(raw)?;
+                let ctx = ComputeCtx::new(resources.compute().clone());
+                let mut outcomes =
+                    SmallVec::<[(usize, Outcome<'a>); 1]>::with_capacity(steps.len());
+                for ((child_idx, step), (_cand_idx, reads)) in std::iter::zip(steps, member_reads) {
+                    outcomes.push((child_idx, step.run(reads, &ctx)?));
+                }
+                outcomes
+            };
+            let nested_budget = child_budget.into_nested();
             let mut batch = if wants_values {
-                SmallVec::with_capacity(steps.len())
+                SmallVec::with_capacity(outcomes.len())
             } else {
                 SmallVec::new()
             };
-            for ((child_idx, step), (_cand_idx, reads)) in std::iter::zip(steps, member_reads) {
-                let outcome = step.run(reads, &ctx)?;
+            for (child_idx, outcome) in outcomes {
                 let val = match outcome_step(outcome)? {
                     ControlFlow::Break(value) => value,
                     ControlFlow::Continue(next) => {
-                        async_drive_with_state(next, input, options, resources, state).await?
+                        async_drive_with_state(
+                            next,
+                            input,
+                            options,
+                            resources,
+                            state,
+                            nested_budget,
+                        )
+                        .await?
                     }
                 };
                 if wants_values {
@@ -2668,6 +3026,7 @@ async fn drive_fork_async<'a, H: AsyncBytesPartialDecoderTraits + ?Sized>(
     options: &CodecOptions,
     resources: &Resources,
     state: &DriveState,
+    parent_budget: BudgetContext<'_>,
 ) -> Result<Outcome<'a>, CodecIoError> {
     let ctx = ComputeCtx::new(resources.compute().clone());
     let len = children.len();
@@ -2683,11 +3042,22 @@ async fn drive_fork_async<'a, H: AsyncBytesPartialDecoderTraits + ?Sized>(
                     return Ok(apply_join(join, Some(Vec::new()), &ctx)?);
                 };
                 drop(tasks);
-                async_drive_with_state(child, input, options, resources, state).await?
+                async_drive_with_state(child, input, options, resources, state, parent_budget)
+                    .await?
             }
             Children::Indexed(indexed) => {
-                let val = async_drive_indexed_child(&*indexed, 0, input, options, resources, state)
-                    .await?;
+                let step = indexed.step(0)?;
+                let val = async_drive_indexed_step(
+                    &*indexed,
+                    0,
+                    step,
+                    input,
+                    options,
+                    resources,
+                    state,
+                    parent_budget,
+                )
+                .await?;
                 drop(indexed);
                 val
             }
@@ -2710,19 +3080,25 @@ async fn drive_fork_async<'a, H: AsyncBytesPartialDecoderTraits + ?Sized>(
                     let inner_resources =
                         with_split_io_target(base_inner_resources, resources.io_target(), io_outer);
                     let inner_resources = &inner_resources;
-                    let mut iter = work.into_iter();
+                    let local_budget = resources
+                        .fetched_bytes_limit()
+                        .map(|limit| ByteBudget::new(limit, work.len(), parent_budget.budget()));
+                    let budget_ref = local_budget.as_ref();
+                    let mut iter = work.into_iter().enumerate();
                     let mut pending = FuturesUnordered::new();
                     for _ in 0..io_outer {
-                        let Some(item) = iter.next() else {
+                        let Some((w_idx, item)) = iter.next() else {
                             break;
                         };
                         pending.push(async_run_task_fork_work(
+                            w_idx,
                             item,
                             wants_values,
                             input,
                             options,
                             inner_resources,
                             state,
+                            budget_ref,
                         ));
                     }
                     let mut batches = if wants_values {
@@ -2735,14 +3111,16 @@ async fn drive_fork_async<'a, H: AsyncBytesPartialDecoderTraits + ?Sized>(
                         if wants_values {
                             batches.push(batch);
                         }
-                        if let Some(item) = iter.next() {
+                        if let Some((w_idx, item)) = iter.next() {
                             pending.push(async_run_task_fork_work(
+                                w_idx,
                                 item,
                                 wants_values,
                                 input,
                                 options,
                                 inner_resources,
                                 state,
+                                budget_ref,
                             ));
                         }
                     }
@@ -2763,13 +3141,18 @@ async fn drive_fork_async<'a, H: AsyncBytesPartialDecoderTraits + ?Sized>(
                             io_outer,
                         );
                         let inner_resources = &inner_resources;
-                        let mut iter = work.into_iter();
+                        let local_budget = resources.fetched_bytes_limit().map(|limit| {
+                            ByteBudget::new(limit, work.len(), parent_budget.budget())
+                        });
+                        let budget_ref = local_budget.as_ref();
+                        let mut iter = work.into_iter().enumerate();
                         let mut pending = FuturesUnordered::new();
                         for _ in 0..io_outer {
-                            let Some(item) = iter.next() else {
+                            let Some((w_idx, item)) = iter.next() else {
                                 break;
                             };
                             pending.push(async_run_indexed_fork_work(
+                                w_idx,
                                 item,
                                 indexed_ref,
                                 wants_values,
@@ -2777,6 +3160,7 @@ async fn drive_fork_async<'a, H: AsyncBytesPartialDecoderTraits + ?Sized>(
                                 options,
                                 inner_resources,
                                 state,
+                                budget_ref,
                             ));
                         }
                         let mut batches = if wants_values {
@@ -2789,8 +3173,9 @@ async fn drive_fork_async<'a, H: AsyncBytesPartialDecoderTraits + ?Sized>(
                             if wants_values {
                                 batches.push(batch);
                             }
-                            if let Some(item) = iter.next() {
+                            if let Some((w_idx, item)) = iter.next() {
                                 pending.push(async_run_indexed_fork_work(
+                                    w_idx,
                                     item,
                                     indexed_ref,
                                     wants_values,
@@ -2798,6 +3183,7 @@ async fn drive_fork_async<'a, H: AsyncBytesPartialDecoderTraits + ?Sized>(
                                     options,
                                     inner_resources,
                                     state,
+                                    budget_ref,
                                 ));
                             }
                         }
@@ -2815,33 +3201,41 @@ async fn drive_fork_async<'a, H: AsyncBytesPartialDecoderTraits + ?Sized>(
     let inner_resources =
         with_split_io_target(base_inner_resources, resources.io_target(), io_outer);
     let inner_resources = &inner_resources;
+    let local_budget = resources
+        .fetched_bytes_limit()
+        .map(|limit| ByteBudget::new(limit, len, parent_budget.budget()));
+    let budget_ref = local_budget.as_ref();
     let values = match children {
         Children::Tasks(tasks) => {
-            let mut iter = tasks.into_iter();
+            let mut iter = tasks.into_iter().enumerate();
             if wants_values {
                 let mut pending = FuturesOrdered::new();
                 for _ in 0..io_outer {
-                    let Some(child) = iter.next() else {
+                    let Some((i, child)) = iter.next() else {
                         break;
                     };
-                    pending.push_back(async_drive_with_state(
+                    pending.push_back(async_drive_fork_task_child(
                         child,
+                        i,
                         input,
                         options,
                         inner_resources,
                         state,
+                        budget_ref,
                     ));
                 }
                 let mut collected = Vec::with_capacity(len);
                 while let Some(res) = pending.next().await {
                     collected.push(res?);
-                    if let Some(child) = iter.next() {
-                        pending.push_back(async_drive_with_state(
+                    if let Some((i, child)) = iter.next() {
+                        pending.push_back(async_drive_fork_task_child(
                             child,
+                            i,
                             input,
                             options,
                             inner_resources,
                             state,
+                            budget_ref,
                         ));
                     }
                 }
@@ -2849,26 +3243,30 @@ async fn drive_fork_async<'a, H: AsyncBytesPartialDecoderTraits + ?Sized>(
             } else {
                 let mut pending = FuturesUnordered::new();
                 for _ in 0..io_outer {
-                    let Some(child) = iter.next() else {
+                    let Some((i, child)) = iter.next() else {
                         break;
                     };
-                    pending.push(async_drive_with_state(
+                    pending.push(async_drive_fork_task_child(
                         child,
+                        i,
                         input,
                         options,
                         inner_resources,
                         state,
+                        budget_ref,
                     ));
                 }
                 while let Some(res) = pending.next().await {
                     let _ = res?;
-                    if let Some(child) = iter.next() {
-                        pending.push(async_drive_with_state(
+                    if let Some((i, child)) = iter.next() {
+                        pending.push(async_drive_fork_task_child(
                             child,
+                            i,
                             input,
                             options,
                             inner_resources,
                             state,
+                            budget_ref,
                         ));
                     }
                 }
@@ -2892,6 +3290,7 @@ async fn drive_fork_async<'a, H: AsyncBytesPartialDecoderTraits + ?Sized>(
                             options,
                             inner_resources,
                             state,
+                            budget_ref,
                         ));
                     }
                     let mut collected = Vec::with_capacity(len);
@@ -2905,6 +3304,7 @@ async fn drive_fork_async<'a, H: AsyncBytesPartialDecoderTraits + ?Sized>(
                                 options,
                                 inner_resources,
                                 state,
+                                budget_ref,
                             ));
                         }
                     }
@@ -2922,6 +3322,7 @@ async fn drive_fork_async<'a, H: AsyncBytesPartialDecoderTraits + ?Sized>(
                             options,
                             inner_resources,
                             state,
+                            budget_ref,
                         ));
                     }
                     while let Some(res) = pending.next().await {
@@ -2934,6 +3335,7 @@ async fn drive_fork_async<'a, H: AsyncBytesPartialDecoderTraits + ?Sized>(
                                 options,
                                 inner_resources,
                                 state,
+                                budget_ref,
                             ));
                         }
                     }
@@ -2955,6 +3357,7 @@ async fn async_drive_with_state<'a, H: AsyncBytesPartialDecoderTraits + ?Sized>(
     options: &CodecOptions,
     resources: &Resources,
     state: &DriveState,
+    mut budget: BudgetContext<'_>,
 ) -> Result<TaskValue<'a>, CodecIoError> {
     let ctx = ComputeCtx::new(resources.compute().clone());
     let mut discard_value = false;
@@ -2966,8 +3369,14 @@ async fn async_drive_with_state<'a, H: AsyncBytesPartialDecoderTraits + ?Sized>(
                     &step,
                     effective_read_coalescing(resources, input.read_hints().coalescing),
                 )?;
-                let reads = async_fetch_shared(prepared, input, options, resources, state).await?;
-                step.run(reads, &ctx)?
+                let (reads, permit) =
+                    async_fetch_shared(prepared, input, options, resources, state, budget).await?;
+                let out = step.run(reads, &ctx)?;
+                if permit.is_active() {
+                    budget = budget.into_nested();
+                }
+                drop(permit);
+                out
             }
         };
         match outcome {
@@ -3015,7 +3424,8 @@ async fn async_drive_with_state<'a, H: AsyncBytesPartialDecoderTraits + ?Sized>(
                         },
                     }
                 } else {
-                    drive_fork_async_boxed(children, join, input, options, resources, state).await?
+                    drive_fork_async_boxed(children, join, input, options, resources, state, budget)
+                        .await?
                 };
                 match outcome_step(next_outcome)? {
                     ControlFlow::Break(value) => {
@@ -3107,7 +3517,16 @@ async fn async_drive_root_with_state<'a, H: AsyncBytesPartialDecoderTraits + ?Si
                         },
                     }
                 } else {
-                    drive_fork_async_boxed(children, join, input, options, resources, state).await?
+                    drive_fork_async_boxed(
+                        children,
+                        join,
+                        input,
+                        options,
+                        resources,
+                        state,
+                        BudgetContext::None,
+                    )
+                    .await?
                 };
                 match outcome_step(next_outcome)? {
                     ControlFlow::Break(value) => {
@@ -3165,7 +3584,7 @@ pub(super) async fn async_drive_plain<'a, H: AsyncBytesPartialDecoderTraits + ?S
     resources: &Resources,
 ) -> Result<TaskValue<'a>, CodecIoError> {
     let state = DriveState::default();
-    async_drive_with_state(task, input, options, resources, &state).await
+    async_drive_with_state(task, input, options, resources, &state, BudgetContext::None).await
 }
 
 /// Drive a sans-I/O read [`Task`] to completion against an asynchronous byte partial decoder.
@@ -3218,8 +3637,16 @@ pub async fn async_drive_write<'a, H: AsyncBytesPartialEncoderTraits + ?Sized>(
                     drop(children);
                     apply_join(join, Some(Vec::new()), &ctx)?
                 } else {
-                    drive_fork_async_boxed(children, join, handle, options, resources, &state)
-                        .await?
+                    drive_fork_async_boxed(
+                        children,
+                        join,
+                        handle,
+                        options,
+                        resources,
+                        &state,
+                        BudgetContext::None,
+                    )
+                    .await?
                 };
                 match outcome_step(next_outcome)? {
                     ControlFlow::Break(value) => return Ok(value),

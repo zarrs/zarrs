@@ -6,6 +6,9 @@ use zarrs_storage::ReadCoalescing;
 /// The default per-operation I/O concurrency target.
 const DEFAULT_IO_TARGET: usize = 32;
 
+/// The default per-drive in-flight fetched byte budget (256 MiB).
+const DEFAULT_FETCHED_BYTES_LIMIT: Option<usize> = Some(256 * 1024 * 1024);
+
 /// The default decoded-byte threshold at which async compute steps are offloaded to Rayon.
 #[cfg(not(target_arch = "wasm32"))]
 const DEFAULT_COMPUTE_OFFLOAD_THRESHOLD: Option<u64> = Some(64 * 1024);
@@ -26,12 +29,14 @@ const DEFAULT_COMPUTE_OFFLOAD_THRESHOLD: Option<u64> = None;
 /// - `io_target`: `32`
 /// - `read_coalescing`: `None` (use the store's [`ReadHints::coalescing`](zarrs_storage::ReadHints::coalescing) hint)
 /// - `compute_offload_threshold`: `Some(65536)` (`None` on `wasm32`)
+/// - `fetched_bytes_limit`: `Some(268_435_456)` (256 MiB)
 #[derive(Debug, Clone)]
 pub struct Resources {
     compute: ComputeResources,
     io_target: usize,
     read_coalescing: Option<ReadCoalescing>,
     compute_offload_threshold: Option<u64>,
+    fetched_bytes_limit: Option<usize>,
 }
 
 impl Default for Resources {
@@ -52,6 +57,7 @@ impl From<ComputeResources> for Resources {
             io_target: DEFAULT_IO_TARGET,
             read_coalescing: None,
             compute_offload_threshold: DEFAULT_COMPUTE_OFFLOAD_THRESHOLD,
+            fetched_bytes_limit: DEFAULT_FETCHED_BYTES_LIMIT,
         }
     }
 }
@@ -167,6 +173,33 @@ impl Resources {
         self.compute_offload_threshold = threshold;
         self
     }
+
+    /// Return the per-drive in-flight fetched byte budget, if enabled.
+    ///
+    /// When `Some(limit)`, parallel read forks bound the total encoded bytes fetched concurrently
+    /// before decoding to approximately `limit` bytes. The lowest unfinished child index always
+    /// bypasses the limit (and nested reads never wait on an outer budget) so arbitrarily small
+    /// budgets and single reads larger than `limit` cannot deadlock.
+    ///
+    /// When `None`, in-flight fetched bytes are unconstrained (bounded only by `io_target` and
+    /// `compute_target`).
+    #[must_use]
+    pub fn fetched_bytes_limit(&self) -> Option<usize> {
+        self.fetched_bytes_limit
+    }
+
+    /// Set the per-drive in-flight fetched byte budget (`None` disables the limit).
+    pub fn set_fetched_bytes_limit(&mut self, limit: Option<usize>) -> &mut Self {
+        self.fetched_bytes_limit = limit;
+        self
+    }
+
+    /// Set the per-drive in-flight fetched byte budget (`None` disables the limit).
+    #[must_use]
+    pub fn with_fetched_bytes_limit(mut self, limit: Option<usize>) -> Self {
+        self.fetched_bytes_limit = limit;
+        self
+    }
 }
 
 #[cfg(test)]
@@ -190,15 +223,18 @@ mod tests {
             resources.compute_offload_threshold(),
             DEFAULT_COMPUTE_OFFLOAD_THRESHOLD
         );
+        assert_eq!(resources.fetched_bytes_limit(), DEFAULT_FETCHED_BYTES_LIMIT);
 
         let resources = resources
             .with_compute_target(0)
             .with_io_target(0)
-            .with_compute_offload_threshold(None);
+            .with_compute_offload_threshold(None)
+            .with_fetched_bytes_limit(None);
         assert_eq!(resources.compute_target(), 0);
         assert_eq!(resources.compute().compute_target(), 0);
         assert_eq!(resources.io_target(), 0);
         assert_eq!(resources.compute_offload_threshold(), None);
+        assert_eq!(resources.fetched_bytes_limit(), None);
     }
 
     #[test]
@@ -214,11 +250,13 @@ mod tests {
             .set_compute_target(2)
             .set_io_target(8)
             .set_read_coalescing(Some(coalescing))
-            .set_compute_offload_threshold(Some(16 * 1024));
+            .set_compute_offload_threshold(Some(16 * 1024))
+            .set_fetched_bytes_limit(Some(4 * 1024 * 1024));
         assert_eq!(resources.compute_target(), 2);
         assert_eq!(resources.io_target(), 8);
         assert_eq!(resources.read_coalescing(), Some(coalescing));
         assert_eq!(resources.compute_offload_threshold(), Some(16 * 1024));
+        assert_eq!(resources.fetched_bytes_limit(), Some(4 * 1024 * 1024));
         assert_eq!(clone.compute_target(), 12);
         assert_eq!(clone.io_target(), DEFAULT_IO_TARGET);
         assert_eq!(clone.read_coalescing(), None);
@@ -226,14 +264,17 @@ mod tests {
             clone.compute_offload_threshold(),
             DEFAULT_COMPUTE_OFFLOAD_THRESHOLD
         );
+        assert_eq!(clone.fetched_bytes_limit(), DEFAULT_FETCHED_BYTES_LIMIT);
         let mut compute = compute;
         compute.set_compute_target(5);
         let updated = resources
             .with_compute(compute)
             .with_io_target(16)
-            .with_read_coalescing(None);
+            .with_read_coalescing(None)
+            .with_fetched_bytes_limit(Some(1024));
         assert_eq!(updated.compute_target(), 5);
         assert_eq!(updated.io_target(), 16);
         assert_eq!(updated.read_coalescing(), None);
+        assert_eq!(updated.fetched_bytes_limit(), Some(1024));
     }
 }
