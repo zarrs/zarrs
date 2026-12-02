@@ -4,10 +4,13 @@ use std::num::NonZeroU64;
 use std::sync::Arc;
 
 use zarrs_byte_range::{ByteRange, InvalidByteRangeError};
-use zarrs_chunk_grid::{ArraySubset, ChunkGrid, ChunkGridCreateError};
+use zarrs_chunk_grid::{
+    ArrayIndices, ArraySubset, ChunkGrid, ChunkGridCreateError, ChunkGridTraits,
+    IncompatibleDimensionError, IncompatibleDimensionalityError,
+};
 use zarrs_data_type::{DataType, FillValue};
 use zarrs_metadata::v3::MetadataV3;
-use zarrs_metadata::{ChunkShape, Configuration};
+use zarrs_metadata::{ArrayShape, ChunkShape, Configuration};
 use zarrs_plugin::{ExtensionName, ZarrVersion};
 
 use crate::plan::{
@@ -26,7 +29,7 @@ use crate::{
     CodecMetadataOptions, CodecOptions, CodecSpecificOptions, CodecTraits, ComputeResources,
     CowBytes, InvalidNumberOfElementsError, RecommendedConcurrency, SourceStep,
     UnboundArrayToArrayCodecTraits, UnboundArrayToBytesCodecTraits, decode_into_array_bytes_target,
-    update_array_bytes,
+    update_array_bytes, validate_chunk_element_indices,
 };
 
 type ArrayRepresentations = Vec<(ChunkShape, DataType)>;
@@ -331,6 +334,139 @@ fn wrap_a2a_encode_state<'a>(
             val
         }
     })
+}
+
+/// Single-chunk [`ChunkGridTraits`] adapter over a concrete chunk shape, used to validate
+/// chunk-local subchunk grid mappings through array-to-array codecs.
+#[derive(Clone, Debug)]
+struct SingleChunkGrid {
+    shape: ChunkShape,
+    array_shape: ArrayShape,
+    grid_shape: ArrayShape,
+}
+
+impl SingleChunkGrid {
+    fn new(shape: &[NonZeroU64]) -> Self {
+        Self {
+            shape: shape.to_vec(),
+            array_shape: shape.iter().map(|d| d.get()).collect(),
+            grid_shape: vec![1; shape.len()],
+        }
+    }
+
+    fn check_dim(&self, len: usize) -> Result<(), IncompatibleDimensionalityError> {
+        if len == self.shape.len() {
+            Ok(())
+        } else {
+            Err(IncompatibleDimensionalityError::new(len, self.shape.len()))
+        }
+    }
+}
+
+impl ExtensionName for SingleChunkGrid {
+    fn name(&self, _version: ZarrVersion) -> Option<std::borrow::Cow<'static, str>> {
+        None
+    }
+}
+
+unsafe impl ChunkGridTraits for SingleChunkGrid {
+    fn create(
+        _metadata: &MetadataV3,
+        _array_shape: &ArrayShape,
+    ) -> Result<ChunkGrid, ChunkGridCreateError> {
+        Err(ChunkGridCreateError::Other(
+            "single-chunk grid cannot be created from metadata".to_string(),
+        ))
+    }
+
+    fn configuration(&self) -> Configuration {
+        Configuration::default()
+    }
+
+    fn dimensionality(&self) -> usize {
+        self.shape.len()
+    }
+
+    fn array_shape(&self) -> &[u64] {
+        &self.array_shape
+    }
+
+    fn grid_shape(&self) -> &[u64] {
+        &self.grid_shape
+    }
+
+    fn chunk_edge_lengths(
+        &self,
+        dimension: usize,
+    ) -> Result<Vec<NonZeroU64>, IncompatibleDimensionError> {
+        if dimension >= self.shape.len() {
+            return Err(IncompatibleDimensionError::new(dimension, self.shape.len()));
+        }
+        Ok(vec![self.shape[dimension]])
+    }
+
+    fn chunk_shape(
+        &self,
+        chunk_indices: &[u64],
+    ) -> Result<Option<ChunkShape>, IncompatibleDimensionalityError> {
+        self.check_dim(chunk_indices.len())?;
+        Ok(chunk_indices
+            .iter()
+            .all(|&i| i == 0)
+            .then(|| self.shape.clone()))
+    }
+
+    fn chunk_shape_u64(
+        &self,
+        chunk_indices: &[u64],
+    ) -> Result<Option<ArrayShape>, IncompatibleDimensionalityError> {
+        self.check_dim(chunk_indices.len())?;
+        Ok(chunk_indices
+            .iter()
+            .all(|&i| i == 0)
+            .then(|| self.array_shape.clone()))
+    }
+
+    fn chunk_origin(
+        &self,
+        chunk_indices: &[u64],
+    ) -> Result<Option<ArrayIndices>, IncompatibleDimensionalityError> {
+        self.check_dim(chunk_indices.len())?;
+        Ok(chunk_indices
+            .iter()
+            .all(|&i| i == 0)
+            .then(|| std::iter::repeat_n(0, self.shape.len()).collect()))
+    }
+
+    fn chunk_indices(
+        &self,
+        array_indices: &[u64],
+    ) -> Result<Option<ArrayIndices>, IncompatibleDimensionalityError> {
+        self.check_dim(array_indices.len())?;
+        Ok(std::iter::zip(array_indices, &self.array_shape)
+            .all(|(&i, &s)| i < s)
+            .then(|| std::iter::repeat_n(0, self.shape.len()).collect()))
+    }
+
+    fn chunk_element_indices(
+        &self,
+        array_indices: &[u64],
+    ) -> Result<Option<ArrayIndices>, IncompatibleDimensionalityError> {
+        self.check_dim(array_indices.len())?;
+        Ok(std::iter::zip(array_indices, &self.array_shape)
+            .all(|(&i, &s)| i < s)
+            .then(|| ArrayIndices::from(array_indices)))
+    }
+
+    fn exact_chunk_indices(
+        &self,
+        subset: &ArraySubset,
+    ) -> Result<Option<ArrayIndices>, IncompatibleDimensionalityError> {
+        self.check_dim(subset.dimensionality())?;
+        Ok((subset.start().iter().all(|&s| s == 0)
+            && subset.shape() == self.array_shape.as_slice())
+        .then(|| std::iter::repeat_n(0, self.shape.len()).collect()))
+    }
 }
 
 fn cumulative_boundaries(edge_lengths: &[NonZeroU64]) -> Vec<u64> {
@@ -1124,6 +1260,73 @@ impl CodecChainBound {
         })
     }
 
+    /// Validate `element_indices`, verify subchunk support at `level`, and map `(shape,
+    /// element_indices)` through `self.array_to_array`.
+    ///
+    /// Rejects non-invertible (missing element mapping) and non-rectangular (unrepresentable
+    /// chunk-local subchunk grid) array-to-array mappings with
+    /// [`CodecError::UnsupportedEncodedSubchunk`].
+    fn map_subchunk_element(
+        &self,
+        shape: &[NonZeroU64],
+        level: usize,
+        element_indices: &[u64],
+    ) -> Result<(ChunkShape, ArrayIndices), CodecError> {
+        validate_chunk_element_indices(shape, element_indices)?;
+        let Some(subchunking) = self.array_to_bytes.as_subchunking() else {
+            return Err(CodecError::UnsupportedEncodedSubchunk);
+        };
+        if subchunking.subchunk_codecs().len() <= level {
+            return Err(CodecError::UnsupportedEncodedSubchunk);
+        }
+        if self.array_to_array.is_empty() {
+            return Ok((shape.to_vec(), ArrayIndices::from(element_indices)));
+        }
+
+        let mut shapes = Vec::with_capacity(self.array_to_array.len() + 1);
+        shapes.push(shape.to_vec());
+        let mut mapped_indices = ArrayIndices::from(element_indices);
+        for codec in &self.array_to_array {
+            let cur_shape = shapes.last().expect("shapes is non-empty");
+            let Some(next_indices) = codec.encoded_element_indices(cur_shape, &mapped_indices)?
+            else {
+                return Err(CodecError::UnsupportedEncodedSubchunk);
+            };
+            shapes.push(codec.encoded_shape(cur_shape)?);
+            mapped_indices = next_indices;
+        }
+
+        let inner_shape = shapes.last().expect("shapes is non-empty");
+        let inner_chunk_grid = ChunkGrid::new(SingleChunkGrid::new(inner_shape));
+        let encoded_grids = subchunking
+            .decoded_subchunk_grids(ChunkGridDecodedRef::Array(&inner_chunk_grid))
+            .map_err(|err| CodecError::Other(err.to_string()))?;
+        match encoded_grids.get(level) {
+            Some(ChunkGridDecoded::Array(grid)) => {
+                let mut decoded_grid = grid.clone();
+                for (codec, decoded_shape) in self
+                    .array_to_array
+                    .iter()
+                    .rev()
+                    .zip(shapes.iter().rev().skip(1))
+                {
+                    let Some(next) =
+                        codec.decoded_local_subchunk_grid(decoded_shape, &decoded_grid)?
+                    else {
+                        return Err(CodecError::UnsupportedEncodedSubchunk);
+                    };
+                    decoded_grid = next;
+                }
+            }
+            Some(ChunkGridDecoded::ChunkLocal) => {}
+            Some(ChunkGridDecoded::None) | None => {
+                return Err(CodecError::UnsupportedEncodedSubchunk);
+            }
+        }
+
+        Ok((inner_shape.clone(), mapped_indices))
+    }
+
     /// Create a new bound codec chain from already-bound codecs.
     ///
     /// # Errors
@@ -1755,6 +1958,190 @@ impl ArrayToBytesCodecTraits for CodecChainBound {
             )
             .into_outcome())
         })
+        .with_hint(hint))
+    }
+
+    fn plan_locate_subchunk<'a>(
+        self: Arc<Self>,
+        source: ByteSource<'a>,
+        shape: &[NonZeroU64],
+        level: usize,
+        element_indices: &[u64],
+        options: &CodecOptions,
+    ) -> Result<Task<'a>, CodecError> {
+        let (inner_shape, mapped_indices) =
+            self.map_subchunk_element(shape, level, element_indices)?;
+        match self.fold_b2b_source(source, &inner_shape)? {
+            FoldedB2B::Direct(inner_source) => self.array_to_bytes.clone().plan_locate_subchunk(
+                inner_source,
+                &inner_shape,
+                level,
+                &mapped_indices,
+                options,
+            ),
+            FoldedB2B::ReadAndFold {
+                source,
+                bytes_representations,
+                from_idx,
+            } => {
+                let hint = whole_chunk_hint(&*self.array_to_bytes, &inner_shape);
+                let options = *options;
+                Ok(Task::read(
+                    source,
+                    [ByteRange::FromStart(0, None)],
+                    move |reads, ctx| {
+                        let Reads::Present { mut slices, .. } = reads else {
+                            return Ok(Outcome::Value(TaskValue::SubchunkLocation(None)));
+                        };
+                        let raw = slices.pop().ok_or_else(|| {
+                            CodecError::Other(
+                                "expected whole-chunk read slice for encoded subchunk lookup"
+                                    .to_string(),
+                            )
+                        })?;
+                        let inner_source = self.finish_b2b_fold(
+                            raw,
+                            &bytes_representations,
+                            from_idx,
+                            &options,
+                            ctx.resources(),
+                        )?;
+                        Ok(self
+                            .array_to_bytes
+                            .clone()
+                            .plan_locate_subchunk(
+                                inner_source,
+                                &inner_shape,
+                                level,
+                                &mapped_indices,
+                                &options,
+                            )?
+                            .into_outcome())
+                    },
+                )
+                .with_hint(hint))
+            }
+        }
+    }
+
+    fn plan_store_encoded_subchunk<'a>(
+        self: Arc<Self>,
+        source: ByteSource<'a>,
+        shape: &[NonZeroU64],
+        level: usize,
+        element_indices: &[u64],
+        encoded: Option<CowBytes<'a>>,
+        mode: PartialWriteMode,
+        options: &CodecOptions,
+    ) -> Result<Task<'a>, CodecError> {
+        let (inner_shape, mapped_indices) =
+            self.map_subchunk_element(shape, level, element_indices)?;
+        if self.bytes_to_bytes.is_empty() {
+            return self.array_to_bytes.clone().plan_store_encoded_subchunk(
+                source,
+                &inner_shape,
+                level,
+                &mapped_indices,
+                encoded,
+                mode,
+                options,
+            );
+        }
+
+        let bytes_representations = self.get_bytes_representations(&inner_shape)?;
+        let hint = whole_chunk_hint(&*self.array_to_bytes, &inner_shape);
+        let options = *options;
+        Ok(Task::read(
+            source,
+            [ByteRange::FromStart(0, None)],
+            move |reads, ctx| {
+                let inner_source = match reads {
+                    Reads::Missing => {
+                        if encoded.is_none() {
+                            return Ok(Outcome::done());
+                        }
+                        ByteSource::missing()
+                    }
+                    Reads::Present { mut slices, .. } => {
+                        let raw = slices.pop().ok_or_else(|| {
+                            CodecError::Other(
+                                "expected whole-chunk read slice for encoded subchunk write"
+                                    .to_string(),
+                            )
+                        })?;
+                        let decoded = self.decode_bytes_to_bytes(
+                            raw,
+                            &bytes_representations,
+                            0..self.bytes_to_bytes.len(),
+                            &options,
+                            ctx.resources(),
+                        )?;
+                        ByteSource::memory(decoded)
+                    }
+                };
+                let inner_task = self.array_to_bytes.clone().plan_store_encoded_subchunk(
+                    inner_source,
+                    &inner_shape,
+                    level,
+                    &mapped_indices,
+                    encoded,
+                    PartialWriteMode::ReturnBytes,
+                    &options,
+                )?;
+                Ok(inner_task
+                    .then(move |val, finish_ctx| {
+                        let updated = match val {
+                            TaskValue::None => None,
+                            TaskValue::Payload(payload) => Some(payload.into_contiguous()),
+                            other => {
+                                return Err(CodecError::Other(format!(
+                                    "encoded subchunk update returned unexpected value: {other:?}"
+                                )));
+                            }
+                        };
+                        let mut bytes = match updated {
+                            Some(bytes) => bytes,
+                            None => {
+                                if mode == PartialWriteMode::ReturnBytes {
+                                    return Ok(Outcome::done());
+                                }
+                                if !options.store_empty_chunks() {
+                                    return Ok(Outcome::write_op(WriteOp::Erase));
+                                }
+                                let fill_value = self
+                                    .array_to_bytes
+                                    .fill_value()
+                                    .ok_or(CodecError::UndefinedFillValue)?;
+                                let num_elements = inner_shape
+                                    .iter()
+                                    .try_fold(1u64, |acc, d| acc.checked_mul(d.get()))
+                                    .ok_or("chunk element count overflows u64")?;
+                                let fill_bytes = ArrayBytes::new_fill_value(
+                                    self.array_to_bytes.data_type(),
+                                    num_elements,
+                                    fill_value,
+                                )?;
+                                self.array_to_bytes.encode(
+                                    fill_bytes,
+                                    &inner_shape,
+                                    &options,
+                                    finish_ctx.resources(),
+                                )?
+                            }
+                        };
+                        for codec in &self.bytes_to_bytes {
+                            bytes = codec.encode(bytes, &options, finish_ctx.resources())?;
+                        }
+                        let payload = BytePayload::Single(bytes);
+                        Ok(if mode == PartialWriteMode::ReturnBytes {
+                            Outcome::Value(TaskValue::Payload(payload))
+                        } else {
+                            Outcome::write_op(WriteOp::Set(payload))
+                        })
+                    })
+                    .into_outcome())
+            },
+        )
         .with_hint(hint))
     }
 }

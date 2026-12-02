@@ -84,6 +84,13 @@ pub trait ArrayToBytesCodecSubchunkingTraits: ArrayToBytesCodecTraits {
     /// codec operates in.
     fn subchunk_codecs(&self) -> Vec<Arc<dyn ArrayToBytesCodecTraits>>;
 
+    /// Return the codec that encodes the subchunks at `level`, if any.
+    ///
+    /// Level zero is the outermost subchunk grid and increasing levels move inward.
+    fn subchunk_codec_at_level(&self, level: usize) -> Option<Arc<dyn ArrayToBytesCodecTraits>> {
+        self.subchunk_codecs().into_iter().nth(level)
+    }
+
     /// Return the outermost decoded subchunk grid created by this codec.
     ///
     /// This is a compatibility wrapper around [`decoded_subchunk_grids`](Self::decoded_subchunk_grids).
@@ -309,5 +316,69 @@ pub trait ArrayToBytesCodecTraits: ArrayCodecTraits + core::fmt::Debug {
     /// Defaults to `false`.
     fn supports_partial_encode(&self) -> bool {
         false
+    }
+
+    /// Plan locating the encoded subchunk at `level` containing `element_indices` within a chunk
+    /// of `shape`.
+    ///
+    /// The task yields [`TaskValue::SubchunkLocation`](crate::plan::TaskValue::SubchunkLocation),
+    /// carrying [`None`] if the chunk or subchunk is not stored. Locating a subchunk should read
+    /// only what is needed to find it (e.g. shard indexes along the descent).
+    ///
+    /// # Errors
+    /// Returns [`CodecError::UnsupportedEncodedSubchunk`] if this codec does not support encoded
+    /// subchunks at `level` (the default), or a [`CodecError`] if `element_indices` are out of
+    /// bounds of `shape`.
+    fn plan_locate_subchunk<'a>(
+        self: Arc<Self>,
+        source: crate::plan::ByteSource<'a>,
+        shape: &[NonZeroU64],
+        level: usize,
+        element_indices: &[u64],
+        options: &CodecOptions,
+    ) -> Result<crate::plan::Task<'a>, CodecError> {
+        let _ = (source, shape, level, element_indices, options);
+        Err(CodecError::UnsupportedEncodedSubchunk)
+    }
+
+    /// Plan storing or erasing an already-encoded subchunk at `level` containing `element_indices`
+    /// within a chunk of `shape`.
+    ///
+    /// Pass `Some(bytes)` to store `bytes` verbatim (they must be encoded by the subchunk codec at
+    /// `level` for the subchunk's encoded shape), or `None` to erase the subchunk.
+    ///
+    /// In [`PartialWriteMode::PartialAllowed`](crate::plan::PartialWriteMode::PartialAllowed) and
+    /// [`PartialWriteMode::FullOnly`](crate::plan::PartialWriteMode::FullOnly), the task emits
+    /// storage writes via [`Outcome::Write`](crate::plan::Outcome::Write) (or
+    /// [`Outcome::done`](crate::plan::Outcome::done) when erasing an absent subchunk).
+    /// In [`PartialWriteMode::ReturnBytes`](crate::plan::PartialWriteMode::ReturnBytes), the task
+    /// yields [`TaskValue::Payload`](crate::plan::TaskValue::Payload) with the updated chunk bytes
+    /// or [`TaskValue::None`](crate::plan::TaskValue::None) if the updated chunk is empty.
+    ///
+    /// # Errors
+    /// Returns [`CodecError::UnsupportedEncodedSubchunk`] if this codec does not support encoded
+    /// subchunks at `level` (the default), or a [`CodecError`] if `element_indices` are out of
+    /// bounds of `shape`.
+    #[allow(clippy::too_many_arguments)]
+    fn plan_store_encoded_subchunk<'a>(
+        self: Arc<Self>,
+        source: crate::plan::ByteSource<'a>,
+        shape: &[NonZeroU64],
+        level: usize,
+        element_indices: &[u64],
+        encoded: Option<CowBytes<'a>>,
+        mode: crate::plan::PartialWriteMode,
+        options: &CodecOptions,
+    ) -> Result<crate::plan::Task<'a>, CodecError> {
+        let _ = (
+            source,
+            shape,
+            level,
+            element_indices,
+            encoded,
+            mode,
+            options,
+        );
+        Err(CodecError::UnsupportedEncodedSubchunk)
     }
 }

@@ -16,6 +16,7 @@ mod small_copy;
 pub mod stream;
 pub use codec_chain::{CodecChain, CodecChainBound};
 pub use codec_specific_options::CodecSpecificOptions;
+pub use plan::EncodedSubchunk;
 pub use resources::ComputeResources;
 
 mod array_bytes_fixed_disjoint_view;
@@ -983,6 +984,9 @@ pub enum CodecError {
         "missing input cannot be decoded or partially updated because the fill value is undefined"
     )]
     UndefinedFillValue,
+    /// Encoded subchunk operations are not supported for this codec or level.
+    #[error("encoded subchunk operations are not supported")]
+    UnsupportedEncodedSubchunk,
 }
 
 impl From<CodecCreateError> for CodecError {

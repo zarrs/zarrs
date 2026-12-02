@@ -8,6 +8,7 @@ pub mod decode;
 pub mod encode;
 pub mod prepare;
 pub mod source;
+pub mod subchunk;
 pub mod target;
 pub mod task;
 
@@ -27,6 +28,7 @@ pub use prepare::{
     prepare_decode_default,
 };
 pub use source::{ByteSource, ByteSourceKind, RangeDecoder, ResolvedRange};
+pub use subchunk::{EncodedSubchunk, SubchunkLocation, plan_retrieve_encoded_subchunk};
 pub use target::{OwnedOutput, SubdividedTarget};
 pub use task::{
     ChildStep, Children, ComputeCtx, DeferredStep, IndexedTasks, Join, JoinCollectFn, JoinThenFn,

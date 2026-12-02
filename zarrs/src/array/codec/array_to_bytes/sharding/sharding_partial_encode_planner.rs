@@ -22,6 +22,7 @@ use zarrs_storage::byte_range::ByteRange;
 
 use super::sharding_planner::{
     ShardDecoder, checked_subchunk_offset_size, sharding_index_shape_small, subchunk_memory_slice,
+    subchunk_source,
 };
 use super::{
     ShardingCodecBound, ShardingIndexLocation, SubchunkUpdate, SubchunkWriteOrder,
@@ -1056,6 +1057,258 @@ impl ShardingCodecBound {
                 }
             };
             plan.finish_partial_allowed(source, shard_index, stored_len, indexer, bytes, ctx)
+        };
+
+        let task = match index_location {
+            ShardingIndexLocation::Start => {
+                Task::read(index_source, [index_byte_range], on_index_read)
+            }
+            ShardingIndexLocation::End => {
+                Task::read_with_size(index_source, [index_byte_range], on_index_read)
+            }
+        };
+        Ok(task.with_hint(hint))
+    }
+
+    /// Plan storing or erasing an already-encoded subchunk at `level` containing `element_indices`
+    /// within a shard of `shape`.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn plan_store_encoded_subchunk_in_shard<'a>(
+        self: Arc<Self>,
+        source: ByteSource<'a>,
+        shape: &[NonZeroU64],
+        level: usize,
+        element_indices: &[u64],
+        encoded: Option<CowBytes<'a>>,
+        mode: PartialWriteMode,
+        options: &CodecOptions,
+    ) -> Result<Task<'a>, CodecError> {
+        if !self.has_subchunk_level(level) {
+            return Err(CodecError::UnsupportedEncodedSubchunk);
+        }
+        let subchunk = self.subchunk_at(shape, element_indices)?;
+        let index_shape = sharding_index_shape_small(shape, &self.subchunk_shape)?;
+        let index_encoded_size = compute_index_encoded_size(&self.index_codecs, &index_shape)?;
+        let chunk_grid = subchunk_grid(shape, &self.subchunk_shape)?;
+        let num_subchunks = usize::try_from(chunk_grid.grid_shape().iter().product::<u64>())
+            .map_err(|_| invalid_shard_index())?;
+        let index_len = num_subchunks
+            .checked_mul(2)
+            .ok_or_else(invalid_shard_index)?;
+
+        let plan = ShardEncodePlan {
+            codec: self,
+            shape: shape.into(),
+            chunk_grid,
+            index_shape,
+            index_encoded_size,
+            index_len,
+            options: *options,
+            mode,
+        };
+        let hint = StepHint {
+            compute_bytes: encoded.as_ref().map_or(0, |b| b.len() as u64) + plan.index_encoded_size,
+        };
+
+        if plan.mode != PartialWriteMode::PartialAllowed {
+            return Ok(Task::read(
+                source,
+                [ByteRange::FromStart(0, None)],
+                move |reads, ctx| {
+                    let (shard_index, existing_span, mut retained, raw_shard) = match reads {
+                        Reads::Missing => {
+                            if encoded.is_none() {
+                                return Ok(Outcome::done());
+                            }
+                            (vec![u64::MAX; plan.index_len], None, Vec::new(), None)
+                        }
+                        Reads::Present { mut slices, .. } => {
+                            let raw = slices.pop().ok_or_else(|| {
+                                CodecError::Other(
+                                    "driver supplied empty reads for whole shard rewrite"
+                                        .to_string(),
+                                )
+                            })?;
+                            let encoded_index = extract_index_slice(
+                                &raw,
+                                plan.index_encoded_size,
+                                plan.codec.index_location,
+                            )?;
+                            let shard_index = decode_shard_index(
+                                &encoded_index,
+                                &plan.index_shape,
+                                &plan.codec.index_codecs,
+                                plan.codec.index_location,
+                                &plan.options,
+                                ctx.resources(),
+                            )?;
+                            let existing_span =
+                                checked_subchunk_offset_size(&shard_index, subchunk.index)?;
+                            if existing_span.is_none() && encoded.is_none() {
+                                return Ok(if plan.mode == PartialWriteMode::ReturnBytes {
+                                    Outcome::Value(TaskValue::Payload(BytePayload::Single(raw)))
+                                } else {
+                                    Outcome::done()
+                                });
+                            }
+                            let num_subchunks = shard_index.len() / 2;
+                            let mut retained = Vec::new();
+                            for idx in 0..num_subchunks {
+                                if idx != subchunk.index
+                                    && let Some((offset, size)) =
+                                        checked_subchunk_offset_size(&shard_index, idx)?
+                                {
+                                    let slice = subchunk_memory_slice(
+                                        &raw,
+                                        plan.index_encoded_size,
+                                        plan.codec.index_location,
+                                        offset,
+                                        size,
+                                    )?;
+                                    retained.push((idx as u64, Some(slice)));
+                                }
+                            }
+                            (shard_index, existing_span, retained, Some(raw))
+                        }
+                    };
+
+                    if level == 0 {
+                        retained.push((subchunk.index as u64, encoded));
+                        return plan.commit(shard_index, None, retained, ctx);
+                    }
+
+                    let inner_source = match (raw_shard.as_ref(), existing_span) {
+                        (Some(raw), Some((offset, size))) => ByteSource::memory(
+                            subchunk_memory_slice(
+                                raw,
+                                plan.index_encoded_size,
+                                plan.codec.index_location,
+                                offset,
+                                size,
+                            )?,
+                        ),
+                        _ => ByteSource::missing(),
+                    };
+                    let inner_task =
+                        plan.codec.inner_codecs.clone().plan_store_encoded_subchunk(
+                            inner_source,
+                            &subchunk.shape,
+                            level - 1,
+                            &subchunk.element_indices,
+                            encoded,
+                            PartialWriteMode::ReturnBytes,
+                            &plan.options,
+                        )?;
+                    Ok(inner_task
+                        .then(move |val, finish_ctx| {
+                            let updated = if matches!(val, TaskValue::None) {
+                                None
+                            } else if let TaskValue::Payload(payload) = val {
+                                Some(payload.into_contiguous())
+                            } else {
+                                return Err(CodecError::Other(format!(
+                                    "nested encoded subchunk update returned unexpected value: {val:?}"
+                                )));
+                            };
+                            retained.push((subchunk.index as u64, updated));
+                            plan.commit(shard_index, None, retained, finish_ctx)
+                        })
+                        .into_outcome())
+                },
+            )
+            .with_hint(hint));
+        }
+
+        // PartialAllowed: read only the shard index (with total_size for trailing indexes to
+        // preserve no-shrink semantics with zero size queries).
+        let index_location = plan.codec.index_location;
+        let index_byte_range = match index_location {
+            ShardingIndexLocation::Start => ByteRange::FromStart(0, Some(plan.index_encoded_size)),
+            ShardingIndexLocation::End => ByteRange::Suffix(plan.index_encoded_size),
+        };
+        let index_source = source.clone();
+        let on_index_read = move |reads: Reads<'a>, ctx: &ComputeCtx| {
+            let (shard_index, stored_len, existing_span) = match reads {
+                Reads::Missing => {
+                    if encoded.is_none() {
+                        return Ok(Outcome::done());
+                    }
+                    (vec![u64::MAX; plan.index_len], None, None)
+                }
+                Reads::Present {
+                    mut slices,
+                    total_size,
+                } => {
+                    let encoded_index = slices.pop().ok_or_else(|| {
+                        CodecError::Other("driver supplied empty reads for shard index".to_string())
+                    })?;
+                    let shard_index = decode_shard_index(
+                        &encoded_index,
+                        &plan.index_shape,
+                        &plan.codec.index_codecs,
+                        plan.codec.index_location,
+                        &plan.options,
+                        ctx.resources(),
+                    )?;
+                    let existing_span = checked_subchunk_offset_size(&shard_index, subchunk.index)?;
+                    if existing_span.is_none() && encoded.is_none() {
+                        return Ok(Outcome::done());
+                    }
+                    (shard_index, total_size, existing_span)
+                }
+            };
+
+            if level == 0 {
+                return plan.commit(
+                    shard_index,
+                    stored_len,
+                    vec![(subchunk.index as u64, encoded)],
+                    ctx,
+                );
+            }
+
+            let inner_source = match existing_span {
+                Some((offset, size)) => subchunk_source(
+                    &source,
+                    plan.index_encoded_size,
+                    plan.codec.index_location,
+                    offset,
+                    size,
+                )?,
+                None => ByteSource::missing(),
+            };
+            let inner_task = plan
+                .codec
+                .inner_codecs
+                .clone()
+                .plan_store_encoded_subchunk(
+                    inner_source,
+                    &subchunk.shape,
+                    level - 1,
+                    &subchunk.element_indices,
+                    encoded,
+                    PartialWriteMode::ReturnBytes,
+                    &plan.options,
+                )?;
+            Ok(inner_task
+                .then(move |val, finish_ctx| {
+                    let updated = if matches!(val, TaskValue::None) {
+                        None
+                    } else if let TaskValue::Payload(payload) = val {
+                        Some(payload.into_contiguous())
+                    } else {
+                        return Err(CodecError::Other(format!(
+                            "nested encoded subchunk update returned unexpected value: {val:?}"
+                        )));
+                    };
+                    plan.commit(
+                        shard_index,
+                        stored_len,
+                        vec![(subchunk.index as u64, updated)],
+                        finish_ctx,
+                    )
+                })
+                .into_outcome())
         };
 
         let task = match index_location {

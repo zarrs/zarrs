@@ -74,9 +74,9 @@ pub use zarrs_codec::{
     BytesDecodeSource, BytesRepresentation, BytesToBytesCodecTraits, ChunkGridDecoded,
     ChunkGridDecodedRef, Codec, CodecCreateError, CodecError, CodecMetadataOptions, CodecOptions,
     CodecSpecificOptions, CodecTraits, CodecTraitsV2, CodecTraitsV3, ComputeResources, CowBytes,
-    IncompatibleOptionalMaskError, RecommendedConcurrency, UnboundArrayToArrayCodecTraits,
-    UnboundArrayToBytesCodecTraits, WithOptionalMaskError, copy_fill_value_into,
-    update_array_bytes,
+    EncodedSubchunk, IncompatibleOptionalMaskError, RecommendedConcurrency,
+    UnboundArrayToArrayCodecTraits, UnboundArrayToBytesCodecTraits, WithOptionalMaskError,
+    copy_fill_value_into, update_array_bytes,
 };
 pub use zarrs_data_type::{
     DataType, DataTypeTraits, DataTypeTraitsV2, DataTypeTraitsV3, FillValue,

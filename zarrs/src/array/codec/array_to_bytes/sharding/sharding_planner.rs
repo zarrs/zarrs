@@ -8,14 +8,15 @@ use smallvec::SmallVec;
 use zarrs_chunk_grid::{ChunkGridTraits, Indexer};
 use zarrs_codec::plan::{
     ByteSource, ChildStep, Children, ComputeCtx, DecodeRequest, IndexedTasks, Join, Outcome,
-    PlanIndexer, PrepareDecode, PreparedDecoder, ReadIntent, Reads, StepHint, SubdividedTarget,
-    Task, TaskTarget, TaskValue, decode_whole, place_decoded, place_fill_value, whole_chunk_hint,
+    PlanIndexer, PrepareDecode, PreparedDecoder, ReadIntent, Reads, StepHint, SubchunkLocation,
+    SubdividedTarget, Task, TaskTarget, TaskValue, decode_whole, place_decoded, place_fill_value,
+    whole_chunk_hint,
 };
 use zarrs_codec::{
     ArrayBytes, ArrayBytesTarget, ArrayCodecTraits, ArrayToBytesCodecTraits, BytesDecodeInput,
     CodecError, CodecOptions, CowBytes, InvalidNumberOfElementsError, RecommendedConcurrency,
     SourceStep, copy_fill_value_into, copy_fill_value_into_elements,
-    decode_into_array_bytes_target_elements,
+    decode_into_array_bytes_target_elements, validate_chunk_element_indices,
 };
 use zarrs_storage::byte_range::ByteRange;
 
@@ -27,7 +28,10 @@ use super::{
 };
 use crate::array::array_bytes_internal::{merge_chunks, optional_innermost};
 use crate::array::chunk_grid::RegularBoundedChunkGrid;
-use crate::array::{ArraySubset, ArraySubsetTraits, ChunkGrid, CodecChainBound, ravel_indices};
+use crate::array::{
+    ArrayIndices, ArraySubset, ArraySubsetTraits, ChunkGrid, ChunkShape, CodecChainBound,
+    ravel_indices,
+};
 
 /// Returns `true` if any bytes-to-bytes codec in `chain` strips framing bytes on partial decode.
 fn chain_has_strip(chain: &CodecChainBound) -> bool {
@@ -65,7 +69,7 @@ pub(super) fn checked_subchunk_offset_size(
 
 /// Validate a subchunk's `(offset, size)` against the shard's index location and known length,
 /// returning a narrowed [`ByteSource`] over that subchunk.
-fn subchunk_source<'a>(
+pub(super) fn subchunk_source<'a>(
     source: &ByteSource<'a>,
     index_encoded_size: u64,
     index_location: ShardingIndexLocation,
@@ -824,7 +828,136 @@ pub(super) fn sharding_index_shape_small(
     Ok(index_shape)
 }
 
+/// A level-0 subchunk of a shard containing a located element.
+pub(super) struct ShardSubchunk {
+    /// Linear index of the subchunk in the shard (C order).
+    pub(super) index: usize,
+    /// Shape of the subchunk (clipped to the shard shape).
+    pub(super) shape: ChunkShape,
+    /// Coordinates of the element relative to the subchunk.
+    pub(super) element_indices: ArrayIndices,
+}
+
 impl ShardingCodecBound {
+    /// Return whether this shard exposes subchunks at `level`.
+    pub(super) fn has_subchunk_level(&self, level: usize) -> bool {
+        level == 0
+            || self
+                .inner_codecs
+                .as_subchunking()
+                .is_some_and(|s| s.subchunk_codecs().len() >= level)
+    }
+
+    /// Locate the level-0 subchunk of a shard of `shape` containing `element_indices`.
+    pub(super) fn subchunk_at(
+        &self,
+        shape: &[NonZeroU64],
+        element_indices: &[u64],
+    ) -> Result<ShardSubchunk, CodecError> {
+        validate_chunk_element_indices(shape, element_indices)?;
+        let grid = subchunk_grid(shape, &self.subchunk_shape)?;
+        let out_of_bounds = || {
+            CodecError::Other(format!(
+                "element indices {element_indices:?} are out of bounds of a shard with shape {shape:?}"
+            ))
+        };
+        let subchunk_indices = grid
+            .chunk_indices(element_indices)?
+            .ok_or_else(out_of_bounds)?;
+        let subchunk_subset = grid.subset(&subchunk_indices)?.ok_or_else(out_of_bounds)?;
+        let linear =
+            ravel_indices(&subchunk_indices, grid.grid_shape()).ok_or_else(out_of_bounds)?;
+        let index = usize::try_from(linear).map_err(|_| shard_index_out_of_bounds())?;
+        let subchunk_shape = subchunk_subset.chunk_shape().ok_or_else(out_of_bounds)?;
+        let relative_indices: ArrayIndices =
+            std::iter::zip(element_indices, subchunk_subset.start())
+                .map(|(&e, &s)| e - s)
+                .collect();
+        Ok(ShardSubchunk {
+            index,
+            shape: subchunk_shape,
+            element_indices: relative_indices,
+        })
+    }
+
+    /// Plan locating the encoded subchunk at `level` containing `element_indices` within a shard
+    /// of `shape`.
+    pub(super) fn plan_locate_subchunk_in_shard<'a>(
+        self: Arc<Self>,
+        source: ByteSource<'a>,
+        shape: &[NonZeroU64],
+        level: usize,
+        element_indices: &[u64],
+        options: &CodecOptions,
+    ) -> Result<Task<'a>, CodecError> {
+        if !self.has_subchunk_level(level) {
+            return Err(CodecError::UnsupportedEncodedSubchunk);
+        }
+        let subchunk = self.subchunk_at(shape, element_indices)?;
+        let index_shape = sharding_index_shape_small(shape, &self.subchunk_shape)?;
+        let index_encoded_size = compute_index_encoded_size(&self.index_codecs, &index_shape)?;
+        let index_byte_range = match self.index_location {
+            ShardingIndexLocation::Start => ByteRange::FromStart(0, Some(index_encoded_size)),
+            ShardingIndexLocation::End => ByteRange::Suffix(index_encoded_size),
+        };
+        let hint = StepHint {
+            compute_bytes: index_encoded_size,
+        };
+        let options = *options;
+        Ok(
+            Task::read(source.clone(), [index_byte_range], move |reads, ctx| {
+                let Reads::Present { mut slices, .. } = reads else {
+                    return Ok(Outcome::Value(TaskValue::SubchunkLocation(None)));
+                };
+                let encoded_index = slices.pop().ok_or_else(|| {
+                    CodecError::Other("driver supplied empty reads for shard index".to_string())
+                })?;
+                let shard_index = decode_shard_index(
+                    &encoded_index,
+                    &index_shape,
+                    &self.index_codecs,
+                    self.index_location,
+                    &options,
+                    ctx.resources(),
+                )?;
+                let Some((offset, size)) =
+                    checked_subchunk_offset_size(&shard_index, subchunk.index)?
+                else {
+                    return Ok(Outcome::Value(TaskValue::SubchunkLocation(None)));
+                };
+                let sub_source = subchunk_source(
+                    &source,
+                    index_encoded_size,
+                    self.index_location,
+                    offset,
+                    size,
+                )?;
+                if level == 0 {
+                    Ok(Outcome::Value(TaskValue::SubchunkLocation(Some(Box::new(
+                        SubchunkLocation {
+                            source: sub_source,
+                            shape: subchunk.shape,
+                            element_indices: subchunk.element_indices,
+                        },
+                    )))))
+                } else {
+                    Ok(self
+                        .inner_codecs
+                        .clone()
+                        .plan_locate_subchunk(
+                            sub_source,
+                            &subchunk.shape,
+                            level - 1,
+                            &subchunk.element_indices,
+                            &options,
+                        )?
+                        .into_outcome())
+                }
+            })
+            .with_hint(hint),
+        )
+    }
+
     /// Prepare a reusable [`PreparedDecoder`] for a shard of `shape` over `source`.
     pub(super) fn prepare_decode_shard(
         self: Arc<Self>,

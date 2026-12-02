@@ -9,6 +9,7 @@ use zarrs_byte_range::ByteRange;
 use super::encode::{PartialEncodeState, WriteOp};
 use super::prepare::PreparedDecoder;
 use super::source::ByteSource;
+use super::subchunk::{EncodedSubchunk, SubchunkLocation};
 use crate::stream::BytePayload;
 use crate::{ArrayBytes, CodecError, ComputeResources, CowBytes, RecommendedConcurrency};
 
@@ -109,6 +110,10 @@ pub enum TaskValue<'a> {
     Prepared(Arc<dyn PreparedDecoder>),
     /// Codec-private state persisted across sequential partial encodes.
     EncodeState(PartialEncodeState),
+    /// Location of an encoded subchunk within a chunk, or [`None`] if absent.
+    SubchunkLocation(Option<Box<SubchunkLocation<'a>>>),
+    /// Retrieved encoded subchunk, or [`None`] if absent.
+    EncodedSubchunk(Option<EncodedSubchunk>),
 }
 
 /// I/O and scheduling description for one child of an [`IndexedTasks`] implementation.
@@ -439,6 +444,37 @@ fn apply_and_then_outcome<'a>(
     }
 }
 
+fn compose_join_then<'a>(join: Option<Join<'a>>, f: ThenFn<'a>) -> Join<'a> {
+    match join {
+        None => Join::then(move |ctx| f.call(TaskValue::None, ctx)),
+        Some(Join::Collect(j)) => {
+            Join::collect(move |vals, ctx| apply_then_outcome(j.call(vals, ctx)?, f, ctx))
+        }
+        Some(Join::Then(j)) => Join::then(move |ctx| apply_then_outcome(j.call(ctx)?, f, ctx)),
+    }
+}
+
+fn apply_then_outcome<'a>(
+    outcome: Outcome<'a>,
+    f: ThenFn<'a>,
+    ctx: &ComputeCtx,
+) -> Result<Outcome<'a>, CodecError> {
+    match outcome {
+        Outcome::Value(value) => f.call(value, ctx),
+        Outcome::Next(next) => Ok(Outcome::Next(Box::new((*next).then_boxed(f)))),
+        Outcome::Fork { children, join } => Ok(Outcome::Fork {
+            children,
+            join: Some(compose_join_then(join, f)),
+        }),
+        Outcome::Write { ops, then } => match f.call(then.map_or(TaskValue::None, |b| *b), ctx)? {
+            Outcome::Value(mapped) => Ok(Outcome::write(ops, mapped)),
+            other => Err(CodecError::Other(format!(
+                "Task::then cannot chain non-terminal outcome {other:?} after Outcome::Write"
+            ))),
+        },
+    }
+}
+
 /// Object-safe wrapper around a `FnOnce` compute continuation that respects [`MaybeSend`].
 trait ComputeFnBox<'a>: MaybeSend {
     fn call(self: Box<Self>, reads: Reads<'a>, ctx: &ComputeCtx)
@@ -499,6 +535,30 @@ where
 }
 
 type AndThenFn<'a> = Box<dyn AndThenFnBox<'a> + 'a>;
+
+/// Object-safe wrapper around a fallible `FnOnce` outcome continuation that respects [`MaybeSend`].
+trait ThenFnBox<'a>: MaybeSend {
+    fn call(
+        self: Box<Self>,
+        value: TaskValue<'a>,
+        ctx: &ComputeCtx,
+    ) -> Result<Outcome<'a>, CodecError>;
+}
+
+impl<'a, F> ThenFnBox<'a> for F
+where
+    F: FnOnce(TaskValue<'a>, &ComputeCtx) -> Result<Outcome<'a>, CodecError> + MaybeSend + 'a,
+{
+    fn call(
+        self: Box<Self>,
+        value: TaskValue<'a>,
+        ctx: &ComputeCtx,
+    ) -> Result<Outcome<'a>, CodecError> {
+        (*self)(value, ctx)
+    }
+}
+
+type ThenFn<'a> = Box<dyn ThenFnBox<'a> + 'a>;
 
 /// A deferred sans-I/O step exposing everything a built-in or external driver needs.
 pub struct DeferredStep<'a> {
@@ -729,6 +789,54 @@ impl<'a> Task<'a> {
                     hint,
                     compute: Box::new(move |reads: Reads<'a>, ctx: &ComputeCtx| {
                         apply_and_then_outcome(compute.call(reads, ctx)?, f, ctx)
+                    }),
+                }))
+            }
+        }
+    }
+
+    /// Attach a fallible continuation executed with [`ComputeCtx`] once this task yields its
+    /// terminal [`TaskValue`], returning the next [`Outcome`] (which may issue further reads,
+    /// forks, or writes).
+    #[must_use]
+    pub fn then(
+        self,
+        f: impl FnOnce(TaskValue<'a>, &ComputeCtx) -> Result<Outcome<'a>, CodecError> + MaybeSend + 'a,
+    ) -> Self {
+        self.then_boxed(Box::new(f))
+    }
+
+    fn then_boxed(self, f: ThenFn<'a>) -> Self {
+        match self.0 {
+            TaskStep::Ready(Outcome::Value(value)) => Self::compute(move |ctx| f.call(value, ctx)),
+            TaskStep::Ready(Outcome::Next(next)) => {
+                Self::ready(Outcome::Next(Box::new((*next).then_boxed(f))))
+            }
+            TaskStep::Ready(Outcome::Fork { children, join }) => Self::ready(Outcome::Fork {
+                children,
+                join: Some(compose_join_then(join, f)),
+            }),
+            TaskStep::Ready(Outcome::Write { ops, then }) => Self::compute(move |ctx| {
+                match f.call(then.map_or(TaskValue::None, |b| *b), ctx)? {
+                    Outcome::Value(mapped) => Ok(Outcome::write(ops, mapped)),
+                    other => Err(CodecError::Other(format!(
+                        "Task::then cannot chain non-terminal outcome {other:?} after Outcome::Write"
+                    ))),
+                }
+            }),
+            TaskStep::Deferred(step) => {
+                let DeferredStep {
+                    source,
+                    intent,
+                    hint,
+                    compute,
+                } = step;
+                Self(TaskStep::Deferred(DeferredStep {
+                    source,
+                    intent,
+                    hint,
+                    compute: Box::new(move |reads: Reads<'a>, ctx: &ComputeCtx| {
+                        apply_then_outcome(compute.call(reads, ctx)?, f, ctx)
                     }),
                 }))
             }

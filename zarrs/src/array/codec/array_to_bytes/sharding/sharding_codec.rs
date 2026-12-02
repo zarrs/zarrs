@@ -753,6 +753,38 @@ impl ArrayToBytesCodecTraits for ShardingCodecBound {
     ) -> Result<zarrs_codec::plan::Task<'a>, CodecError> {
         self.plan_partial_encode_shard(source, shape, request, options)
     }
+
+    fn plan_locate_subchunk<'a>(
+        self: Arc<Self>,
+        source: zarrs_codec::plan::ByteSource<'a>,
+        shape: &[NonZeroU64],
+        level: usize,
+        element_indices: &[u64],
+        options: &CodecOptions,
+    ) -> Result<zarrs_codec::plan::Task<'a>, CodecError> {
+        self.plan_locate_subchunk_in_shard(source, shape, level, element_indices, options)
+    }
+
+    fn plan_store_encoded_subchunk<'a>(
+        self: Arc<Self>,
+        source: zarrs_codec::plan::ByteSource<'a>,
+        shape: &[NonZeroU64],
+        level: usize,
+        element_indices: &[u64],
+        encoded: Option<CowBytes<'a>>,
+        mode: zarrs_codec::plan::PartialWriteMode,
+        options: &CodecOptions,
+    ) -> Result<zarrs_codec::plan::Task<'a>, CodecError> {
+        self.plan_store_encoded_subchunk_in_shard(
+            source,
+            shape,
+            level,
+            element_indices,
+            encoded,
+            mode,
+            options,
+        )
+    }
 }
 
 impl ShardingCodecBound {
