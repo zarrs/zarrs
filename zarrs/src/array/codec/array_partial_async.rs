@@ -1,6 +1,6 @@
 use std::any::Any;
 
-use zarrs_chunk_grid::{ChunkGrid, Indexer};
+use zarrs_chunk_grid::{ArraySubset, ChunkGrid, Indexer};
 use zarrs_data_type::DataType;
 use zarrs_plugin::{MaybeSend, MaybeSync};
 use zarrs_storage::StorageError;
@@ -138,6 +138,33 @@ pub trait AsyncArrayPartialDecoderTraits:
             &decoded_value,
             output_target,
         )?)
+    }
+
+    /// Partially decode multiple subsets of the chunk in a single batch.
+    ///
+    /// Implementations backed by a planned [`PreparedDecoder`](zarrs_codec::plan::PreparedDecoder)
+    /// combine all subsets into a single fork task so the driver can coalesce storage reads across
+    /// subsets, share its in-flight byte budget, offload compute to Rayon, and decode in parallel.
+    ///
+    /// The default implementation decodes each subset via [`partial_decode`](Self::partial_decode).
+    ///
+    /// # Errors
+    /// Returns [`CodecIoError`] if any subset is invalid or a codec or storage operation fails.
+    async fn partial_decode_many(
+        &self,
+        subsets: &[ArraySubset],
+        options: &CodecOptions,
+        resources: &Resources,
+    ) -> Result<Vec<ArrayBytes<'static>>, CodecIoError> {
+        let mut results = Vec::with_capacity(subsets.len());
+        for subset in subsets {
+            results.push(
+                self.partial_decode(subset, options, resources)
+                    .await?
+                    .into_owned(),
+            );
+        }
+        Ok(results)
     }
 
     /// Returns whether this decoder supports partial decoding.

@@ -351,6 +351,16 @@ impl<CT: ChunkCacheType> Cache<CT> {
             .sum()
     }
 
+    pub(super) fn get(&self, chunk_indices: &[u64]) -> Option<CT> {
+        self.cache
+            .get(chunk_indices)
+            .and_then(|value| value.ok().map(|cached| cached.value))
+    }
+
+    pub(super) fn insert(&self, chunk_indices: ChunkIndices, value: CT) {
+        self.cache.insert(chunk_indices, Ok(self.wrap(value)));
+    }
+
     pub(super) fn remove(&self, chunk_indices: &[u64]) -> bool {
         self.cache.remove(chunk_indices).is_some()
     }

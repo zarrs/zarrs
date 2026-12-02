@@ -585,7 +585,8 @@ impl ChunkSubchunks<'_> {
             .await
     }
 
-    /// Retrieve multiple subchunks for `plan` using `decoder`, switching to concurrent retrieval after the first miss.
+    /// Retrieve multiple subchunks for `plan` using `decoder`, batching multi-subchunk misses
+    /// within one chunk into a single planned `partial_decode_many` task over the cached decoder.
     async fn async_assemble_many_with<S, F, #[async_only] Fut, R>(
         &self,
         subchunks: &S,
@@ -600,37 +601,127 @@ impl ChunkSubchunks<'_> {
         F: Fn() -> Fut + MaybeSync,
         Fut: AsyncOpenedPartialDecoder,
     {
-        let mut indices = plan.subchunks.indices().into_iter();
-        let mut region_subchunks = Vec::with_capacity(plan.subchunks.num_elements_usize());
-        // Retrieve subchunks in turn until a miss opens the chunk, so that it is opened once and not by a concurrent
-        // retrieval, which could reenter its opening on the same thread
-        while let Some(subchunk_indices) = indices.next() {
-            let Some(subchunk) = self
-                .async_subchunk(subchunks, subchunk_indices, decoder, options, resources)
-                .await?
-            else {
-                return Ok(None);
-            };
-            region_subchunks.push(subchunk);
-            if decoder.is_open() {
-                // The chunk is missing subchunks, so retrieve the rest concurrently
-                let remaining = indices.collect();
-                if !self
-                    .async_subchunks_concurrently(
-                        subchunks,
-                        remaining,
-                        decoder,
-                        &mut region_subchunks,
-                        options,
-                        resources,
-                    )
-                    .await?
-                {
-                    return Ok(None);
+        let total = plan.subchunks.num_elements_usize();
+        let mut region_subchunks = Vec::with_capacity(total);
+        let mut misses: Vec<(ArrayIndices, ArraySubset)> = Vec::new();
+        let mut supports_batch = true;
+
+        ambisync::alt!(
+            sync => {
+                for subchunk_indices in plan.subchunks.indices() {
+                    let Some(subchunk_subset) = self.subchunk_subset(&subchunk_indices)? else {
+                        return Ok(None);
+                    };
+                    match subchunks.try_get(&subchunk_indices) {
+                        Some(Some(value)) => region_subchunks.push((subchunk_subset, value)),
+                        Some(None) => misses.push((subchunk_indices, subchunk_subset)),
+                        None => {
+                            supports_batch = false;
+                            break;
+                        }
+                    }
                 }
-                break;
+            },
+            async => {
+                let all_indices: Vec<ArrayIndices> = plan.subchunks.indices().into_iter().collect();
+                if let Some(cached_values) = subchunks.try_get_many(&all_indices).await {
+                    for (subchunk_indices, cached) in all_indices.into_iter().zip(cached_values) {
+                        let Some(subchunk_subset) = self.subchunk_subset(&subchunk_indices)? else {
+                            return Ok(None);
+                        };
+                        match cached {
+                            Some(value) => region_subchunks.push((subchunk_subset, value)),
+                            None => misses.push((subchunk_indices, subchunk_subset)),
+                        }
+                    }
+                } else {
+                    supports_batch = false;
+                }
+            },
+        );
+
+        if !supports_batch {
+            region_subchunks.clear();
+            let mut indices = plan.subchunks.indices().into_iter();
+            // Retrieve subchunks in turn until a miss opens the chunk, so that it is opened once
+            // and not by a concurrent retrieval, which could reenter its opening on the same thread
+            while let Some(subchunk_indices) = indices.next() {
+                let Some(subchunk) = self
+                    .async_subchunk(subchunks, subchunk_indices, decoder, options, resources)
+                    .await?
+                else {
+                    return Ok(None);
+                };
+                region_subchunks.push(subchunk);
+                if decoder.is_open() {
+                    let remaining = indices.collect();
+                    if !self
+                        .async_subchunks_concurrently(
+                            subchunks,
+                            remaining,
+                            decoder,
+                            &mut region_subchunks,
+                            options,
+                            resources,
+                        )
+                        .await?
+                    {
+                        return Ok(None);
+                    }
+                    break;
+                }
+            }
+            return compose(plan, &region_subchunks).map(Some);
+        }
+
+        match misses.len() {
+            0 => {}
+            1 => {
+                if let Some((subchunk_indices, _)) = misses.pop() {
+                    let Some(subchunk) = self
+                        .async_subchunk(subchunks, subchunk_indices, decoder, options, resources)
+                        .await?
+                    else {
+                        return Ok(None);
+                    };
+                    region_subchunks.push(subchunk);
+                }
+            }
+            _ => {
+                let local_subsets = misses
+                    .iter()
+                    .map(|(_, subchunk_subset)| self.local_subset(subchunk_subset))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let decoded_misses = decoder
+                    .get()
+                    .await?
+                    .partial_decode_many(&local_subsets, options, resources)
+                    .await?;
+                ambisync::alt!(
+                    sync => {
+                        for ((subchunk_indices, subchunk_subset), bytes) in
+                            misses.into_iter().zip(decoded_misses)
+                        {
+                            let value = self.value(bytes);
+                            subchunks.insert(subchunk_indices, value.clone());
+                            region_subchunks.push((subchunk_subset, value));
+                        }
+                    },
+                    async => {
+                        let mut to_insert = Vec::with_capacity(misses.len());
+                        for ((subchunk_indices, subchunk_subset), bytes) in
+                            misses.into_iter().zip(decoded_misses)
+                        {
+                            let value = self.value(bytes);
+                            to_insert.push((subchunk_indices, value.clone()));
+                            region_subchunks.push((subchunk_subset, value));
+                        }
+                        subchunks.insert_many(to_insert).await;
+                    },
+                );
             }
         }
+
         compose(plan, &region_subchunks).map(Some)
     }
 

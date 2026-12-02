@@ -27,9 +27,9 @@ use zarrs::array::{
 };
 #[cfg(feature = "async")]
 use zarrs::storage::AsyncReadableWritableStorageTraits;
-use zarrs::storage::SyncReadableWritableStorageTraits;
 use zarrs::storage::storage_adapter::performance_metrics::PerformanceMetricsStorageAdapter;
 use zarrs::storage::store::MemoryStore;
+use zarrs::storage::{ReadCoalescing, SyncReadableWritableStorageTraits};
 
 type TestResult = Result<(), Box<dyn Error>>;
 
@@ -640,6 +640,78 @@ mod subchunk_cache {
             0
         );
         assert!(cached.cache().subchunks().is_empty().await);
+        Ok(())
+    }
+
+    #[ambisync::test]
+    async fn async_subchunk_cache_batches_and_coalesces_misses() -> TestResult {
+        let store = Arc::new(PerformanceMetricsStorageAdapter::new(Arc::new(
+            MemoryStore::default(),
+        )));
+        let array = ArrayBuilder::new(vec![16, 16], vec![16, 16], data_type::uint16(), 0u16)
+            .subchunk_shape(vec![4, 4])
+            .build_arc(store.clone(), "/array")?;
+        let data: Vec<u16> = (1u16..=256).collect();
+        array
+            .async_store_chunk(&[0, 0], &data, &Resources::default())
+            .await?;
+
+        let cached = ArrayCached::new(
+            array.clone(),
+            SubchunkCache::new(
+                0,
+                AsyncChunkCacheDecoded::new_chunk_limit(64),
+                AsyncChunkCachePartialDecoder::new_chunk_limit(4),
+            ),
+        );
+        // Enable read coalescing so batched subchunk misses within one shard merge into 1 fetch.
+        let resources =
+            Resources::default().with_read_coalescing(Some(ReadCoalescing::new(4096, 1024 * 1024)));
+
+        // First read touches 4 adjacent missed subchunks: 1 index read + 1 coalesced batch read.
+        let region1 = ArraySubset::new_with_ranges(&[0..8, 0..8]);
+        let exp1: Vec<u16> = array
+            .async_retrieve_array_subset(&region1, &resources)
+            .await?;
+        store.reset();
+        let got1: Vec<u16> = cached
+            .async_retrieve_array_subset(&region1, &resources)
+            .await?;
+        assert_eq!(got1, exp1);
+        assert_eq!(
+            store.reads(),
+            2,
+            "expected 1 shard index read + 1 coalesced batch read"
+        );
+
+        // Second overlapping read hits 2 cached subchunks + 4 new misses -> 0 index reads + 1 batch read.
+        let region2 = ArraySubset::new_with_ranges(&[0..8, 4..16]);
+        let exp2: Vec<u16> = array
+            .async_retrieve_array_subset(&region2, &resources)
+            .await?;
+        store.reset();
+        let got2: Vec<u16> = cached
+            .async_retrieve_array_subset(&region2, &resources)
+            .await?;
+        assert_eq!(got2, exp2);
+        assert_eq!(
+            store.reads(),
+            1,
+            "expected 1 coalesced batch read for 4 missed subchunks"
+        );
+
+        // Re-reading the union hits all 8 cached subchunks with 0 storage reads.
+        store.reset();
+        let union_region = ArraySubset::new_with_ranges(&[0..8, 0..16]);
+        let got_union: Vec<u16> = cached
+            .async_retrieve_array_subset(&union_region, &resources)
+            .await?;
+        assert_eq!(store.reads(), 0);
+        let exp_union: Vec<u16> = array
+            .async_retrieve_array_subset(&union_region, &resources)
+            .await?;
+        assert_eq!(got_union, exp_union);
+
         Ok(())
     }
 }

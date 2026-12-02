@@ -318,6 +318,42 @@ pub trait SyncChunkCacheTraits: MaybeSend + MaybeSync {
         f: &mut dyn FnMut() -> Result<Self::Value, ArrayError>,
     ) -> Result<Self::Value, Arc<ArrayError>>;
 
+    /// Return a cached value if present, without initialising a missing entry.
+    ///
+    /// Returns `None` if this cache does not support separate non-blocking lookup (the default),
+    /// `Some(None)` on a cache miss, or `Some(Some(value))` on a cache hit.
+    fn try_get(&self, _chunk_indices: &[u64]) -> Option<Option<Self::Value>> {
+        None
+    }
+
+    /// Return cached values for `chunk_indices` without initialising missing entries.
+    ///
+    /// Returns `None` if this cache does not support separate non-blocking lookup.
+    fn try_get_many(&self, chunk_indices: &[ArrayIndices]) -> Option<Vec<Option<Self::Value>>> {
+        let mut results = Vec::with_capacity(chunk_indices.len());
+        for indices in chunk_indices {
+            results.push(self.try_get(indices)?);
+        }
+        Some(results)
+    }
+
+    /// Insert a value directly into the cache.
+    fn insert(&self, chunk_indices: ArrayIndices, value: Self::Value) {
+        let mut value = Some(value);
+        let _ = self.try_get_or_insert_with(chunk_indices, &mut || {
+            Ok(value
+                .take()
+                .expect("try_get_or_insert_with invokes closure at most once"))
+        });
+    }
+
+    /// Insert multiple values into the cache.
+    fn insert_many(&self, entries: Vec<(ArrayIndices, Self::Value)>) {
+        for (chunk_indices, value) in entries {
+            self.insert(chunk_indices, value);
+        }
+    }
+
     /// Invalidate all cached chunks, returning the number of chunks invalidated.
     fn invalidate(&self) -> usize;
 
@@ -398,6 +434,43 @@ pub trait AsyncChunkCacheTraits: MaybeSend + MaybeSync {
         chunk_indices: ArrayIndices,
         init: AsyncChunkCacheInit<'_, Self::Value>,
     ) -> Result<Self::Value, Arc<ArrayError>>;
+
+    /// Return a cached value if present, without initialising a missing entry.
+    ///
+    /// Returns `None` if this cache does not support separate non-blocking lookup (the default),
+    /// `Some(None)` on a cache miss, or `Some(Some(value))` on a cache hit.
+    async fn try_get(&self, _chunk_indices: &[u64]) -> Option<Option<Self::Value>> {
+        None
+    }
+
+    /// Return cached values for `chunk_indices` without initialising missing entries.
+    ///
+    /// Returns `None` if this cache does not support separate non-blocking lookup.
+    async fn try_get_many(
+        &self,
+        chunk_indices: &[ArrayIndices],
+    ) -> Option<Vec<Option<Self::Value>>> {
+        let mut results = Vec::with_capacity(chunk_indices.len());
+        for indices in chunk_indices {
+            results.push(self.try_get(indices).await?);
+        }
+        Some(results)
+    }
+
+    /// Insert a value directly into the cache.
+    async fn insert(&self, chunk_indices: ArrayIndices, value: Self::Value) {
+        let init = async move { Ok(value) };
+        let _ = self
+            .try_get_or_insert_with(chunk_indices, std::pin::pin!(init))
+            .await;
+    }
+
+    /// Insert multiple values into the cache.
+    async fn insert_many(&self, entries: Vec<(ArrayIndices, Self::Value)>) {
+        for (chunk_indices, value) in entries {
+            self.insert(chunk_indices, value).await;
+        }
+    }
 
     /// Invalidate all cached chunks, returning the number of chunks invalidated.
     async fn invalidate(&self) -> usize;

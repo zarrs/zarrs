@@ -117,6 +117,14 @@ impl<CT: SyncChunkCacheType> SyncChunkCacheTraits for SyncChunkCache<CT> {
         self.cache.try_get_or_insert_with(chunk_indices, f)
     }
 
+    fn try_get(&self, chunk_indices: &[u64]) -> Option<Option<Self::Value>> {
+        Some(self.cache.get(chunk_indices))
+    }
+
+    fn insert(&self, chunk_indices: ChunkIndices, value: Self::Value) {
+        self.cache.insert(chunk_indices, value);
+    }
+
     fn invalidate_chunk(&self, chunk_indices: &[u64]) -> bool {
         self.cache.remove(chunk_indices)
     }
@@ -174,6 +182,32 @@ impl<CT: AsyncChunkCacheType> AsyncChunkCacheTraits for AsyncChunkCache<CT> {
                 let _ = guard.insert(value.clone());
                 value.map(|cached| cached.value)
             }
+        }
+    }
+
+    async fn try_get(&self, chunk_indices: &[u64]) -> Option<Option<Self::Value>> {
+        Some(self.cache.get(chunk_indices))
+    }
+
+    async fn try_get_many(
+        &self,
+        chunk_indices: &[ChunkIndices],
+    ) -> Option<Vec<Option<Self::Value>>> {
+        Some(
+            chunk_indices
+                .iter()
+                .map(|indices| self.cache.get(indices))
+                .collect(),
+        )
+    }
+
+    async fn insert(&self, chunk_indices: ChunkIndices, value: Self::Value) {
+        self.cache.insert(chunk_indices, value);
+    }
+
+    async fn insert_many(&self, entries: Vec<(ChunkIndices, Self::Value)>) {
+        for (chunk_indices, value) in entries {
+            self.cache.insert(chunk_indices, value);
         }
     }
 

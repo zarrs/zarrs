@@ -347,6 +347,210 @@ async fn async_drive_indexed_child_offload<H: AsyncBytesPartialDecoderTraits + ?
     .await
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+async fn async_drive_indexed_task_step_offload<H: AsyncBytesPartialDecoderTraits + ?Sized>(
+    idx: usize,
+    step: TaskStep<'static>,
+    input: &H,
+    options: &CodecOptions,
+    resources: &Resources,
+    state: &DriveState,
+    budget: BudgetContext<'_>,
+) -> Result<(usize, TaskValue<'static>), CodecIoError> {
+    let val = async_drive_task_step_offload(step, input, options, resources, state, budget).await?;
+    Ok((idx, val))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+async fn async_drive_fork_task_step_child_offload<H: AsyncBytesPartialDecoderTraits + ?Sized>(
+    step: TaskStep<'static>,
+    index: usize,
+    input: &H,
+    options: &CodecOptions,
+    resources: &Resources,
+    state: &DriveState,
+    budget: Option<&ByteBudget<'_>>,
+) -> Result<TaskValue<'static>, CodecIoError> {
+    let _finish = ChildFinishGuard::new(budget, index);
+    let child_budget = budget.map_or(BudgetContext::None, |b| BudgetContext::Child {
+        budget: b,
+        index,
+    });
+    async_drive_task_step_offload(step, input, options, resources, state, child_budget).await
+}
+
+/// Execute a batch of uncoalesced `Children::Tasks` steps in waves when many small deferred steps
+/// individually fall below `compute_offload_threshold` but collectively exceed it, fetching each
+/// wave concurrently and decoding the wave in parallel on Rayon.
+#[cfg(not(target_arch = "wasm32"))]
+#[expect(clippy::too_many_arguments)]
+async fn drive_fork_tasks_wave_offload<H: AsyncBytesPartialDecoderTraits + ?Sized>(
+    steps: Vec<TaskStep<'static>>,
+    wants_values: bool,
+    compute_outer: usize,
+    io_outer: usize,
+    threshold: u64,
+    input: &H,
+    options: &CodecOptions,
+    inner_resources: &Resources,
+    resources: &Resources,
+    state: &DriveState,
+    parent_budget: BudgetContext<'_>,
+) -> Result<Option<Vec<TaskValue<'static>>>, CodecIoError> {
+    let len = steps.len();
+    let mut values: Vec<Option<TaskValue<'static>>> = if wants_values {
+        (0..len).map(|_| None).collect()
+    } else {
+        Vec::new()
+    };
+
+    let mut small_deferred: Vec<(usize, DeferredStep<'static>)> = Vec::with_capacity(len);
+    let mut other: Vec<(usize, TaskStep<'static>)> = Vec::new();
+    for (idx, step) in steps.into_iter().enumerate() {
+        match step {
+            TaskStep::Deferred(deferred) if deferred.hint().compute_bytes < threshold => {
+                small_deferred.push((idx, deferred));
+            }
+            step @ (TaskStep::Ready(_) | TaskStep::Deferred(_)) => other.push((idx, step)),
+        }
+    }
+
+    let wave_item_cap = io_outer.max(1);
+    let budget_wave_cap = resources
+        .fetched_bytes_limit()
+        .map_or(u64::MAX, |limit| ((limit / 2).max(1)) as u64);
+
+    let mut pos = 0usize;
+    let total_deferred = small_deferred.len();
+    let mut deferred_iter = small_deferred.into_iter().peekable();
+    while pos < total_deferred {
+        let mut wave: Vec<(usize, DeferredStep<'static>)> =
+            Vec::with_capacity(wave_item_cap.min(total_deferred - pos));
+        let mut wave_compute = 0u64;
+        while wave.len() < wave_item_cap
+            && let Some((_, next_step)) = deferred_iter.peek()
+        {
+            let est = next_step.hint().compute_bytes.max(1);
+            if !wave.is_empty() && wave_compute.saturating_add(est) > budget_wave_cap {
+                break;
+            }
+            if let Some(item) = deferred_iter.next() {
+                wave_compute = wave_compute.saturating_add(est);
+                wave.push(item);
+                pos += 1;
+            }
+        }
+
+        // Fetch all reads in this wave concurrently.
+        let mut pending_fetches = FuturesUnordered::new();
+        for (idx, step) in wave {
+            pending_fetches.push(async move {
+                let prepared = prepare_step(&step, None)?;
+                let (reads, _permit) = async_fetch_shared(
+                    prepared,
+                    input,
+                    options,
+                    inner_resources,
+                    state,
+                    BudgetContext::None,
+                )
+                .await?;
+                Ok::<_, CodecIoError>((idx, step, reads))
+            });
+        }
+        let mut fetched = Vec::with_capacity(pending_fetches.len());
+        while let Some(res) = pending_fetches.next().await {
+            fetched.push(res?);
+        }
+
+        // Decode the wave in parallel on Rayon when it has enough parallel work.
+        let outcomes: Vec<(usize, Outcome<'static>)> = if fetched.len() >= 2
+            && (wave_compute >= threshold || fetched.len() >= compute_outer)
+        {
+            let inner_compute = inner_resources.compute().clone();
+            spawn_on_rayon(move || {
+                fetched
+                    .concurrent_limit(compute_outer)
+                    .map(|(idx, step, reads)| {
+                        let ctx = ComputeCtx::new(inner_compute.clone());
+                        Ok::<_, CodecError>((idx, step.run(reads, &ctx)?))
+                    })
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .await?
+        } else {
+            let ctx = ComputeCtx::new(inner_resources.compute().clone());
+            fetched
+                .into_iter()
+                .map(|(idx, step, reads)| Ok::<_, CodecError>((idx, step.run(reads, &ctx)?)))
+                .collect::<Result<Vec<_>, _>>()?
+        };
+
+        for (idx, outcome) in outcomes {
+            let val = match outcome_step(outcome)? {
+                ControlFlow::Break(value) => value,
+                ControlFlow::Continue(next) => {
+                    async_drive_offload_with_state(
+                        next,
+                        input,
+                        options,
+                        inner_resources,
+                        state,
+                        parent_budget,
+                    )
+                    .await?
+                }
+            };
+            if wants_values {
+                values[idx] = Some(val);
+            }
+        }
+    }
+
+    if !other.is_empty() {
+        let mut pending = FuturesUnordered::new();
+        let mut iter = other.into_iter();
+        for _ in 0..wave_item_cap {
+            let Some((idx, step)) = iter.next() else {
+                break;
+            };
+            pending.push(async_drive_indexed_task_step_offload(
+                idx,
+                step,
+                input,
+                options,
+                inner_resources,
+                state,
+                parent_budget,
+            ));
+        }
+        while let Some(res) = pending.next().await {
+            let (idx, val) = res?;
+            if wants_values {
+                values[idx] = Some(val);
+            }
+            if let Some((idx, step)) = iter.next() {
+                pending.push(async_drive_indexed_task_step_offload(
+                    idx,
+                    step,
+                    input,
+                    options,
+                    inner_resources,
+                    state,
+                    parent_budget,
+                ));
+            }
+        }
+    }
+
+    Ok(wants_values.then(|| {
+        values
+            .into_iter()
+            .map(|v| v.unwrap_or(TaskValue::None))
+            .collect()
+    }))
+}
+
 /// Execute one child [`Task`] of a `Children::Tasks` offloading fork with an optional budget.
 #[cfg(not(target_arch = "wasm32"))]
 async fn async_drive_fork_task_child_offload<H: AsyncBytesPartialDecoderTraits + ?Sized>(
@@ -861,27 +1065,114 @@ async fn drive_fork_async_offload<H: AsyncBytesPartialDecoderTraits + ?Sized>(
     let budget_ref = local_budget.as_ref();
     let values = match children {
         Children::Tasks(tasks) => {
-            let mut iter = tasks.into_iter().enumerate();
-            if wants_values {
-                let mut pending = FuturesOrdered::new();
-                for _ in 0..io_outer {
-                    let Some((i, child)) = iter.next() else {
-                        break;
-                    };
-                    pending.push_back(async_drive_fork_task_child_offload(
-                        child,
-                        i,
+            if compute_outer != 1
+                && let Some(threshold) = resources.compute_offload_threshold()
+                && resources
+                    .fetched_bytes_limit()
+                    .is_none_or(|limit| limit >= usize::try_from(threshold).unwrap_or(usize::MAX))
+            {
+                let steps: Vec<TaskStep<'static>> =
+                    tasks.into_iter().map(Task::into_step).collect();
+                let mut small_count = 0usize;
+                let mut small_compute = 0u64;
+                for step in &steps {
+                    if let TaskStep::Deferred(deferred) = step
+                        && deferred.hint().compute_bytes < threshold
+                    {
+                        small_count += 1;
+                        small_compute = small_compute.saturating_add(deferred.hint().compute_bytes);
+                    }
+                }
+                if small_count >= 2 && small_compute >= threshold {
+                    let wave_values = drive_fork_tasks_wave_offload(
+                        steps,
+                        wants_values,
+                        compute_outer,
+                        io_outer,
+                        threshold,
                         input,
                         options,
                         inner_resources,
+                        resources,
                         state,
-                        budget_ref,
-                    ));
+                        parent_budget,
+                    )
+                    .await?;
+                    return Ok(apply_join_offload(join, wave_values, resources).await?);
                 }
-                let mut collected = Vec::with_capacity(len);
-                while let Some(res) = pending.next().await {
-                    collected.push(res?);
-                    if let Some((i, child)) = iter.next() {
+                let mut iter = steps.into_iter().enumerate();
+                if wants_values {
+                    let mut pending = FuturesOrdered::new();
+                    for _ in 0..io_outer {
+                        let Some((i, step)) = iter.next() else {
+                            break;
+                        };
+                        pending.push_back(async_drive_fork_task_step_child_offload(
+                            step,
+                            i,
+                            input,
+                            options,
+                            inner_resources,
+                            state,
+                            budget_ref,
+                        ));
+                    }
+                    let mut collected = Vec::with_capacity(len);
+                    while let Some(res) = pending.next().await {
+                        collected.push(res?);
+                        if let Some((i, step)) = iter.next() {
+                            pending.push_back(async_drive_fork_task_step_child_offload(
+                                step,
+                                i,
+                                input,
+                                options,
+                                inner_resources,
+                                state,
+                                budget_ref,
+                            ));
+                        }
+                    }
+                    Some(collected)
+                } else {
+                    let mut pending = FuturesUnordered::new();
+                    for _ in 0..io_outer {
+                        let Some((i, step)) = iter.next() else {
+                            break;
+                        };
+                        pending.push(async_drive_fork_task_step_child_offload(
+                            step,
+                            i,
+                            input,
+                            options,
+                            inner_resources,
+                            state,
+                            budget_ref,
+                        ));
+                    }
+                    while let Some(res) = pending.next().await {
+                        let _ = res?;
+                        if let Some((i, step)) = iter.next() {
+                            pending.push(async_drive_fork_task_step_child_offload(
+                                step,
+                                i,
+                                input,
+                                options,
+                                inner_resources,
+                                state,
+                                budget_ref,
+                            ));
+                        }
+                    }
+                    None
+                }
+            } else {
+                let mut iter = tasks.into_iter().enumerate();
+                if wants_values {
+                    let mut pending = FuturesOrdered::new();
+                    for _ in 0..io_outer {
+                        let Some((i, child)) = iter.next() else {
+                            break;
+                        };
                         pending.push_back(async_drive_fork_task_child_offload(
                             child,
                             i,
@@ -892,27 +1183,28 @@ async fn drive_fork_async_offload<H: AsyncBytesPartialDecoderTraits + ?Sized>(
                             budget_ref,
                         ));
                     }
-                }
-                Some(collected)
-            } else {
-                let mut pending = FuturesUnordered::new();
-                for _ in 0..io_outer {
-                    let Some((i, child)) = iter.next() else {
-                        break;
-                    };
-                    pending.push(async_drive_fork_task_child_offload(
-                        child,
-                        i,
-                        input,
-                        options,
-                        inner_resources,
-                        state,
-                        budget_ref,
-                    ));
-                }
-                while let Some(res) = pending.next().await {
-                    let _ = res?;
-                    if let Some((i, child)) = iter.next() {
+                    let mut collected = Vec::with_capacity(len);
+                    while let Some(res) = pending.next().await {
+                        collected.push(res?);
+                        if let Some((i, child)) = iter.next() {
+                            pending.push_back(async_drive_fork_task_child_offload(
+                                child,
+                                i,
+                                input,
+                                options,
+                                inner_resources,
+                                state,
+                                budget_ref,
+                            ));
+                        }
+                    }
+                    Some(collected)
+                } else {
+                    let mut pending = FuturesUnordered::new();
+                    for _ in 0..io_outer {
+                        let Some((i, child)) = iter.next() else {
+                            break;
+                        };
                         pending.push(async_drive_fork_task_child_offload(
                             child,
                             i,
@@ -923,8 +1215,22 @@ async fn drive_fork_async_offload<H: AsyncBytesPartialDecoderTraits + ?Sized>(
                             budget_ref,
                         ));
                     }
+                    while let Some(res) = pending.next().await {
+                        let _ = res?;
+                        if let Some((i, child)) = iter.next() {
+                            pending.push(async_drive_fork_task_child_offload(
+                                child,
+                                i,
+                                input,
+                                options,
+                                inner_resources,
+                                state,
+                                budget_ref,
+                            ));
+                        }
+                    }
+                    None
                 }
-                None
             }
         }
         Children::Indexed(indexed) => {

@@ -2,15 +2,15 @@
 
 use std::num::NonZeroU64;
 use std::ops::ControlFlow;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use crate::array::Resources;
 use zarrs_chunk_grid::{ArraySubset, ChunkGrid, Indexer};
 #[cfg(feature = "async")]
 use zarrs_codec::plan::OwnedFixedTarget;
 use zarrs_codec::plan::{
-    ByteSource, DecodeRequest, PlanIndexer, PrepareDecode, PreparedDecoder, Task, TaskTarget,
-    TaskValue,
+    ByteSource, Children, DecodeRequest, Join, Outcome, PlanIndexer, PrepareDecode,
+    PreparedDecoder, Task, TaskTarget, TaskValue,
 };
 use zarrs_codec::{
     ArrayBytes, ArrayBytesTarget, ArrayToBytesCodecTraits, CodecError, CodecOptions, CowBytes,
@@ -182,6 +182,45 @@ pub(crate) fn expect_array_value(value: TaskValue<'_>) -> Result<ArrayBytes<'sta
             "planned decode produced unexpected task value: {value:?}"
         )))
     }
+}
+
+type DecodeManySlot = Arc<OnceLock<Vec<ArrayBytes<'static>>>>;
+
+/// Build a single `'static` fork task that decodes every subset in `subsets` over `prepared`,
+/// depositing the ordered results into the returned [`OnceLock`] slot upon join.
+fn plan_decode_many_task(
+    prepared: &Arc<dyn PreparedDecoder>,
+    subsets: &[ArraySubset],
+    options: &CodecOptions,
+) -> Result<(Task<'static>, DecodeManySlot), CodecError> {
+    let mut children = Vec::with_capacity(subsets.len());
+    for subset in subsets {
+        let request = DecodeRequest {
+            indexer: PlanIndexer::Subset(subset.clone()),
+            target: TaskTarget::Value,
+        };
+        children.push(prepared.clone().plan_decode(request, options)?);
+    }
+    let output = Arc::new(OnceLock::new());
+    let output_slot = Arc::clone(&output);
+    let task = Task::ready(Outcome::Fork {
+        children: Children::Tasks(children),
+        join: Some(Join::collect(move |values, _ctx| {
+            let mut decoded = Vec::with_capacity(values.len());
+            for value in values {
+                decoded.push(expect_array_value(value)?);
+            }
+            let _ = output_slot.set(decoded);
+            Ok(Outcome::done())
+        })),
+    });
+    Ok((task, output))
+}
+
+fn take_decode_many_output(output: DecodeManySlot) -> Result<Vec<ArrayBytes<'static>>, CodecError> {
+    Arc::into_inner(output)
+        .and_then(OnceLock::into_inner)
+        .ok_or_else(|| CodecError::Other("batched partial decode did not produce output".into()))
 }
 
 /// Plan a `'static` whole-chunk ranged decode as a single [`Task<'static>`] chaining
@@ -950,6 +989,36 @@ where
         Ok(())
     }
 
+    fn partial_decode_many(
+        &self,
+        subsets: &[ArraySubset],
+        options: &CodecOptions,
+        resources: &Resources,
+    ) -> Result<Vec<ArrayBytes<'static>>, CodecIoError> {
+        match subsets {
+            [] => Ok(Vec::new()),
+            [subset] => Ok(vec![
+                self.partial_decode(subset, options, resources)?
+                    .into_owned(),
+            ]),
+            _ => {
+                let (task, output) = plan_decode_many_task(&self.prepared, subsets, options)?;
+                let _ = match &self.input_handle {
+                    ExternalHandle::Present(handle) => {
+                        driver::drive(task, &**handle, options, resources)?
+                    }
+                    ExternalHandle::Missing => {
+                        driver::drive(task, &MissingExternalHandle, options, resources)?
+                    }
+                    ExternalHandle::None => {
+                        driver::drive(task, &NoExternalHandle, options, resources)?
+                    }
+                };
+                Ok(take_decode_many_output(output)?)
+            }
+        }
+    }
+
     fn supports_partial_decode(&self) -> bool {
         match &self.input_handle {
             ExternalHandle::Present(handle) => handle.supports_partial_decode(),
@@ -1083,6 +1152,68 @@ where
             ExternalHandle::None => driver::drive(task, &NoExternalHandle, options, resources)?,
         };
         Ok(())
+    }
+
+    async fn partial_decode_many(
+        &self,
+        subsets: &[ArraySubset],
+        options: &CodecOptions,
+        resources: &Resources,
+    ) -> Result<Vec<ArrayBytes<'static>>, CodecIoError> {
+        match subsets {
+            [] => Ok(Vec::new()),
+            [subset] => Ok(vec![
+                self.partial_decode(subset, options, resources)
+                    .await?
+                    .into_owned(),
+            ]),
+            _ => {
+                let (task, output) = plan_decode_many_task(&self.prepared, subsets, options)?;
+                let use_offload = driver::offload_active(resources)
+                    && match fixed_decoded_elem_size(&self.data_type) {
+                        Some(elem_size) => {
+                            let total_elems: u64 = subsets
+                                .iter()
+                                .fold(0u64, |acc, s| acc.saturating_add(s.num_elements()));
+                            driver::should_offload(total_elems.saturating_mul(elem_size), resources)
+                        }
+                        None => true,
+                    };
+                let _ = if use_offload {
+                    match &self.input_handle {
+                        ExternalHandle::Present(handle) => {
+                            driver::async_drive_offload(task, &**handle, options, resources).await?
+                        }
+                        ExternalHandle::Missing => {
+                            driver::async_drive_offload(
+                                task,
+                                &MissingExternalHandle,
+                                options,
+                                resources,
+                            )
+                            .await?
+                        }
+                        ExternalHandle::None => {
+                            driver::async_drive_offload(task, &NoExternalHandle, options, resources)
+                                .await?
+                        }
+                    }
+                } else {
+                    match &self.input_handle {
+                        ExternalHandle::Present(handle) => {
+                            driver::async_drive(task, &**handle, options, resources).await?
+                        }
+                        ExternalHandle::Missing => {
+                            driver::drive(task, &MissingExternalHandle, options, resources)?
+                        }
+                        ExternalHandle::None => {
+                            driver::drive(task, &NoExternalHandle, options, resources)?
+                        }
+                    }
+                };
+                Ok(take_decode_many_output(output)?)
+            }
+        }
     }
 
     fn supports_partial_decode(&self) -> bool {

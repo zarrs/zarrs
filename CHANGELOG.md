@@ -59,6 +59,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Write whole sharded chunks via `ArrayToBytesCodecTraits::encode_payload` and `set_payload(WritePayload::Vectored)` to avoid flat concatenation copies on vectored stores
   - Add `Resources::{stream_encode_min_bytes,set_stream_encode_min_bytes,with_stream_encode_min_bytes}` (default `Some(1_048_576)` / 1 MiB) and stream eligible whole-chunk writes (`store_chunk`, `async_store_chunk`) through `IncrementalEncoder` and multipart storage writers with bounded memory and lazy multipart creation
   - Implement partial decoding and prepared decoding (`plan_decode`, `prepare_decode`) for `OptionalCodec`, decoding the validity mask first, skipping data I/O completely when all requested elements are null, and fetching only the sparse data indices needed otherwise
+  - Batch multi-subchunk misses within one chunk in `SubchunkCache` into a single planned `partial_decode_many` task over the cached `PreparedDecoder`, enabling read coalescing, shared byte budgets, and batched Rayon compute offloading across missed subchunks (with non-blocking `try_get`/`try_get_many` and `insert`/`insert_many` methods on `{Sync,Async}ChunkCacheTraits`)
 - **Breaking**: Add operation traits decoupling array methods from the `Array` type: `ArrayOps`, `ArrayMutOps`, `{Sync,Async}ArrayReadOps`, `{Sync,Async}ArrayWriteOps`, and `{Sync,Async}ArrayUpdateOps`
   - These are implemented as inherent traits on `Array` and `ArrayCached`
   - Array getter methods provided by these traits are no longer `const`
