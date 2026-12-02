@@ -18,7 +18,7 @@ use zarrs_storage::{PartialReadOptions, WritePayload};
 
 #[cfg(feature = "async")]
 use super::{AsyncBytesPartialDecoderTraits, AsyncBytesPartialEncoderTraits};
-use super::{SyncBytesPartialDecoderTraits, SyncBytesPartialEncoderTraits};
+use super::{CodecIoError, SyncBytesPartialDecoderTraits, SyncBytesPartialEncoderTraits};
 
 use crate::IntoConcurrentLimitIterator;
 use crate::array::concurrency::split_resources;
@@ -218,11 +218,15 @@ fn sync_apply_write_ops<H: SyncBytesPartialEncoderTraits + ?Sized>(
     handle: &H,
     options: &CodecOptions,
     resources: &Resources,
-) -> Result<(), CodecError> {
+) -> Result<(), CodecIoError> {
     for op in ops {
         match op {
             WriteOp::Set(payload) => {
-                handle.encode_payload(byte_payload_to_write_payload(payload), options, resources)?
+                handle.encode_payload(
+                    byte_payload_to_write_payload(payload),
+                    options,
+                    resources,
+                )?;
             }
             WriteOp::SetPartial(offset_values) => {
                 if !offset_values.is_empty() {
@@ -234,7 +238,9 @@ fn sync_apply_write_ops<H: SyncBytesPartialEncoderTraits + ?Sized>(
                 }
             }
             WriteOp::Erase => handle.erase()?,
-            _ => return Err(CodecError::Other("unsupported write operation".to_string())),
+            _ => {
+                return Err(CodecError::Other("unsupported write operation".to_string()).into());
+            }
         }
     }
     Ok(())
@@ -247,7 +253,7 @@ async fn async_apply_write_ops<H: AsyncBytesPartialEncoderTraits + ?Sized>(
     handle: &H,
     options: &CodecOptions,
     resources: &Resources,
-) -> Result<(), CodecError> {
+) -> Result<(), CodecIoError> {
     for op in ops {
         match op {
             WriteOp::Set(payload) => {
@@ -267,7 +273,9 @@ async fn async_apply_write_ops<H: AsyncBytesPartialEncoderTraits + ?Sized>(
                 }
             }
             WriteOp::Erase => handle.erase().await?,
-            _ => return Err(CodecError::Other("unsupported write operation".to_string())),
+            _ => {
+                return Err(CodecError::Other("unsupported write operation".to_string()).into());
+            }
         }
     }
     Ok(())
@@ -327,7 +335,7 @@ fn sync_fetch_with_size<'a, H: SyncBytesPartialDecoderTraits + ?Sized>(
     input: &H,
     options: &CodecOptions,
     resources: &Resources,
-) -> Result<Reads<'a>, CodecError> {
+) -> Result<Reads<'a>, CodecIoError> {
     let read_options = PartialReadOptions::default();
     match fetch {
         ExternalFetch::SizeOnly => match input.size()? {
@@ -354,7 +362,8 @@ fn sync_fetch_with_size<'a, H: SyncBytesPartialDecoderTraits + ?Sized>(
                     let count = raw.len() + usize::from(other.is_some());
                     return Err(CodecError::Other(format!(
                         "storage returned {count} byte ranges, expected 1"
-                    )));
+                    ))
+                    .into());
                 }
             };
             let root_size = match meta.total_size {
@@ -363,7 +372,7 @@ fn sync_fetch_with_size<'a, H: SyncBytesPartialDecoderTraits + ?Sized>(
                 None => input.size()?,
             };
             let reads = finish_single(resolved, Some(bytes))?;
-            attach_total_size(reads, size_source, root_size)
+            Ok(attach_total_size(reads, size_source, root_size)?)
         }
         ExternalFetch::ManyPlain(ranges) => {
             let Some((raw, meta)) = input.partial_decode_many_with_meta(
@@ -383,7 +392,7 @@ fn sync_fetch_with_size<'a, H: SyncBytesPartialDecoderTraits + ?Sized>(
                 },
             };
             let reads = finish_many_plain(ranges, Some(raw))?;
-            attach_total_size(reads, size_source, root_size)
+            Ok(attach_total_size(reads, size_source, root_size)?)
         }
         ExternalFetch::Many {
             resolved,
@@ -406,7 +415,7 @@ fn sync_fetch_with_size<'a, H: SyncBytesPartialDecoderTraits + ?Sized>(
                 },
             };
             let reads = finish_many(&resolved, Some(raw))?;
-            attach_total_size(reads, size_source, root_size)
+            Ok(attach_total_size(reads, size_source, root_size)?)
         }
     }
 }
@@ -417,7 +426,7 @@ fn sync_fetch<'a, H: SyncBytesPartialDecoderTraits + ?Sized>(
     input: &H,
     options: &CodecOptions,
     resources: &Resources,
-) -> Result<Reads<'a>, CodecError> {
+) -> Result<Reads<'a>, CodecIoError> {
     match prepared {
         PreparedFetch::Immediate(reads) => Ok(reads),
         PreparedFetch::External {
@@ -426,7 +435,7 @@ fn sync_fetch<'a, H: SyncBytesPartialDecoderTraits + ?Sized>(
         } => match fetch {
             ExternalFetch::Single(resolved) => {
                 let raw = input.partial_decode(resolved.external_range(), options, resources)?;
-                finish_single(resolved, raw)
+                Ok(finish_single(resolved, raw)?)
             }
             ExternalFetch::ManyPlain(ranges) => {
                 let raw = input.partial_decode_many(
@@ -434,7 +443,7 @@ fn sync_fetch<'a, H: SyncBytesPartialDecoderTraits + ?Sized>(
                     options,
                     resources,
                 )?;
-                finish_many_plain(ranges, raw)
+                Ok(finish_many_plain(ranges, raw)?)
             }
             ExternalFetch::Many {
                 resolved,
@@ -445,11 +454,11 @@ fn sync_fetch<'a, H: SyncBytesPartialDecoderTraits + ?Sized>(
                     options,
                     resources,
                 )?;
-                finish_many(&resolved, raw)
+                Ok(finish_many(&resolved, raw)?)
             }
-            ExternalFetch::SizeOnly => Err(CodecError::Other(
-                "size-only fetch missing byte source".to_string(),
-            )),
+            ExternalFetch::SizeOnly => {
+                Err(CodecError::Other("size-only fetch missing byte source".to_string()).into())
+            }
         },
         PreparedFetch::External {
             fetch,
@@ -465,7 +474,7 @@ fn drive_indexed_child_sync<'a, H: SyncBytesPartialDecoderTraits + ?Sized>(
     input: &H,
     options: &CodecOptions,
     resources: &Resources,
-) -> Result<TaskValue<'a>, CodecError> {
+) -> Result<TaskValue<'a>, CodecIoError> {
     let outcome = match indexed.step(index)? {
         ChildStep::Skip => return Ok(TaskValue::None),
         ChildStep::Compute { .. } => {
@@ -493,18 +502,18 @@ fn drive_fork_sync<'a, H: SyncBytesPartialDecoderTraits + ?Sized>(
     options: &CodecOptions,
     resources: &Resources,
     ctx: &ComputeCtx,
-) -> Result<Outcome<'a>, CodecError> {
+) -> Result<Outcome<'a>, CodecIoError> {
     let len = children.len();
     if len == 0 {
         drop(children);
-        return apply_join(join, Some(Vec::new()), ctx);
+        return Ok(apply_join(join, Some(Vec::new()), ctx)?);
     }
     let wants_values = join.as_ref().is_some_and(Join::wants_values);
     if len == 1 {
         let value = match children {
             Children::Tasks(mut tasks) => {
                 let Some(child) = tasks.pop() else {
-                    return apply_join(join, Some(Vec::new()), ctx);
+                    return Ok(apply_join(join, Some(Vec::new()), ctx)?);
                 };
                 drop(tasks);
                 drive(child, input, options, resources)?
@@ -516,7 +525,7 @@ fn drive_fork_sync<'a, H: SyncBytesPartialDecoderTraits + ?Sized>(
             }
         };
         let values = wants_values.then(|| vec![value]);
-        return apply_join(join, values, ctx);
+        return Ok(apply_join(join, values, ctx)?);
     }
 
     let child_conc = children.child_concurrency();
@@ -597,16 +606,20 @@ fn drive_fork_sync<'a, H: SyncBytesPartialDecoderTraits + ?Sized>(
             res
         }
     };
-    apply_join(join, values, ctx)
+    Ok(apply_join(join, values, ctx)?)
 }
 
-/// Drive a sans-I/O [`Task`] to completion against a synchronous byte partial decoder.
-pub(crate) fn drive<'a, H: SyncBytesPartialDecoderTraits + ?Sized>(
+/// Drive a sans-I/O read [`Task`] to completion against a synchronous byte partial decoder.
+///
+/// # Errors
+/// Returns [`CodecIoError`] if codec planning or compute fails, if `task` yields a write outcome,
+/// or if reading from `input` fails.
+pub fn drive<'a, H: SyncBytesPartialDecoderTraits + ?Sized>(
     mut task: Task<'a>,
     input: &H,
     options: &CodecOptions,
     resources: &Resources,
-) -> Result<TaskValue<'a>, CodecError> {
+) -> Result<TaskValue<'a>, CodecIoError> {
     let ctx = ComputeCtx::new(resources.compute().clone());
     loop {
         let outcome = match task.into_step() {
@@ -630,20 +643,25 @@ pub(crate) fn drive<'a, H: SyncBytesPartialDecoderTraits + ?Sized>(
             Outcome::Write { .. } => {
                 return Err(CodecError::Other(
                     "read driver encountered a write outcome".to_string(),
-                ));
+                )
+                .into());
             }
-            _ => return Err(CodecError::Other("unsupported task outcome".to_string())),
+            _ => return Err(CodecError::Other("unsupported task outcome".to_string()).into()),
         }
     }
 }
 
 /// Drive a sans-I/O write [`Task`] to completion against a synchronous byte partial encoder.
-pub(crate) fn drive_write<'a, H: SyncBytesPartialEncoderTraits + ?Sized>(
+///
+/// # Errors
+/// Returns [`CodecIoError`] if codec planning or compute fails, or if reading from or writing to
+/// `handle` fails.
+pub fn drive_write<'a, H: SyncBytesPartialEncoderTraits + ?Sized>(
     mut task: Task<'a>,
     handle: &H,
     options: &CodecOptions,
     resources: &Resources,
-) -> Result<TaskValue<'a>, CodecError> {
+) -> Result<TaskValue<'a>, CodecIoError> {
     let ctx = ComputeCtx::new(resources.compute().clone());
     loop {
         let outcome = match task.into_step() {
@@ -668,7 +686,7 @@ pub(crate) fn drive_write<'a, H: SyncBytesPartialEncoderTraits + ?Sized>(
                 sync_apply_write_ops(ops, handle, options, resources)?;
                 return Ok(then.map_or(TaskValue::None, |b| *b));
             }
-            _ => return Err(CodecError::Other("unsupported task outcome".to_string())),
+            _ => return Err(CodecError::Other("unsupported task outcome".to_string()).into()),
         }
     }
 }
@@ -692,7 +710,7 @@ async fn async_fetch_with_size<'a, H: AsyncBytesPartialDecoderTraits + ?Sized>(
     input: &H,
     options: &CodecOptions,
     resources: &Resources,
-) -> Result<Reads<'a>, CodecError> {
+) -> Result<Reads<'a>, CodecIoError> {
     let read_options = PartialReadOptions::default();
     match fetch {
         ExternalFetch::SizeOnly => match input.size().await? {
@@ -721,7 +739,8 @@ async fn async_fetch_with_size<'a, H: AsyncBytesPartialDecoderTraits + ?Sized>(
                     let count = raw.len() + usize::from(other.is_some());
                     return Err(CodecError::Other(format!(
                         "storage returned {count} byte ranges, expected 1"
-                    )));
+                    ))
+                    .into());
                 }
             };
             let root_size = match meta.total_size {
@@ -730,7 +749,7 @@ async fn async_fetch_with_size<'a, H: AsyncBytesPartialDecoderTraits + ?Sized>(
                 None => input.size().await?,
             };
             let reads = finish_single(resolved, Some(bytes))?;
-            attach_total_size(reads, size_source, root_size)
+            Ok(attach_total_size(reads, size_source, root_size)?)
         }
         ExternalFetch::ManyPlain(ranges) => {
             let Some((raw, meta)) = input
@@ -752,7 +771,7 @@ async fn async_fetch_with_size<'a, H: AsyncBytesPartialDecoderTraits + ?Sized>(
                 },
             };
             let reads = finish_many_plain(ranges, Some(raw))?;
-            attach_total_size(reads, size_source, root_size)
+            Ok(attach_total_size(reads, size_source, root_size)?)
         }
         ExternalFetch::Many {
             resolved,
@@ -777,7 +796,7 @@ async fn async_fetch_with_size<'a, H: AsyncBytesPartialDecoderTraits + ?Sized>(
                 },
             };
             let reads = finish_many(&resolved, Some(raw))?;
-            attach_total_size(reads, size_source, root_size)
+            Ok(attach_total_size(reads, size_source, root_size)?)
         }
     }
 }
@@ -789,7 +808,7 @@ async fn async_fetch<'a, H: AsyncBytesPartialDecoderTraits + ?Sized>(
     input: &H,
     options: &CodecOptions,
     resources: &Resources,
-) -> Result<Reads<'a>, CodecError> {
+) -> Result<Reads<'a>, CodecIoError> {
     match prepared {
         PreparedFetch::Immediate(reads) => Ok(reads),
         PreparedFetch::External {
@@ -800,13 +819,13 @@ async fn async_fetch<'a, H: AsyncBytesPartialDecoderTraits + ?Sized>(
                 let raw = input
                     .partial_decode(resolved.external_range(), options, resources)
                     .await?;
-                finish_single(resolved, raw)
+                Ok(finish_single(resolved, raw)?)
             }
             ExternalFetch::ManyPlain(ranges) => {
                 let raw = input
                     .partial_decode_many(Box::new(ranges.iter().copied()), options, resources)
                     .await?;
-                finish_many_plain(ranges, raw)
+                Ok(finish_many_plain(ranges, raw)?)
             }
             ExternalFetch::Many {
                 resolved,
@@ -815,11 +834,11 @@ async fn async_fetch<'a, H: AsyncBytesPartialDecoderTraits + ?Sized>(
                 let raw = input
                     .partial_decode_many(Box::new(ext_ranges.into_iter()), options, resources)
                     .await?;
-                finish_many(&resolved, raw)
+                Ok(finish_many(&resolved, raw)?)
             }
-            ExternalFetch::SizeOnly => Err(CodecError::Other(
-                "size-only fetch missing byte source".to_string(),
-            )),
+            ExternalFetch::SizeOnly => {
+                Err(CodecError::Other("size-only fetch missing byte source".to_string()).into())
+            }
         },
         PreparedFetch::External {
             fetch,
@@ -887,7 +906,7 @@ fn drive_fork_async_boxed<'a, 'b, 'c, H: AsyncBytesPartialDecoderTraits + ?Sized
     input: &'b H,
     options: &'b CodecOptions,
     resources: &'b Resources,
-) -> BoxForkFuture<'c, Result<Outcome<'a>, CodecError>>
+) -> BoxForkFuture<'c, Result<Outcome<'a>, CodecIoError>>
 where
     'a: 'c,
     'b: 'c,
@@ -903,7 +922,7 @@ async fn async_drive_indexed_child<'a, H: AsyncBytesPartialDecoderTraits + ?Size
     input: &H,
     options: &CodecOptions,
     resources: &Resources,
-) -> Result<TaskValue<'a>, CodecError> {
+) -> Result<TaskValue<'a>, CodecIoError> {
     let outcome = match indexed.step(index)? {
         ChildStep::Skip => return Ok(TaskValue::None),
         ChildStep::Compute { .. } => {
@@ -931,19 +950,19 @@ async fn drive_fork_async<'a, H: AsyncBytesPartialDecoderTraits + ?Sized>(
     input: &H,
     options: &CodecOptions,
     resources: &Resources,
-) -> Result<Outcome<'a>, CodecError> {
+) -> Result<Outcome<'a>, CodecIoError> {
     let ctx = ComputeCtx::new(resources.compute().clone());
     let len = children.len();
     if len == 0 {
         drop(children);
-        return apply_join(join, Some(Vec::new()), &ctx);
+        return Ok(apply_join(join, Some(Vec::new()), &ctx)?);
     }
     let wants_values = join.as_ref().is_some_and(Join::wants_values);
     if len == 1 {
         let value = match children {
             Children::Tasks(mut tasks) => {
                 let Some(child) = tasks.pop() else {
-                    return apply_join(join, Some(Vec::new()), &ctx);
+                    return Ok(apply_join(join, Some(Vec::new()), &ctx)?);
                 };
                 drop(tasks);
                 async_drive(child, input, options, resources).await?
@@ -956,7 +975,7 @@ async fn drive_fork_async<'a, H: AsyncBytesPartialDecoderTraits + ?Sized>(
             }
         };
         let values = wants_values.then(|| vec![value]);
-        return apply_join(join, values, &ctx);
+        return Ok(apply_join(join, values, &ctx)?);
     }
 
     let child_conc = children.child_concurrency();
@@ -1063,17 +1082,21 @@ async fn drive_fork_async<'a, H: AsyncBytesPartialDecoderTraits + ?Sized>(
             res
         }
     };
-    apply_join(join, values, &ctx)
+    Ok(apply_join(join, values, &ctx)?)
 }
 
-/// Drive a sans-I/O [`Task`] to completion against an asynchronous byte partial decoder.
+/// Drive a sans-I/O read [`Task`] to completion against an asynchronous byte partial decoder.
+///
+/// # Errors
+/// Returns [`CodecIoError`] if codec planning or compute fails, if `task` yields a write outcome,
+/// or if reading from `input` fails.
 #[cfg(feature = "async")]
-pub(crate) async fn async_drive<'a, H: AsyncBytesPartialDecoderTraits + ?Sized>(
+pub async fn async_drive<'a, H: AsyncBytesPartialDecoderTraits + ?Sized>(
     mut task: Task<'a>,
     input: &H,
     options: &CodecOptions,
     resources: &Resources,
-) -> Result<TaskValue<'a>, CodecError> {
+) -> Result<TaskValue<'a>, CodecIoError> {
     let ctx = ComputeCtx::new(resources.compute().clone());
     let mut discard_value = false;
     loop {
@@ -1146,21 +1169,26 @@ pub(crate) async fn async_drive<'a, H: AsyncBytesPartialDecoderTraits + ?Sized>(
             Outcome::Write { .. } => {
                 return Err(CodecError::Other(
                     "read driver encountered a write outcome".to_string(),
-                ));
+                )
+                .into());
             }
-            _ => return Err(CodecError::Other("unsupported task outcome".to_string())),
+            _ => return Err(CodecError::Other("unsupported task outcome".to_string()).into()),
         }
     }
 }
 
 /// Drive a sans-I/O write [`Task`] to completion against an asynchronous byte partial encoder.
+///
+/// # Errors
+/// Returns [`CodecIoError`] if codec planning or compute fails, or if reading from or writing to
+/// `handle` fails.
 #[cfg(feature = "async")]
-pub(crate) async fn async_drive_write<'a, H: AsyncBytesPartialEncoderTraits + ?Sized>(
+pub async fn async_drive_write<'a, H: AsyncBytesPartialEncoderTraits + ?Sized>(
     mut task: Task<'a>,
     handle: &H,
     options: &CodecOptions,
     resources: &Resources,
-) -> Result<TaskValue<'a>, CodecError> {
+) -> Result<TaskValue<'a>, CodecIoError> {
     let ctx = ComputeCtx::new(resources.compute().clone());
     loop {
         let outcome = match task.into_step() {
@@ -1190,7 +1218,7 @@ pub(crate) async fn async_drive_write<'a, H: AsyncBytesPartialEncoderTraits + ?S
                 async_apply_write_ops(ops, handle, options, resources).await?;
                 return Ok(then.map_or(TaskValue::None, |b| *b));
             }
-            _ => return Err(CodecError::Other("unsupported task outcome".to_string())),
+            _ => return Err(CodecError::Other("unsupported task outcome".to_string()).into()),
         }
     }
 }
@@ -1215,9 +1243,9 @@ mod tests {
     use zarrs_storage::store::MemoryStore;
     use zarrs_storage::{StoreKey, SyncWritableStorageTraits};
 
+    use super::{CodecIoError, drive, drive_write};
     #[cfg(feature = "async")]
     use super::{async_drive, async_drive_write};
-    use super::{drive, drive_write};
 
     fn synthetic_present_task() -> Task<'static> {
         Task::read(
@@ -1464,7 +1492,8 @@ mod tests {
         .unwrap_err();
         assert!(matches!(
             err,
-            CodecError::StorageError(_) | CodecError::InvalidByteRangeError(_)
+            CodecIoError::Storage(zarrs_storage::StorageError::InvalidByteRangeError(_))
+                | CodecIoError::Codec(CodecError::InvalidByteRangeError(_))
         ));
 
         // Deep trampoline runs iteratively
@@ -1852,7 +1881,7 @@ mod tests {
                 decoded_regions: ByteRangeIterator,
                 _options: &CodecOptions,
                 _resources: &Resources,
-            ) -> Result<Option<Vec<CowBytes<'_>>>, CodecError> {
+            ) -> Result<Option<Vec<CowBytes<'_>>>, StorageError> {
                 let Some(data) = &self.data else {
                     return Ok(None);
                 };
@@ -1870,7 +1899,7 @@ mod tests {
                 options: &CodecOptions,
                 resources: &Resources,
                 _read_options: &PartialReadOptions<'_>,
-            ) -> Result<Option<(Vec<CowBytes<'_>>, PartialReadMeta)>, CodecError> {
+            ) -> Result<Option<(Vec<CowBytes<'_>>, PartialReadMeta)>, StorageError> {
                 Ok(self
                     .partial_decode_many(decoded_regions, options, resources)?
                     .map(|slices| (slices, PartialReadMeta::default())))

@@ -11,10 +11,10 @@ use super::{
 use crate::array::cache::AsyncArrayCache;
 use crate::array::codec::{
     AsyncArrayPartialDecoderSubchunkingTraits, AsyncArrayPartialDecoderTraits,
-    AsyncArrayPartialEncoderTraits,
+    AsyncArrayPartialEncoderTraits, CodecIoError,
 };
 use crate::array::{ArrayBytes, Indexer};
-use zarrs_codec::{ArrayBytesTarget, CodecError};
+use zarrs_codec::ArrayBytesTarget;
 use zarrs_storage::StorageError;
 
 #[maybe_send_sync::async_trait]
@@ -29,7 +29,7 @@ where
         &self,
         options: &CodecOptions,
         resources: &Resources,
-    ) -> Result<Vec<Option<ChunkGrid>>, CodecError> {
+    ) -> Result<Vec<Option<ChunkGrid>>, CodecIoError> {
         self.encoder.local_subchunk_grids(options, resources).await
     }
 }
@@ -58,7 +58,7 @@ where
         indexer: &dyn Indexer,
         options: &CodecOptions,
         resources: &Resources,
-    ) -> Result<ArrayBytes<'a>, CodecError> {
+    ) -> Result<ArrayBytes<'a>, CodecIoError> {
         self.encoder
             .partial_decode(indexer, options, resources)
             .await
@@ -70,7 +70,7 @@ where
         output_target: &mut ArrayBytesTarget<'_>,
         options: &CodecOptions,
         resources: &Resources,
-    ) -> Result<(), CodecError> {
+    ) -> Result<(), CodecIoError> {
         self.encoder
             .partial_decode_into(indexer, output_target, options, resources)
             .await
@@ -88,7 +88,7 @@ where
     C: AsyncArrayCache + ?Sized + 'static,
     E: AsyncArrayPartialEncoderTraits + ?Sized + 'static,
 {
-    async fn erase(&self) -> Result<(), CodecError> {
+    async fn erase(&self) -> Result<(), CodecIoError> {
         let result = self.encoder.erase().await;
         self.cached
             .cache()
@@ -103,7 +103,7 @@ where
         bytes: &ArrayBytes<'_>,
         options: &CodecOptions,
         resources: &Resources,
-    ) -> Result<(), CodecError> {
+    ) -> Result<(), CodecIoError> {
         let result = self
             .encoder
             .partial_encode(indexer, bytes, options, resources)

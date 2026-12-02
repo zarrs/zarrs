@@ -30,7 +30,7 @@ use crate::array::codec::{
     AsyncArrayPartialDecoderSubchunkingTraits, AsyncArrayPartialDecoderTraits,
 };
 use crate::array::codec::{
-    SyncArrayPartialDecoderSubchunkingTraits, SyncArrayPartialDecoderTraits,
+    CodecIoError, SyncArrayPartialDecoderSubchunkingTraits, SyncArrayPartialDecoderTraits,
 };
 use crate::array::concurrency::split_resources;
 use crate::array::{
@@ -1026,15 +1026,15 @@ fn remaining_resources(num_subchunks: usize, resources: &Resources) -> (usize, R
     (concurrent_limit.max(1), resources)
 }
 
-/// Convert an [`ArrayError`] of a partial decoder operation to a [`CodecError`].
+/// Convert an [`ArrayError`] of a partial decoder operation to a [`CodecIoError`].
 ///
 /// Errors other than codec and storage errors are reported by their message.
 #[allow(clippy::wildcard_enum_match_arm)]
-fn codec_error(error: ArrayError) -> CodecError {
+fn codec_io_error(error: ArrayError) -> CodecIoError {
     match error {
-        ArrayError::CodecError(error) => error,
-        ArrayError::StorageError(error) => CodecError::StorageError(error),
-        error => CodecError::Other(error.to_string()),
+        ArrayError::CodecError(error) => CodecIoError::Codec(error),
+        ArrayError::StorageError(error) => CodecIoError::Storage(error),
+        error => CodecIoError::Codec(CodecError::Other(error.to_string())),
     }
 }
 
@@ -1104,7 +1104,7 @@ where
         &self,
         options: &CodecOptions,
         resources: &Resources,
-    ) -> Result<Vec<Option<ChunkGrid>>, CodecError> {
+    ) -> Result<Vec<Option<ChunkGrid>>, CodecIoError> {
         self.inner.local_subchunk_grids(options, resources).await
     }
 }
@@ -1148,13 +1148,13 @@ where
         indexer: &dyn Indexer,
         options: &CodecOptions,
         resources: &Resources,
-    ) -> Result<ArrayBytes<'a>, CodecError> {
+    ) -> Result<ArrayBytes<'a>, CodecIoError> {
         let decoder = LazyDecoder::new(|| async { Ok(Arc::clone(&self.inner)) });
         match self
             .chunk()
             .async_retrieve_indexer(&*self.subchunks, indexer, &decoder, options, resources)
             .await
-            .map_err(codec_error)?
+            .map_err(codec_io_error)?
         {
             Some(bytes) => Ok(Arc::unwrap_or_clone(bytes)),
             None => self.inner.partial_decode(indexer, options, resources).await,
@@ -1167,15 +1167,15 @@ where
         output_target: &mut ArrayBytesTarget<'_>,
         options: &CodecOptions,
         resources: &Resources,
-    ) -> Result<(), CodecError> {
+    ) -> Result<(), CodecIoError> {
         let decoder = LazyDecoder::new(|| async { Ok(Arc::clone(&self.inner)) });
         match self
             .chunk()
             .async_retrieve_indexer(&*self.subchunks, indexer, &decoder, options, resources)
             .await
-            .map_err(codec_error)?
+            .map_err(codec_io_error)?
         {
-            Some(bytes) => decode_into_array_bytes_target(&bytes, output_target),
+            Some(bytes) => Ok(decode_into_array_bytes_target(&bytes, output_target)?),
             None => {
                 self.inner
                     .partial_decode_into(indexer, output_target, options, resources)

@@ -200,8 +200,7 @@ pub trait AsyncArrayReadOps: ArrayOps {
             .async_partial_decoder(chunk_indices, resources)
             .await?
             .local_subchunk_grids(self.codec_options(), resources)
-            .await
-            .map_err(ArrayError::CodecError)?
+            .await?
             .into_iter()
             .nth(level)
             .flatten())

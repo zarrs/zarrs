@@ -317,8 +317,7 @@ pub trait SyncArrayReadOps: ArrayOps + MaybeSync {
     ) -> Result<Option<ChunkGrid>, ArrayError> {
         Ok(self
             .partial_decoder(chunk_indices, resources)?
-            .local_subchunk_grids(self.codec_options(), resources)
-            .map_err(ArrayError::CodecError)?
+            .local_subchunk_grids(self.codec_options(), resources)?
             .into_iter()
             .nth(level)
             .flatten())

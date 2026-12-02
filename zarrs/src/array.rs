@@ -105,7 +105,7 @@ use self::chunk_grid::RegularChunkGrid;
 pub use self::chunk_writer::AsyncChunkWriter;
 pub use self::chunk_writer::SyncChunkWriter;
 pub use self::codec::{
-    ArrayPartialDecoderNoSubchunkingTraits, CodecChain, CodecChainBound,
+    ArrayPartialDecoderNoSubchunkingTraits, CodecChain, CodecChainBound, CodecIoError,
     SyncArrayPartialDecoderSubchunkingTraits, SyncArrayPartialDecoderTraits,
     SyncArrayPartialEncoderTraits, SyncBytesPartialDecoderTraits, SyncBytesPartialEncoderTraits,
 };

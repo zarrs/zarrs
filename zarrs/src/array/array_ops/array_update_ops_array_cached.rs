@@ -9,11 +9,11 @@ use super::{
 };
 use crate::array::cache::SyncArrayCache;
 use crate::array::codec::{
-    SyncArrayPartialDecoderSubchunkingTraits, SyncArrayPartialDecoderTraits,
+    CodecIoError, SyncArrayPartialDecoderSubchunkingTraits, SyncArrayPartialDecoderTraits,
     SyncArrayPartialEncoderTraits,
 };
 use crate::array::{ArrayBytes, Indexer};
-use zarrs_codec::{ArrayBytesTarget, CodecError};
+use zarrs_codec::ArrayBytesTarget;
 use zarrs_storage::StorageError;
 
 pub(super) struct CachedArrayPartialEncoder<TStorage: ?Sized, C: ?Sized, E: ?Sized> {
@@ -33,7 +33,7 @@ where
         &self,
         options: &CodecOptions,
         resources: &Resources,
-    ) -> Result<Vec<Option<ChunkGrid>>, CodecError> {
+    ) -> Result<Vec<Option<ChunkGrid>>, CodecIoError> {
         self.encoder.local_subchunk_grids(options, resources)
     }
 }
@@ -61,7 +61,7 @@ where
         indexer: &dyn Indexer,
         options: &CodecOptions,
         resources: &Resources,
-    ) -> Result<ArrayBytes<'_>, CodecError> {
+    ) -> Result<ArrayBytes<'_>, CodecIoError> {
         self.encoder.partial_decode(indexer, options, resources)
     }
 
@@ -71,7 +71,7 @@ where
         output_target: &mut ArrayBytesTarget<'_>,
         options: &CodecOptions,
         resources: &Resources,
-    ) -> Result<(), CodecError> {
+    ) -> Result<(), CodecIoError> {
         self.encoder
             .partial_decode_into(indexer, output_target, options, resources)
     }
@@ -87,7 +87,7 @@ where
     C: SyncArrayCache + ?Sized + 'static,
     E: SyncArrayPartialEncoderTraits + ?Sized + 'static,
 {
-    fn erase(&self) -> Result<(), CodecError> {
+    fn erase(&self) -> Result<(), CodecIoError> {
         let result = self.encoder.erase();
         self.cached
             .cache()
@@ -101,7 +101,7 @@ where
         bytes: &ArrayBytes<'_>,
         options: &CodecOptions,
         resources: &Resources,
-    ) -> Result<(), CodecError> {
+    ) -> Result<(), CodecIoError> {
         let result = self
             .encoder
             .partial_encode(indexer, bytes, options, resources);

@@ -21,7 +21,7 @@ use super::{
     AsyncBytesPartialDecoderTraits,
 };
 use super::{
-    SyncArrayPartialDecoderSubchunkingTraits, SyncArrayPartialDecoderTraits,
+    CodecIoError, SyncArrayPartialDecoderSubchunkingTraits, SyncArrayPartialDecoderTraits,
     SyncBytesPartialDecoderTraits, driver,
 };
 
@@ -46,8 +46,8 @@ impl SyncBytesPartialDecoderTraits for NoExternalHandle {
         _decoded_regions: ByteRangeIterator,
         _options: &CodecOptions,
         _resources: &Resources,
-    ) -> Result<Option<Vec<CowBytes<'_>>>, CodecError> {
-        Err(CodecError::Other(
+    ) -> Result<Option<Vec<CowBytes<'_>>>, StorageError> {
+        Err(StorageError::Other(
             "prepared decoder attempted external I/O after declaring none".to_string(),
         ))
     }
@@ -77,8 +77,8 @@ impl AsyncBytesPartialDecoderTraits for NoExternalHandle {
         _decoded_regions: ByteRangeIterator<'a>,
         _options: &CodecOptions,
         _resources: &Resources,
-    ) -> Result<Option<Vec<CowBytes<'a>>>, CodecError> {
-        Err(CodecError::Other(
+    ) -> Result<Option<Vec<CowBytes<'a>>>, StorageError> {
+        Err(StorageError::Other(
             "prepared decoder attempted external I/O after declaring none".to_string(),
         ))
     }
@@ -109,7 +109,7 @@ impl SyncBytesPartialDecoderTraits for MissingExternalHandle {
         _decoded_regions: ByteRangeIterator,
         _options: &CodecOptions,
         _resources: &Resources,
-    ) -> Result<Option<Vec<CowBytes<'_>>>, CodecError> {
+    ) -> Result<Option<Vec<CowBytes<'_>>>, StorageError> {
         Ok(None)
     }
 
@@ -161,13 +161,15 @@ pub(crate) fn plan_and_drive_decode_sync<H: SyncBytesPartialDecoderTraits + ?Siz
     indexer: &dyn Indexer,
     options: &CodecOptions,
     resources: &Resources,
-) -> Result<ArrayBytes<'static>, CodecError> {
+) -> Result<ArrayBytes<'static>, CodecIoError> {
     let request = DecodeRequest {
         indexer: PlanIndexer::Borrowed(indexer),
         target: TaskTarget::Value,
     };
     let task = codec.plan_decode(source, shape, request, options)?;
-    expect_array_value(driver::drive(task, handle, options, resources)?)
+    Ok(expect_array_value(driver::drive(
+        task, handle, options, resources,
+    )?)?)
 }
 
 /// Plan and drive a one-shot synchronous partial decode into `output_target` directly.
@@ -181,7 +183,7 @@ pub(crate) fn plan_and_drive_decode_into_sync<H: SyncBytesPartialDecoderTraits +
     output_target: &mut ArrayBytesTarget<'_>,
     options: &CodecOptions,
     resources: &Resources,
-) -> Result<(), CodecError> {
+) -> Result<(), CodecIoError> {
     let request = DecodeRequest {
         indexer: PlanIndexer::Borrowed(indexer),
         target: TaskTarget::Into(output_target.reborrow()),
@@ -202,13 +204,15 @@ pub(crate) async fn plan_and_drive_decode_async<H: AsyncBytesPartialDecoderTrait
     indexer: &dyn Indexer,
     options: &CodecOptions,
     resources: &Resources,
-) -> Result<ArrayBytes<'static>, CodecError> {
+) -> Result<ArrayBytes<'static>, CodecIoError> {
     let request = DecodeRequest {
         indexer: PlanIndexer::Borrowed(indexer),
         target: TaskTarget::Value,
     };
     let task = codec.plan_decode(source, shape, request, options)?;
-    expect_array_value(driver::async_drive(task, handle, options, resources).await?)
+    Ok(expect_array_value(
+        driver::async_drive(task, handle, options, resources).await?,
+    )?)
 }
 
 /// Plan and drive a one-shot asynchronous partial decode into `output_target` directly.
@@ -223,7 +227,7 @@ pub(crate) async fn plan_and_drive_decode_into_async<H: AsyncBytesPartialDecoder
     output_target: &mut ArrayBytesTarget<'_>,
     options: &CodecOptions,
     resources: &Resources,
-) -> Result<(), CodecError> {
+) -> Result<(), CodecIoError> {
     let request = DecodeRequest {
         indexer: PlanIndexer::Borrowed(indexer),
         target: TaskTarget::Into(output_target.reborrow()),
@@ -267,7 +271,7 @@ impl PlannedArrayPartialDecoder<NoExternalHandle> {
         shape: &[NonZeroU64],
         options: &CodecOptions,
         resources: &Resources,
-    ) -> Result<Self, CodecError> {
+    ) -> Result<Self, CodecIoError> {
         let data_type = codec.data_type().clone();
         match encoded {
             Some(encoded) => {
@@ -323,7 +327,7 @@ where
         shape: &[NonZeroU64],
         options: &CodecOptions,
         resources: &Resources,
-    ) -> Result<Self, CodecError> {
+    ) -> Result<Self, CodecIoError> {
         let data_type = codec.data_type().clone();
         let prepared = match codec.prepare_decode(ByteSource::external(), shape, options)? {
             PrepareDecode::Ready(prepared) => prepared,
@@ -347,7 +351,7 @@ where
         shape: &[NonZeroU64],
         options: &CodecOptions,
         resources: &Resources,
-    ) -> Result<Self, CodecError> {
+    ) -> Result<Self, CodecIoError> {
         let data_type = codec.data_type().clone();
         let prepared = match codec.prepare_decode(ByteSource::external(), shape, options)? {
             PrepareDecode::Ready(prepared) => prepared,
@@ -367,8 +371,8 @@ where
         &self,
         _options: &CodecOptions,
         _resources: &Resources,
-    ) -> Result<Vec<Option<ChunkGrid>>, CodecError> {
-        self.prepared.local_subchunk_grids()
+    ) -> Result<Vec<Option<ChunkGrid>>, CodecIoError> {
+        Ok(self.prepared.local_subchunk_grids()?)
     }
 }
 
@@ -403,7 +407,7 @@ where
         indexer: &dyn Indexer,
         options: &CodecOptions,
         resources: &Resources,
-    ) -> Result<ArrayBytes<'_>, CodecError> {
+    ) -> Result<ArrayBytes<'_>, CodecIoError> {
         let request = DecodeRequest {
             indexer: PlanIndexer::Borrowed(indexer),
             target: TaskTarget::Value,
@@ -416,7 +420,7 @@ where
             }
             ExternalHandle::None => driver::drive(task, &NoExternalHandle, options, resources)?,
         };
-        expect_array_value(value)
+        Ok(expect_array_value(value)?)
     }
 
     fn partial_decode_into(
@@ -425,7 +429,7 @@ where
         output_target: &mut ArrayBytesTarget<'_>,
         options: &CodecOptions,
         resources: &Resources,
-    ) -> Result<(), CodecError> {
+    ) -> Result<(), CodecIoError> {
         let request = DecodeRequest {
             indexer: PlanIndexer::Borrowed(indexer),
             target: TaskTarget::Into(output_target.reborrow()),
@@ -459,8 +463,8 @@ where
         &self,
         _options: &CodecOptions,
         _resources: &Resources,
-    ) -> Result<Vec<Option<ChunkGrid>>, CodecError> {
-        self.prepared.local_subchunk_grids()
+    ) -> Result<Vec<Option<ChunkGrid>>, CodecIoError> {
+        Ok(self.prepared.local_subchunk_grids()?)
     }
 }
 
@@ -497,7 +501,7 @@ where
         indexer: &dyn Indexer,
         options: &CodecOptions,
         resources: &Resources,
-    ) -> Result<ArrayBytes<'a>, CodecError> {
+    ) -> Result<ArrayBytes<'a>, CodecIoError> {
         let request = DecodeRequest {
             indexer: PlanIndexer::Borrowed(indexer),
             target: TaskTarget::Value,
@@ -512,7 +516,7 @@ where
             }
             ExternalHandle::None => driver::drive(task, &NoExternalHandle, options, resources)?,
         };
-        expect_array_value(value)
+        Ok(expect_array_value(value)?)
     }
 
     async fn partial_decode_into(
@@ -521,7 +525,7 @@ where
         output_target: &mut ArrayBytesTarget<'_>,
         options: &CodecOptions,
         resources: &Resources,
-    ) -> Result<(), CodecError> {
+    ) -> Result<(), CodecIoError> {
         let request = DecodeRequest {
             indexer: PlanIndexer::Borrowed(indexer),
             target: TaskTarget::Into(output_target.reborrow()),

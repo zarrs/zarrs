@@ -12,8 +12,8 @@ use crate::array::codec::{
     AsyncBytesPartialEncoderTraits,
 };
 use crate::array::codec::{
-    SyncArrayPartialDecoderTraits, SyncArrayPartialEncoderTraits, SyncBytesPartialDecoderTraits,
-    SyncBytesPartialEncoderTraits,
+    CodecIoError, SyncArrayPartialDecoderTraits, SyncArrayPartialEncoderTraits,
+    SyncBytesPartialDecoderTraits, SyncBytesPartialEncoderTraits,
 };
 use crate::array::{
     ArrayBytes, BytesRepresentation, ChunkGrid, ChunkShape, CowBytes, DataType, FillValue,
@@ -1144,14 +1144,14 @@ impl CodecChainBound {
     /// Initialise a synchronous partial decoder for chunks of `shape` backed by `input_handle`.
     ///
     /// # Errors
-    /// Returns a [`CodecError`] if preparation fails.
+    /// Returns a [`CodecIoError`] if preparation fails.
     pub fn partial_decoder(
         self: Arc<Self>,
         input_handle: Arc<dyn SyncBytesPartialDecoderTraits>,
         shape: &[NonZeroU64],
         options: &CodecOptions,
         resources: &Resources,
-    ) -> Result<Arc<dyn SyncArrayPartialDecoderTraits>, CodecError> {
+    ) -> Result<Arc<dyn SyncArrayPartialDecoderTraits>, CodecIoError> {
         Ok(Arc::new(
             crate::array::codec::planned_partial_decoder::PlannedArrayPartialDecoder::prepare_sync(
                 self,
@@ -1166,7 +1166,7 @@ impl CodecChainBound {
     /// Initialise an asynchronous partial decoder for chunks of `shape` backed by `input_handle`.
     ///
     /// # Errors
-    /// Returns a [`CodecError`] if preparation fails.
+    /// Returns a [`CodecIoError`] if preparation fails.
     #[cfg(feature = "async")]
     pub async fn async_partial_decoder(
         self: Arc<Self>,
@@ -1174,7 +1174,7 @@ impl CodecChainBound {
         shape: &[NonZeroU64],
         options: &CodecOptions,
         resources: &Resources,
-    ) -> Result<Arc<dyn AsyncArrayPartialDecoderTraits>, CodecError> {
+    ) -> Result<Arc<dyn AsyncArrayPartialDecoderTraits>, CodecIoError> {
         Ok(Arc::new(
             crate::array::codec::planned_partial_decoder::PlannedArrayPartialDecoder::prepare_async(
                 self,
@@ -1190,14 +1190,14 @@ impl CodecChainBound {
     /// Initialise a synchronous partial encoder for chunks of `shape` backed by `input_output_handle`.
     ///
     /// # Errors
-    /// Returns a [`CodecError`] if initialisation fails.
+    /// Returns a [`CodecIoError`] if initialisation fails.
     pub fn partial_encoder(
         self: Arc<Self>,
         input_output_handle: Arc<dyn SyncBytesPartialEncoderTraits>,
         shape: &[NonZeroU64],
         _options: &CodecOptions,
         _resources: &Resources,
-    ) -> Result<Arc<dyn SyncArrayPartialEncoderTraits>, CodecError> {
+    ) -> Result<Arc<dyn SyncArrayPartialEncoderTraits>, CodecIoError> {
         Ok(Arc::new(
             crate::array::codec::planned_partial_encoder::SyncPlannedArrayPartialEncoder::new(
                 self,
@@ -1210,7 +1210,7 @@ impl CodecChainBound {
     /// Initialise an asynchronous partial encoder for chunks of `shape` backed by `input_output_handle`.
     ///
     /// # Errors
-    /// Returns a [`CodecError`] if initialisation fails.
+    /// Returns a [`CodecIoError`] if initialisation fails.
     #[cfg(feature = "async")]
     #[allow(clippy::unused_async)]
     pub async fn async_partial_encoder(
@@ -1219,7 +1219,7 @@ impl CodecChainBound {
         shape: &[NonZeroU64],
         _options: &CodecOptions,
         _resources: &Resources,
-    ) -> Result<Arc<dyn AsyncArrayPartialEncoderTraits>, CodecError> {
+    ) -> Result<Arc<dyn AsyncArrayPartialEncoderTraits>, CodecIoError> {
         Ok(Arc::new(
             crate::array::codec::planned_partial_encoder::AsyncPlannedArrayPartialEncoder::new(
                 self,
@@ -2293,7 +2293,10 @@ mod tests {
                         .map(|_| ())
                 });
             assert!(
-                matches!(decoded, Err(CodecError::UndefinedFillValue)),
+                matches!(
+                    decoded,
+                    Err(CodecIoError::Codec(CodecError::UndefinedFillValue))
+                ),
                 "{name}"
             );
 
@@ -2316,7 +2319,10 @@ mod tests {
                     encoder.partial_encode(&subset, &bytes, &options, &Resources::default())
                 });
             assert!(
-                matches!(encoded, Err(CodecError::UndefinedFillValue)),
+                matches!(
+                    encoded,
+                    Err(CodecIoError::Codec(CodecError::UndefinedFillValue))
+                ),
                 "{name}"
             );
             assert_eq!(store.list().unwrap(), Vec::<StoreKey>::new());

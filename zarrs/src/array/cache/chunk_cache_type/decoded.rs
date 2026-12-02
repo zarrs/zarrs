@@ -13,7 +13,9 @@ use crate::array::cache::{
 };
 #[cfg(feature = "async")]
 use crate::array::codec::AsyncArrayPartialDecoderTraits;
-use crate::array::codec::{ArrayPartialDecoderNoSubchunkingTraits, SyncArrayPartialDecoderTraits};
+use crate::array::codec::{
+    ArrayPartialDecoderNoSubchunkingTraits, CodecIoError, SyncArrayPartialDecoderTraits,
+};
 use crate::array::{
     ArrayBytes, ArrayError, ChunkShape, ChunkShapeTraits, CodecOptions, DataType, FillValue,
     Indexer, Resources,
@@ -51,7 +53,7 @@ impl SyncArrayPartialDecoderTraits for CachedArrayBytesPartialDecoder {
         indexer: &dyn Indexer,
         _options: &CodecOptions,
         _resources: &Resources,
-    ) -> Result<ArrayBytes<'_>, CodecError> {
+    ) -> Result<ArrayBytes<'_>, CodecIoError> {
         if let Some(bytes) = &self.bytes {
             Ok(bytes.extract_array_subset(
                 indexer,
@@ -59,12 +61,13 @@ impl SyncArrayPartialDecoderTraits for CachedArrayBytesPartialDecoder {
                 &self.data_type,
             )?)
         } else {
-            indexer.validate(bytemuck::must_cast_slice(&self.shape))?;
-            Ok(ArrayBytes::new_fill_value(
-                &self.data_type,
-                indexer.len(),
-                &self.fill_value,
-            )?)
+            indexer
+                .validate(bytemuck::must_cast_slice(&self.shape))
+                .map_err(CodecError::from)?;
+            Ok(
+                ArrayBytes::new_fill_value(&self.data_type, indexer.len(), &self.fill_value)
+                    .map_err(CodecError::from)?,
+            )
         }
     }
 
@@ -74,18 +77,18 @@ impl SyncArrayPartialDecoderTraits for CachedArrayBytesPartialDecoder {
         output_target: &mut ArrayBytesTarget<'_>,
         _options: &CodecOptions,
         _resources: &Resources,
-    ) -> Result<(), CodecError> {
+    ) -> Result<(), CodecIoError> {
         let shape = bytemuck::must_cast_slice(&self.shape);
-        indexer.validate(shape)?;
+        indexer.validate(shape).map_err(CodecError::from)?;
         validate_target_num_elements(output_target, indexer.len())?;
-        decoded_chunk_subset_into(
+        Ok(decoded_chunk_subset_into(
             self.bytes.as_deref(),
             shape,
             &self.data_type,
             &self.fill_value,
             indexer,
             output_target,
-        )
+        )?)
     }
 
     fn supports_partial_decode(&self) -> bool {
@@ -113,7 +116,7 @@ impl AsyncArrayPartialDecoderTraits for CachedArrayBytesPartialDecoder {
         indexer: &dyn Indexer,
         options: &CodecOptions,
         resources: &Resources,
-    ) -> Result<ArrayBytes<'a>, CodecError> {
+    ) -> Result<ArrayBytes<'a>, CodecIoError> {
         SyncArrayPartialDecoderTraits::partial_decode(self, indexer, options, resources)
     }
 
@@ -123,7 +126,7 @@ impl AsyncArrayPartialDecoderTraits for CachedArrayBytesPartialDecoder {
         output_target: &mut ArrayBytesTarget<'_>,
         options: &CodecOptions,
         resources: &Resources,
-    ) -> Result<(), CodecError> {
+    ) -> Result<(), CodecIoError> {
         SyncArrayPartialDecoderTraits::partial_decode_into(
             self,
             indexer,

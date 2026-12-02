@@ -227,9 +227,9 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use crate::array::codec::{
-        ArrayPartialDecoderNoSubchunkingTraits, SyncArrayPartialDecoderTraits,
+        ArrayPartialDecoderNoSubchunkingTraits, CodecIoError, SyncArrayPartialDecoderTraits,
     };
-    use zarrs_codec::{ArrayBytes, CodecError, CodecOptions, Resources};
+    use zarrs_codec::{ArrayBytes, CodecOptions, Resources};
     use zarrs_storage::Bytes;
 
     use super::*;
@@ -739,7 +739,7 @@ mod tests {
             _indexer: &dyn crate::array::Indexer,
             _options: &CodecOptions,
             _resources: &Resources,
-        ) -> Result<ArrayBytes<'_>, CodecError> {
+        ) -> Result<ArrayBytes<'_>, CodecIoError> {
             unreachable!()
         }
 
@@ -825,7 +825,7 @@ mod tests {
             _indexer: &dyn crate::array::Indexer,
             _options: &CodecOptions,
             _resources: &Resources,
-        ) -> Result<ArrayBytes<'_>, CodecError> {
+        ) -> Result<ArrayBytes<'_>, CodecIoError> {
             unreachable!()
         }
 

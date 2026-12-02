@@ -421,7 +421,7 @@ impl AsyncBytesPartialDecoderTraits for YieldingBytesPartialDecoder {
         decoded_regions: zarrs_storage::byte_range::ByteRangeIterator<'a>,
         options: &CodecOptions,
         resources: &Resources,
-    ) -> Result<Option<Vec<CowBytes<'a>>>, CodecError> {
+    ) -> Result<Option<Vec<CowBytes<'a>>>, StorageError> {
         // Yield once per async read to exercise bounded concurrency across concurrent subchunk tasks.
         tokio::task::yield_now().await;
         AsyncBytesPartialDecoderTraits::partial_decode_many(

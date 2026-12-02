@@ -61,7 +61,6 @@ use derive_more::derive::Display;
 pub use options::{CodecMetadataOptions, CodecOptions};
 use thiserror::Error;
 use zarrs_metadata::{ArrayShape, Configuration};
-use zarrs_storage::StorageError;
 use zarrs_storage::byte_range::InvalidByteRangeError;
 
 use std::sync::{Arc, LazyLock};
@@ -921,9 +920,6 @@ pub enum CodecError {
     /// An embedded checksum does not match the decoded value.
     #[error("the checksum is invalid")]
     InvalidChecksum,
-    /// A store error.
-    #[error(transparent)]
-    StorageError(#[from] StorageError),
     /// Unsupported data type.
     #[error("{}", format_unsupported_data_type(.0, .1))]
     UnsupportedDataType(DataType, String),
@@ -1066,4 +1062,14 @@ pub fn write_copy_of_slice<'a>(
 pub unsafe fn slice_assume_init_mut(bytes: &mut [std::mem::MaybeUninit<u8>]) -> &mut [u8] {
     // SAFETY: `MaybeUninit<u8>` has the same layout as `u8`, and the caller guarantees the bytes are initialised.
     unsafe { &mut *(std::ptr::from_mut(bytes) as *mut [u8]) }
+}
+
+#[cfg(all(test, target_pointer_width = "64"))]
+mod tests {
+    use super::CodecError;
+
+    #[test]
+    fn codec_error_size() {
+        assert!(size_of::<CodecError>() <= 56);
+    }
 }
