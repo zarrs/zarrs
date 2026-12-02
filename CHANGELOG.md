@@ -58,6 +58,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Add `Resources::{fetched_bytes_limit,set_fetched_bytes_limit,with_fetched_bytes_limit}` (default `Some(268_435_456)` / 256 MiB) and a deadlock-free per-drive in-flight fetched byte budget in the read drivers (nested reads never wait on outer budgets, and the lowest unfinished child index always bypasses the limit)
   - Write whole sharded chunks via `ArrayToBytesCodecTraits::encode_payload` and `set_payload(WritePayload::Vectored)` to avoid flat concatenation copies on vectored stores
   - Add `Resources::{stream_encode_min_bytes,set_stream_encode_min_bytes,with_stream_encode_min_bytes}` (default `Some(1_048_576)` / 1 MiB) and stream eligible whole-chunk writes (`store_chunk`, `async_store_chunk`) through `IncrementalEncoder` and multipart storage writers with bounded memory and lazy multipart creation
+  - Implement partial decoding and prepared decoding (`plan_decode`, `prepare_decode`) for `OptionalCodec`, decoding the validity mask first, skipping data I/O completely when all requested elements are null, and fetching only the sparse data indices needed otherwise
 - **Breaking**: Add operation traits decoupling array methods from the `Array` type: `ArrayOps`, `ArrayMutOps`, `{Sync,Async}ArrayReadOps`, `{Sync,Async}ArrayWriteOps`, and `{Sync,Async}ArrayUpdateOps`
   - These are implemented as inherent traits on `Array` and `ArrayCached`
   - Array getter methods provided by these traits are no longer `const`

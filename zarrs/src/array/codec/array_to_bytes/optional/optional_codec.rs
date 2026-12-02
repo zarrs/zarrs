@@ -30,11 +30,11 @@ pub struct OptionalCodec {
 
 /// An `optional` codec implementation bound to a data type and fill value.
 #[derive(Debug, Clone)]
-struct OptionalCodecBound {
-    mask_codecs: Arc<CodecChainBound>,
-    data_codecs: Arc<CodecChainBound>,
-    data_type: DataType,
-    fill_value: Option<FillValue>,
+pub(super) struct OptionalCodecBound {
+    pub(super) mask_codecs: Arc<CodecChainBound>,
+    pub(super) data_codecs: Arc<CodecChainBound>,
+    pub(super) data_type: DataType,
+    pub(super) fill_value: Option<FillValue>,
 }
 
 impl OptionalCodec {
@@ -137,7 +137,7 @@ impl OptionalCodecBound {
 
     /// Recursively expand sparse data to dense format based on a validity mask.
     /// This supports arbitrarily nested optional types and is the inverse of `extract_sparse_data`.
-    fn expand_to_dense(
+    pub(super) fn expand_to_dense(
         sparse_data: ArrayBytes<'_>,
         mask: &[u8],
         inner_type: &DataType,
@@ -227,7 +227,7 @@ impl OptionalCodecBound {
     }
 
     /// Create dense placeholders for an all-null chunk.
-    fn create_null_dense_data(
+    pub(super) fn create_null_dense_data(
         num_elements: usize,
         inner_type: &DataType,
     ) -> Result<ArrayBytes<'static>, CodecError> {
@@ -481,6 +481,25 @@ impl ArrayToBytesCodecTraits for OptionalCodecBound {
             }
             _ => Ok(BytesRepresentation::UnboundedSize),
         }
+    }
+
+    fn plan_decode<'a>(
+        self: Arc<Self>,
+        source: zarrs_codec::plan::ByteSource<'a>,
+        shape: &[NonZeroU64],
+        request: zarrs_codec::plan::DecodeRequest<'a>,
+        options: &CodecOptions,
+    ) -> Result<zarrs_codec::plan::Task<'a>, CodecError> {
+        self.plan_decode_optional(source, shape, request, options)
+    }
+
+    fn prepare_decode(
+        self: Arc<Self>,
+        source: zarrs_codec::plan::ByteSource<'static>,
+        shape: &[NonZeroU64],
+        options: &CodecOptions,
+    ) -> Result<zarrs_codec::plan::PrepareDecode, CodecError> {
+        self.prepare_decode_optional(source, shape, options)
     }
 }
 
