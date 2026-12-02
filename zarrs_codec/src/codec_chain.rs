@@ -1668,6 +1668,10 @@ impl ArrayToBytesCodecTraits for CodecChainBound {
         self.array_to_bytes.as_subchunking().map(|_| self as _)
     }
 
+    fn supports_ranged_whole_decode(&self) -> bool {
+        self.bytes_to_bytes.is_empty() && self.array_to_bytes.supports_ranged_whole_decode()
+    }
+
     fn encode<'a>(
         &self,
         mut bytes: ArrayBytes<'a>,
@@ -2951,5 +2955,149 @@ mod tests {
         // Mismatched a2a -> a2b data types or fill values fail.
         assert!(CodecChainBound::new(vec![a2a_u8.clone()], a2b_u16, vec![]).is_err());
         assert!(CodecChainBound::new(vec![a2a_u8], a2b_u8_fv1, vec![]).is_err());
+    }
+
+    #[test]
+    fn supports_ranged_whole_decode_forwarding() {
+        #[derive(Debug)]
+        struct RangedA2B {
+            data_type: DataType,
+            fill_value: FillValue,
+        }
+        impl ExtensionName for RangedA2B {
+            fn name(&self, _: ZarrVersion) -> Option<std::borrow::Cow<'static, str>> {
+                None
+            }
+        }
+        impl CodecTraits for RangedA2B {
+            fn configuration(
+                &self,
+                _: ZarrVersion,
+                _: &CodecMetadataOptions,
+            ) -> Option<Configuration> {
+                None
+            }
+        }
+        impl ArrayCodecTraits for RangedA2B {
+            fn as_any(&self) -> &dyn std::any::Any {
+                self
+            }
+            fn recommended_concurrency(
+                &self,
+                _: &[NonZeroU64],
+            ) -> Result<RecommendedConcurrency, CodecError> {
+                Ok(RecommendedConcurrency::new_maximum(1))
+            }
+            fn data_type(&self) -> &DataType {
+                &self.data_type
+            }
+            fn fill_value(&self) -> Option<&FillValue> {
+                Some(&self.fill_value)
+            }
+        }
+        impl ArrayToBytesCodecTraits for RangedA2B {
+            fn into_dyn(self: Arc<Self>) -> Arc<dyn ArrayToBytesCodecTraits> {
+                self
+            }
+            fn supports_ranged_whole_decode(&self) -> bool {
+                true
+            }
+            fn encoded_representation(
+                &self,
+                shape: &[NonZeroU64],
+            ) -> Result<BytesRepresentation, CodecError> {
+                Ok(BytesRepresentation::FixedSize(
+                    shape.iter().map(|d| d.get()).product(),
+                ))
+            }
+            fn encode<'a>(
+                &self,
+                bytes: ArrayBytes<'a>,
+                _: &[NonZeroU64],
+                _: &CodecOptions,
+                _: &ComputeResources,
+            ) -> Result<CowBytes<'a>, CodecError> {
+                Ok(bytes.into_fixed()?)
+            }
+            fn decode<'a>(
+                &self,
+                bytes: CowBytes<'a>,
+                _: &[NonZeroU64],
+                _: &CodecOptions,
+                _: &ComputeResources,
+            ) -> Result<ArrayBytes<'a>, CodecError> {
+                Ok(ArrayBytes::Fixed(bytes))
+            }
+        }
+
+        #[derive(Debug)]
+        struct IdentityB2B;
+        impl ExtensionName for IdentityB2B {
+            fn name(&self, _: ZarrVersion) -> Option<std::borrow::Cow<'static, str>> {
+                None
+            }
+        }
+        impl CodecTraits for IdentityB2B {
+            fn configuration(
+                &self,
+                _: ZarrVersion,
+                _: &CodecMetadataOptions,
+            ) -> Option<Configuration> {
+                None
+            }
+        }
+        impl BytesToBytesCodecTraits for IdentityB2B {
+            fn into_dyn(self: Arc<Self>) -> Arc<dyn BytesToBytesCodecTraits> {
+                self
+            }
+            fn recommended_concurrency(
+                &self,
+                _: &BytesRepresentation,
+            ) -> Result<RecommendedConcurrency, CodecError> {
+                Ok(RecommendedConcurrency::new_maximum(1))
+            }
+            fn encoded_representation(&self, repr: &BytesRepresentation) -> BytesRepresentation {
+                *repr
+            }
+            fn encode<'a>(
+                &self,
+                bytes: CowBytes<'a>,
+                _: &CodecOptions,
+                _: &ComputeResources,
+            ) -> Result<CowBytes<'a>, CodecError> {
+                Ok(bytes)
+            }
+            fn decode<'a>(
+                &self,
+                bytes: CowBytes<'a>,
+                _: &BytesRepresentation,
+                _: &CodecOptions,
+                _: &ComputeResources,
+            ) -> Result<CowBytes<'a>, CodecError> {
+                Ok(bytes)
+            }
+        }
+
+        let u8_dt = DataType::Fixed(Arc::new(TestU8));
+        let fv0 = FillValue::from(0u8);
+        let ranged_a2b = Arc::new(RangedA2B {
+            data_type: u8_dt.clone(),
+            fill_value: fv0.clone(),
+        });
+        let plain_a2b = Arc::new(RawA2B {
+            data_type: u8_dt,
+            fill_value: Some(fv0),
+        });
+
+        assert!(!plain_a2b.supports_ranged_whole_decode());
+        let plain_chain = CodecChainBound::new(vec![], plain_a2b, vec![]).unwrap();
+        assert!(!plain_chain.supports_ranged_whole_decode());
+
+        let ranged_chain = CodecChainBound::new(vec![], ranged_a2b.clone(), vec![]).unwrap();
+        assert!(ranged_chain.supports_ranged_whole_decode());
+
+        let wrapped_chain =
+            CodecChainBound::new(vec![], ranged_a2b, vec![Arc::new(IdentityB2B)]).unwrap();
+        assert!(!wrapped_chain.supports_ranged_whole_decode());
     }
 }

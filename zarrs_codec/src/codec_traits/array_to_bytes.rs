@@ -204,6 +204,15 @@ pub trait ArrayToBytesCodecTraits: ArrayCodecTraits + core::fmt::Debug {
         None
     }
 
+    /// Returns `true` if whole-chunk reads can benefit from ranged parallel decoding via
+    /// [`prepare_decode`](Self::prepare_decode) and [`plan_decode`](Self::plan_decode) on stores
+    /// that hint a ranged whole-read threshold.
+    ///
+    /// Defaults to `self.as_subchunking().is_some()`.
+    fn supports_ranged_whole_decode(&self) -> bool {
+        self.as_subchunking().is_some()
+    }
+
     /// Returns the size of the encoded representation given a size of the decoded representation.
     ///
     /// # Errors
