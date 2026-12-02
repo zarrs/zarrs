@@ -103,10 +103,6 @@ mod array_write_ops_array_cached;
 #[cfg(feature = "async")]
 mod async_array_read_ops_array_cached;
 #[cfg(feature = "async")]
-mod async_array_update_ops;
-#[cfg(feature = "async")]
-mod async_array_update_ops_array;
-#[cfg(feature = "async")]
 mod async_array_update_ops_array_cached;
 #[cfg(feature = "async")]
 mod async_array_write_ops_array_cached;
@@ -116,12 +112,12 @@ pub use array_ops::ArrayOps;
 #[cfg(feature = "async")]
 pub use array_read_ops::AsyncArrayReadOps;
 pub use array_read_ops::SyncArrayReadOps;
+#[cfg(feature = "async")]
+pub use array_update_ops::AsyncArrayUpdateOps;
 pub use array_update_ops::SyncArrayUpdateOps;
 #[cfg(feature = "async")]
 pub use array_write_ops::AsyncArrayWriteOps;
 pub use array_write_ops::SyncArrayWriteOps;
-#[cfg(feature = "async")]
-pub use async_array_update_ops::AsyncArrayUpdateOps;
 
 fn recommended_codec_concurrency(
     array: &impl ArrayOps,
