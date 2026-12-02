@@ -265,8 +265,7 @@ pub fn encode_or_erase<'a>(
             Outcome::write_op(WriteOp::Erase)
         });
     }
-    let encoded = codec.encode(bytes, shape, options, resources)?;
-    let payload = BytePayload::Single(encoded);
+    let payload = codec.encode_payload(bytes, shape, options, resources)?;
     Ok(if mode == PartialWriteMode::ReturnBytes {
         Outcome::Value(TaskValue::Payload(payload))
     } else {

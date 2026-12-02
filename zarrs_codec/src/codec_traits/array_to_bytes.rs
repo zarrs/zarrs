@@ -5,7 +5,7 @@ use zarrs_chunk_grid::{ArraySubset, ChunkGridCreateError};
 use zarrs_data_type::{DataType, FillValue};
 
 use crate::plan::EncodedSubchunk;
-use crate::stream::{IncrementalEncoder, StreamCapabilities};
+use crate::stream::{BytePayload, IncrementalEncoder, StreamCapabilities};
 use crate::{
     ArrayBytes, ArrayBytesTarget, ArrayCodecTraits, BytesDecodeInput, BytesRepresentation,
     ChunkGridDecoded, ChunkGridDecodedRef, CodecCreateError, CodecError, CodecOptions,
@@ -233,6 +233,25 @@ pub trait ArrayToBytesCodecTraits: ArrayCodecTraits + core::fmt::Debug {
         options: &CodecOptions,
         resources: &ComputeResources,
     ) -> Result<CowBytes<'a>, CodecError>;
+
+    /// Encode a chunk into a [`BytePayload`], avoiding flat concatenation copies for codecs that
+    /// produce multiple non-contiguous buffers (such as `sharding_indexed`).
+    ///
+    /// Defaults to wrapping [`encode`](Self::encode) in [`BytePayload::Single`].
+    ///
+    /// # Errors
+    /// Returns [`CodecError`] if a codec fails or `bytes` is incompatible with the decoded representation.
+    fn encode_payload<'a>(
+        &self,
+        bytes: ArrayBytes<'a>,
+        shape: &[NonZeroU64],
+        options: &CodecOptions,
+        resources: &ComputeResources,
+    ) -> Result<BytePayload<'a>, CodecError> {
+        Ok(BytePayload::Single(
+            self.encode(bytes, shape, options, resources)?,
+        ))
+    }
 
     /// Decode a chunk with the supplied compute resources.
     ///

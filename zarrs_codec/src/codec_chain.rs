@@ -750,19 +750,18 @@ impl CodecChainBound {
 
     /// Encode `bytes` from the decoded representation of array-to-array codec `index` (or of the
     /// array-to-bytes codec if `index == self.array_to_array.len()`) through the remainder of the
-    /// chain.
-    fn encode_from<'a>(
+    /// chain as a [`BytePayload`].
+    fn encode_payload_from<'a>(
         &self,
         index: usize,
         array_representations: &ArrayRepresentations,
         mut bytes: ArrayBytes<'a>,
         options: &CodecOptions,
         resources: &ComputeResources,
-    ) -> Result<CowBytes<'a>, CodecError> {
+    ) -> Result<BytePayload<'a>, CodecError> {
         let (shape, data_type) = &array_representations[index];
         bytes.validate(shape.iter().map(|v| v.get()).product(), data_type)?;
 
-        // array->array
         for (codec, (shape, _data_type)) in std::iter::zip(
             &self.array_to_array[index..],
             &array_representations[index..],
@@ -770,18 +769,20 @@ impl CodecChainBound {
             bytes = codec.encode(bytes, shape, options, resources)?;
         }
 
-        // array->bytes
         let inner_shape = &array_representations[self.array_to_array.len()].0;
+        if self.bytes_to_bytes.is_empty() {
+            return self
+                .array_to_bytes
+                .encode_payload(bytes, inner_shape, options, resources);
+        }
+
         let mut bytes = self
             .array_to_bytes
             .encode(bytes, inner_shape, options, resources)?;
-
-        // bytes->bytes
         for codec in &self.bytes_to_bytes {
             bytes = codec.encode(bytes, options, resources)?;
         }
-
-        Ok(bytes)
+        Ok(BytePayload::Single(bytes))
     }
 
     /// Emit [`WriteOp::Erase`] (or [`Outcome::done`] in [`PartialWriteMode::ReturnBytes`]) if
@@ -806,14 +807,13 @@ impl CodecChainBound {
                 Outcome::write_op(WriteOp::Erase)
             });
         }
-        let encoded = self.encode_from(
+        let payload = self.encode_payload_from(
             from_idx,
             array_representations,
             encoded_chunk,
             options,
             resources,
         )?;
-        let payload = BytePayload::Single(encoded);
         Ok(if mode == PartialWriteMode::ReturnBytes {
             Outcome::Value(TaskValue::Payload(payload))
         } else {
@@ -1700,6 +1700,42 @@ impl ArrayToBytesCodecTraits for CodecChainBound {
         }
 
         Ok(bytes)
+    }
+
+    fn encode_payload<'a>(
+        &self,
+        mut bytes: ArrayBytes<'a>,
+        shape: &[NonZeroU64],
+        options: &CodecOptions,
+        resources: &ComputeResources,
+    ) -> Result<BytePayload<'a>, CodecError> {
+        bytes.validate(shape.iter().map(|v| v.get()).product(), self.data_type())?;
+
+        let mut shape = ChunkShape::from(shape.to_vec());
+
+        // array->array
+        for codec in &self.array_to_array {
+            bytes = codec.encode(bytes, &shape, options, resources)?;
+            shape = codec.encoded_shape(&shape)?;
+        }
+
+        // array->bytes
+        if self.bytes_to_bytes.is_empty() {
+            return self
+                .array_to_bytes
+                .encode_payload(bytes, &shape, options, resources);
+        }
+
+        let mut bytes = self
+            .array_to_bytes
+            .encode(bytes, &shape, options, resources)?;
+
+        // bytes->bytes
+        for codec in &self.bytes_to_bytes {
+            bytes = codec.encode(bytes, options, resources)?;
+        }
+
+        Ok(BytePayload::Single(bytes))
     }
 
     fn decode<'a>(
@@ -3019,6 +3055,20 @@ mod tests {
             ) -> Result<CowBytes<'a>, CodecError> {
                 Ok(bytes.into_fixed()?)
             }
+            fn encode_payload<'a>(
+                &self,
+                bytes: ArrayBytes<'a>,
+                _: &[NonZeroU64],
+                _: &CodecOptions,
+                _: &ComputeResources,
+            ) -> Result<BytePayload<'a>, CodecError> {
+                let raw = bytes.into_fixed()?;
+                let mid = raw.len() / 2;
+                Ok(BytePayload::Vectored(vec![
+                    CowBytes::from(raw[..mid].to_vec()),
+                    CowBytes::from(raw[mid..].to_vec()),
+                ]))
+            }
             fn decode<'a>(
                 &self,
                 bytes: CowBytes<'a>,
@@ -3096,8 +3146,22 @@ mod tests {
         let ranged_chain = CodecChainBound::new(vec![], ranged_a2b.clone(), vec![]).unwrap();
         assert!(ranged_chain.supports_ranged_whole_decode());
 
+        let shape = [NonZeroU64::new(4).unwrap()];
+        let opts = CodecOptions::default();
+        let res = ComputeResources::new(1);
+        let payload = ranged_chain
+            .encode_payload(ArrayBytes::from(vec![1u8, 2, 3, 4]), &shape, &opts, &res)
+            .unwrap();
+        assert!(matches!(payload, BytePayload::Vectored(ref p) if p.len() == 2));
+        assert_eq!(payload.into_contiguous().as_ref(), &[1u8, 2, 3, 4]);
+
         let wrapped_chain =
             CodecChainBound::new(vec![], ranged_a2b, vec![Arc::new(IdentityB2B)]).unwrap();
         assert!(!wrapped_chain.supports_ranged_whole_decode());
+        let wrapped_payload = wrapped_chain
+            .encode_payload(ArrayBytes::from(vec![1u8, 2, 3, 4]), &shape, &opts, &res)
+            .unwrap();
+        assert!(matches!(wrapped_payload, BytePayload::Single(_)));
+        assert_eq!(wrapped_payload.into_contiguous().as_ref(), &[1u8, 2, 3, 4]);
     }
 }
