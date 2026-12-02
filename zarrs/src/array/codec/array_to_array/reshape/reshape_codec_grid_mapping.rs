@@ -501,6 +501,9 @@ pub(super) fn reshape_rectilinear_grid(
             source_grid.array_shape(),
         )));
     }
+    if source_shape == target_shape {
+        return Ok(Some(source_grid.clone()));
+    }
     let Some(intervals) = rectilinear_grid_to_intervals(source_shape, source_grid)? else {
         return Ok(None);
     };

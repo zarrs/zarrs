@@ -6,8 +6,12 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use walkdir::WalkDir;
+use zarrs::array::codec::array_to_array::cast_value::CastValueCodecConfiguration;
+use zarrs::array::codec::array_to_array::fixedscaleoffset::FixedScaleOffsetCodecConfiguration;
+use zarrs::array::codec::array_to_array::reshape::ReshapeShape;
 use zarrs::array::codec::{
-    BytesCodec, ShardingCodecBuilder, ShardingCodecOptions, ShardingIndexLocation,
+    BytesCodec, CastValueCodec, FixedScaleOffsetCodec, NumcodecsPackBitsCodec, ReshapeCodec,
+    ShardingCodecBuilder, ShardingCodecOptions, ShardingIndexLocation, SqueezeCodec,
     SubchunkWriteOrder,
 };
 use zarrs::array::storage_transformer::{
@@ -1840,6 +1844,65 @@ mod async_tests {
             }
         }
     }
+
+    #[cfg(feature = "transpose")]
+    #[tokio::test]
+    async fn async_chunk_writer_through_transpose_codec() {
+        use zarrs::array::codec::{TransposeCodec, TransposeOrder};
+
+        let dir = tempfile::tempdir().unwrap();
+        let sync_fs = Arc::new(FilesystemStore::new(dir.path()).unwrap());
+        let fs_store = Arc::new(SyncToAsyncStorageAdapter::new(sync_fs, TokioSpawnBlocking));
+        let mem_store = Arc::new(MemoryStore::default());
+        let resources = Resources::default();
+        let nz = |v: u64| NonZeroU64::new(v).unwrap();
+
+        let mut sharding = ShardingCodecBuilder::new(vec![nz(2), nz(4)], &data_type::uint16());
+        sharding.array_to_bytes_codec(Arc::new(BytesCodec::little()));
+        let mut builder = ArrayBuilder::new(vec![4, 8], vec![4, 8], data_type::uint16(), 0u16);
+        builder
+            .array_to_array_codecs(vec![Arc::new(TransposeCodec::new(
+                TransposeOrder::new(&[1, 0]).unwrap(),
+            ))])
+            .array_to_bytes_codec(sharding.build_arc());
+
+        let source = builder.build(mem_store, "/async_tr_src").unwrap();
+        let data: Vec<u16> = (1..=32).collect();
+        source
+            .async_store_chunk(&[0, 0], &data, &resources)
+            .await
+            .unwrap();
+
+        let target = builder.build(fs_store, "/async_tr_dst").unwrap();
+        let mut writer = target.async_chunk_writer(&[0, 0]).await.unwrap();
+        let sub00: Vec<u16> = source
+            .async_retrieve_subchunk(&[0, 0], &resources)
+            .await
+            .unwrap();
+        let sub01: Vec<u16> = source
+            .async_retrieve_subchunk(&[0, 1], &resources)
+            .await
+            .unwrap();
+        writer
+            .write_subchunks([([0u64, 0], sub00), ([0, 1], sub01)], &resources)
+            .await
+            .unwrap();
+        for idx in [[0, 2], [0, 3]] {
+            let enc = source
+                .async_retrieve_encoded_subchunk(&idx, &resources)
+                .await
+                .unwrap()
+                .unwrap();
+            writer.write_encoded_subchunk(&idx, &enc).await.unwrap();
+        }
+        writer.finish(&resources).await.unwrap();
+
+        let got: Vec<u16> = target
+            .async_retrieve_chunk(&[0, 0], &resources)
+            .await
+            .unwrap();
+        assert_eq!(got, data);
+    }
 }
 
 /// Format-private test codec whose [`zarrs_codec::stream::IncrementalEncoder`] does not support
@@ -2135,4 +2198,460 @@ fn sync_chunk_writer_write_encoded_subchunk_and_validation() {
         ))
     ));
     writer.abort().unwrap();
+}
+
+/// Custom array-to-array codec advertising `supports_partial_encode() == true` while returning
+/// `ArrayToArrayEncodePlan::Unmapped` from `plan_partial_encode_request`.
+#[derive(Debug)]
+struct UnmappedPartialA2ACodec;
+
+#[derive(Debug)]
+struct UnmappedPartialA2ACodecBound {
+    data_type: DataType,
+    fill_value: Option<FillValue>,
+}
+
+zarrs_plugin::impl_extension_aliases!(UnmappedPartialA2ACodec, v3: "zarrs.test.unmapped_a2a");
+
+impl CodecTraits for UnmappedPartialA2ACodec {
+    fn configuration(
+        &self,
+        _version: zarrs_plugin::ZarrVersion,
+        _options: &CodecMetadataOptions,
+    ) -> Option<Configuration> {
+        Some(Configuration::default())
+    }
+}
+
+impl zarrs_codec::UnboundArrayToArrayCodecTraits for UnmappedPartialA2ACodec {
+    fn into_dyn(self: Arc<Self>) -> Arc<dyn zarrs_codec::UnboundArrayToArrayCodecTraits> {
+        self
+    }
+
+    fn with_context(
+        &self,
+        data_type: DataType,
+        fill_value: Option<FillValue>,
+        _codec_specific_options: &CodecSpecificOptions,
+    ) -> Result<Arc<dyn zarrs_codec::ArrayToArrayCodecTraits>, CodecCreateError> {
+        Ok(Arc::new(UnmappedPartialA2ACodecBound {
+            data_type,
+            fill_value,
+        }))
+    }
+}
+
+impl zarrs_codec::ArrayCodecTraits for UnmappedPartialA2ACodecBound {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn data_type(&self) -> &DataType {
+        &self.data_type
+    }
+
+    fn fill_value(&self) -> Option<&FillValue> {
+        self.fill_value.as_ref()
+    }
+
+    fn recommended_concurrency(
+        &self,
+        _shape: &[NonZeroU64],
+    ) -> Result<RecommendedConcurrency, CodecError> {
+        Ok(RecommendedConcurrency::new_maximum(1))
+    }
+}
+
+impl zarrs_codec::ArrayToArrayCodecGeometryIdentityTraits for UnmappedPartialA2ACodecBound {}
+
+impl zarrs_codec::ArrayToArrayCodecTraits for UnmappedPartialA2ACodecBound {
+    fn into_dyn(self: Arc<Self>) -> Arc<dyn zarrs_codec::ArrayToArrayCodecTraits> {
+        self
+    }
+
+    fn encoded_data_type(&self) -> &DataType {
+        &self.data_type
+    }
+
+    fn encoded_fill_value(&self) -> Option<&FillValue> {
+        self.fill_value.as_ref()
+    }
+
+    fn encode<'a>(
+        &self,
+        bytes: ArrayBytes<'a>,
+        _shape: &[NonZeroU64],
+        _options: &CodecOptions,
+        _resources: &ComputeResources,
+    ) -> Result<ArrayBytes<'a>, CodecError> {
+        Ok(bytes)
+    }
+
+    fn decode<'a>(
+        &self,
+        bytes: ArrayBytes<'a>,
+        _shape: &[NonZeroU64],
+        _options: &CodecOptions,
+        _resources: &ComputeResources,
+    ) -> Result<ArrayBytes<'a>, CodecError> {
+        Ok(bytes)
+    }
+
+    fn supports_partial_encode(&self) -> bool {
+        true
+    }
+}
+
+#[cfg(feature = "transpose")]
+#[test]
+fn sync_chunk_writer_through_transpose_codec() {
+    use zarrs::array::codec::{TransposeCodec, TransposeOrder};
+
+    let dir = tempfile::tempdir().unwrap();
+    let fs_store = Arc::new(FilesystemStore::new(dir.path()).unwrap());
+    let mem_store = Arc::new(MemoryStore::default());
+    let resources = Resources::default();
+    let nz = |v: u64| NonZeroU64::new(v).unwrap();
+
+    // Array/chunk [4, 8] -> transpose [1, 0] -> [8, 4] -> sharding [2, 4] (encoded grid [4, 1],
+    // decoded subchunk grid [1, 4] with decoded subchunk shape [4, 2]).
+    let deterministic_opts = CodecSpecificOptions::default().with_option(
+        ShardingCodecOptions::default()
+            .with_subchunk_write_order(SubchunkWriteOrder::Lexicographic),
+    );
+    for location in [ShardingIndexLocation::End, ShardingIndexLocation::Start] {
+        let mut sharding = ShardingCodecBuilder::new(vec![nz(2), nz(4)], &data_type::uint16());
+        sharding
+            .index_location(location)
+            .array_to_bytes_codec(Arc::new(BytesCodec::little()));
+        let mut builder = ArrayBuilder::new(vec![4, 8], vec![4, 8], data_type::uint16(), 0u16);
+        builder
+            .array_to_array_codecs(vec![Arc::new(TransposeCodec::new(
+                TransposeOrder::new(&[1, 0]).unwrap(),
+            ))])
+            .array_to_bytes_codec(sharding.build_arc());
+
+        let ref_array = builder
+            .build(mem_store.clone(), &format!("/ref_tr_{location:?}"))
+            .unwrap()
+            .with_codec_specific_options(&deterministic_opts)
+            .unwrap();
+        let full_data: Vec<u16> = (1..=32).collect();
+        ref_array
+            .store_chunk(&[0, 0], &full_data, &resources)
+            .unwrap();
+        let ref_encoded = ref_array.retrieve_encoded_chunk(&[0, 0]).unwrap().unwrap();
+
+        // Following the encoder's subchunk_plan order produces byte-identical output to store_chunk
+        let encoder = ref_array
+            .codecs()
+            .with_context(
+                data_type::uint16(),
+                Some(FillValue::from(0u16)),
+                &deterministic_opts,
+            )
+            .unwrap()
+            .create_incremental_encoder(
+                &[nz(4), nz(8)],
+                zarrs_codec::stream::StreamCapabilities::default()
+                    .with_patch(zarrs_codec::stream::PatchSupport::Anywhere),
+                &CodecOptions::default(),
+            )
+            .unwrap()
+            .expect("transpose + sharding supports incremental encoding");
+        let plan = encoder.subchunk_plan().expect("subchunk plan available");
+        assert!(plan.ordered);
+        assert_eq!(plan.subchunks.len(), 4);
+
+        // 1. Buffered write following subchunk_plan -> byte-identical to store_chunk
+        let planned_array = builder
+            .build(mem_store.clone(), &format!("/plan_tr_{location:?}"))
+            .unwrap()
+            .with_codec_specific_options(&deterministic_opts)
+            .unwrap();
+        let mut writer = planned_array.chunk_writer(&[0, 0]).unwrap();
+        for sub in &plan.subchunks {
+            let sub_data: Vec<u16> = ref_array
+                .retrieve_array_subset(&sub.subset, &resources)
+                .unwrap();
+            writer
+                .write_subchunk(&sub.indices, sub_data, &resources)
+                .unwrap();
+        }
+        writer.finish(&resources).unwrap();
+        assert_eq!(
+            planned_array
+                .retrieve_encoded_chunk(&[0, 0])
+                .unwrap()
+                .unwrap(),
+            ref_encoded
+        );
+
+        // 2. Filesystem multipart mixing write_subchunks, write_subchunk, and write_encoded_subchunk
+        let fs_array = builder
+            .build(fs_store.clone(), &format!("/fs_tr_{location:?}"))
+            .unwrap();
+        let mut writer = fs_array.chunk_writer(&[0, 0]).unwrap();
+        let sub00: Vec<u16> = ref_array.retrieve_subchunk(&[0, 0], &resources).unwrap();
+        let sub01: Vec<u16> = ref_array.retrieve_subchunk(&[0, 1], &resources).unwrap();
+        writer
+            .write_subchunks([([0u64, 0], sub00), ([0, 1], sub01)], &resources)
+            .unwrap();
+        let enc02 = ref_array
+            .retrieve_encoded_subchunk(&[0, 2], &resources)
+            .unwrap()
+            .unwrap();
+        assert_eq!(enc02.shape(), &[nz(2), nz(4)]);
+        writer.write_encoded_subchunk(&[0, 2], &enc02).unwrap();
+        // Wrong shape ([4, 2] decoded shape instead of [2, 4] encoded shape) rejected
+        let bad_shape = EncodedSubchunk::new(enc02.bytes().clone(), vec![nz(4), nz(2)]);
+        assert!(writer.write_encoded_subchunk(&[0, 3], &bad_shape).is_err());
+        let sub03: Vec<u16> = ref_array.retrieve_subchunk(&[0, 3], &resources).unwrap();
+        writer.write_subchunk(&[0, 3], sub03, &resources).unwrap();
+        writer.finish(&resources).unwrap();
+
+        let got: Vec<u16> = fs_array.retrieve_chunk(&[0, 0], &resources).unwrap();
+        assert_eq!(got, full_data);
+
+        // 3. ElementOrder::F with TransposeCodec
+        let f_array = builder
+            .build(mem_store.clone(), &format!("/f_tr_{location:?}"))
+            .unwrap()
+            .with_element_order(ElementOrder::F);
+        let mut writer = f_array.chunk_writer(&[0, 0]).unwrap();
+        // Subchunk [0, 0] has decoded shape [4, 2]. In F-order: col 0 is [1, 9, 17, 25], col 1 is [2, 10, 18, 26].
+        writer
+            .write_subchunk(&[0, 0], vec![1u16, 9, 17, 25, 2, 10, 18, 26], &resources)
+            .unwrap();
+        writer.finish(&resources).unwrap();
+        let got_sub: Vec<u16> = f_array
+            .with_element_order(ElementOrder::C)
+            .retrieve_subchunk(&[0, 0], &resources)
+            .unwrap();
+        assert_eq!(got_sub, vec![1, 2, 9, 10, 17, 18, 25, 26]);
+    }
+}
+
+#[test]
+fn sync_chunk_writer_through_reshape_squeeze_value_codecs_and_rejections() {
+    let resources = Resources::default();
+    let store = Arc::new(MemoryStore::default());
+    let nz = |v: u64| NonZeroU64::new(v).unwrap();
+
+    // 1. Rectangular Reshape [2, 6] -> [12] with [3] subchunks
+    {
+        let mut builder = ArrayBuilder::new(vec![2, 6], vec![2, 6], data_type::uint16(), 0u16);
+        builder
+            .array_to_array_codecs(vec![Arc::new(ReshapeCodec::new(
+                ReshapeShape::new([nz(12).into()]).unwrap(),
+            ))])
+            .array_to_bytes_codec(
+                ShardingCodecBuilder::new(vec![nz(3)], &data_type::uint16()).build_arc(),
+            );
+        let ref_arr = builder.build(store.clone(), "/reshape_ref").unwrap();
+        let data: Vec<u16> = (1..=12).collect();
+        ref_arr.store_chunk(&[0, 0], &data, &resources).unwrap();
+
+        let arr = builder.build(store.clone(), "/reshape_inc").unwrap();
+        let mut writer = arr.chunk_writer(&[0, 0]).unwrap();
+        writer
+            .write_subchunks(
+                [([0u64, 0], vec![1u16, 2, 3]), ([0, 1], vec![4, 5, 6])],
+                &resources,
+            )
+            .unwrap();
+        let enc10 = ref_arr
+            .retrieve_encoded_subchunk(&[1, 0], &resources)
+            .unwrap()
+            .unwrap();
+        assert_eq!(enc10.shape(), &[nz(3)]);
+        writer.write_encoded_subchunk(&[1, 0], &enc10).unwrap();
+        writer
+            .write_subchunk(&[1, 1], vec![10u16, 11, 12], &resources)
+            .unwrap();
+        writer.finish(&resources).unwrap();
+        assert_eq!(
+            arr.retrieve_chunk::<Vec<u16>>(&[0, 0], &resources).unwrap(),
+            data
+        );
+    }
+
+    // 2. Squeeze [1, 4] -> [4] with [2] subchunks
+    {
+        let mut builder = ArrayBuilder::new(vec![1, 4], vec![1, 4], data_type::uint16(), 0u16);
+        builder
+            .array_to_array_codecs(vec![Arc::new(SqueezeCodec::new())])
+            .array_to_bytes_codec(
+                ShardingCodecBuilder::new(vec![nz(2)], &data_type::uint16()).build_arc(),
+            );
+        let ref_arr = builder.build(store.clone(), "/squeeze_ref").unwrap();
+        ref_arr
+            .store_chunk(&[0, 0], vec![10u16, 20, 30, 40], &resources)
+            .unwrap();
+
+        let arr = builder.build(store.clone(), "/squeeze_inc").unwrap();
+        let mut writer = arr.chunk_writer(&[0, 0]).unwrap();
+        let enc00 = ref_arr
+            .retrieve_encoded_subchunk(&[0, 0], &resources)
+            .unwrap()
+            .unwrap();
+        writer.write_encoded_subchunk(&[0, 0], &enc00).unwrap();
+        writer
+            .write_subchunk(&[0, 1], vec![30u16, 40], &resources)
+            .unwrap();
+        writer.finish(&resources).unwrap();
+        assert_eq!(
+            arr.retrieve_chunk::<Vec<u16>>(&[0, 0], &resources).unwrap(),
+            vec![10, 20, 30, 40]
+        );
+    }
+
+    // 3. CastValueCodec: int32 -> int16, including all-fill omission
+    {
+        let cast = Arc::new(
+            CastValueCodec::new_with_configuration(
+                &serde_json::from_str::<CastValueCodecConfiguration>(r#"{"data_type":"int16"}"#)
+                    .unwrap(),
+            )
+            .unwrap(),
+        );
+        let mock = Arc::new(MockMultipartStore::new(
+            WriteHints::default().with_multipart(
+                MultipartCapabilities::default()
+                    .with_supported(true)
+                    .with_patch(MultipartPatch::Anywhere),
+            ),
+        ));
+        let mut builder = ArrayBuilder::new(vec![4], vec![4], data_type::int32(), 0i32);
+        builder
+            .array_to_array_codecs(vec![cast])
+            .array_to_bytes_codec(
+                ShardingCodecBuilder::new(vec![nz(2)], &data_type::int16()).build_arc(),
+            );
+        let arr = builder.build(mock.clone(), "/cast_inc").unwrap();
+
+        // All-fill write opens 0 multipart uploads
+        let mut writer = arr.chunk_writer(&[0]).unwrap();
+        writer
+            .write_subchunk(&[0], vec![0i32, 0], &resources)
+            .unwrap();
+        writer.finish(&resources).unwrap();
+        assert_eq!(
+            mock.counters().set_multipart_calls.load(Ordering::SeqCst),
+            0
+        );
+
+        let mut writer = arr.chunk_writer(&[0]).unwrap();
+        writer
+            .write_subchunk(&[1], vec![-12i32, 345], &resources)
+            .unwrap();
+        writer.finish(&resources).unwrap();
+        assert_eq!(
+            arr.retrieve_chunk::<Vec<i32>>(&[0], &resources).unwrap(),
+            vec![0, 0, -12, 345]
+        );
+    }
+
+    // 4. FixedScaleOffsetCodec: float32 -> int16
+    {
+        let fso = Arc::new(
+            FixedScaleOffsetCodec::new_with_configuration(
+                &serde_json::from_str::<FixedScaleOffsetCodecConfiguration>(
+                    r#"{"offset":10.0,"scale":10.0,"dtype":"<f4","astype":"<i2"}"#,
+                )
+                .unwrap(),
+            )
+            .unwrap(),
+        );
+        let mut builder = ArrayBuilder::new(vec![4], vec![4], data_type::float32(), 10.0f32);
+        builder
+            .array_to_array_codecs(vec![fso])
+            .array_to_bytes_codec(
+                ShardingCodecBuilder::new(vec![nz(2)], &data_type::int16()).build_arc(),
+            );
+        let arr = builder.build(store.clone(), "/fso_inc").unwrap();
+        let mut writer = arr.chunk_writer(&[0]).unwrap();
+        writer
+            .write_subchunk(&[0], vec![12.5f32, 15.0], &resources)
+            .unwrap();
+        writer.finish(&resources).unwrap();
+        assert_eq!(
+            arr.retrieve_chunk::<Vec<f32>>(&[0], &resources).unwrap(),
+            vec![12.5, 15.0, 10.0, 10.0]
+        );
+    }
+
+    // 5. BitroundCodec (lossy rounding matches store_chunk)
+    #[cfg(feature = "bitround")]
+    {
+        use zarrs::array::codec::BitroundCodec;
+        let mut builder = ArrayBuilder::new(vec![4], vec![4], data_type::float32(), 0.0f32);
+        builder
+            .array_to_array_codecs(vec![Arc::new(BitroundCodec::new(5))])
+            .array_to_bytes_codec(
+                ShardingCodecBuilder::new(vec![nz(2)], &data_type::float32()).build_arc(),
+            );
+        let ref_arr = builder.build(store.clone(), "/br_ref").unwrap();
+        let data = vec![1.234_567_9f32, 2.345_678_8, 0.0, 0.0];
+        ref_arr.store_chunk(&[0], &data, &resources).unwrap();
+
+        let arr = builder.build(store.clone(), "/br_inc").unwrap();
+        let mut writer = arr.chunk_writer(&[0]).unwrap();
+        writer
+            .write_subchunk(&[0], vec![data[0], data[1]], &resources)
+            .unwrap();
+        writer.finish(&resources).unwrap();
+        assert_eq!(
+            arr.retrieve_chunk::<Vec<f32>>(&[0], &resources).unwrap(),
+            ref_arr
+                .retrieve_chunk::<Vec<f32>>(&[0], &resources)
+                .unwrap()
+        );
+    }
+
+    // 6. Rejections: non-rectangular reshape, numcodecs.packbits, and Unmapped partial encode
+    {
+        let mut non_rect = ArrayBuilder::new(vec![2, 6], vec![2, 6], data_type::uint16(), 0u16);
+        non_rect
+            .array_to_array_codecs(vec![Arc::new(ReshapeCodec::new(
+                ReshapeShape::new([nz(3).into(), nz(4).into()]).unwrap(),
+            ))])
+            .array_to_bytes_codec(
+                ShardingCodecBuilder::new(vec![nz(3), nz(1)], &data_type::uint16()).build_arc(),
+            );
+        let arr = non_rect.build(store.clone(), "/non_rect").unwrap();
+        assert!(matches!(
+            arr.chunk_writer(&[0, 0]),
+            Err(ArrayError::UnsupportedMethod(_))
+        ));
+
+        let mut packbits = ArrayBuilder::new(
+            vec![4, 3],
+            vec![4, 3],
+            data_type::bool(),
+            FillValue::from(false),
+        );
+        packbits
+            .array_to_array_codecs(vec![Arc::new(NumcodecsPackBitsCodec::new())])
+            .array_to_bytes_codec(
+                ShardingCodecBuilder::new(vec![nz(1)], &data_type::uint8()).build_arc(),
+            );
+        let arr = packbits.build(store.clone(), "/packbits").unwrap();
+        assert!(matches!(
+            arr.chunk_writer(&[0, 0]),
+            Err(ArrayError::UnsupportedMethod(_))
+        ));
+
+        let mut unmapped = ArrayBuilder::new(vec![4], vec![4], data_type::uint8(), 0u8);
+        unmapped
+            .array_to_array_codecs(vec![Arc::new(UnmappedPartialA2ACodec)])
+            .array_to_bytes_codec(
+                ShardingCodecBuilder::new(vec![nz(2)], &data_type::uint8()).build_arc(),
+            );
+        let arr = unmapped.build(store, "/unmapped").unwrap();
+        assert!(matches!(
+            arr.chunk_writer(&[0]),
+            Err(ArrayError::UnsupportedMethod(_))
+        ));
+    }
 }

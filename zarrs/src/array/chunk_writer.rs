@@ -701,8 +701,8 @@ impl<TStorage: ?Sized + SyncWritableStorageTraits + 'static> Array<TStorage> {
     /// Returns an [`ArrayError`] if:
     /// - `chunk_indices` is invalid or out of bounds,
     /// - the array's codec chain does not support incremental chunk writing (for example,
-    ///   non-sharded arrays or sharded arrays with outer array-to-array or bytes-to-bytes codecs),
-    ///   or
+    ///   non-sharded arrays, sharded arrays with outer bytes-to-bytes codecs, or outer
+    ///   array-to-array codecs without rectangular partial-encode subchunk mappings), or
     /// - storage transformer initialisation fails.
     pub fn chunk_writer(&self, chunk_indices: &[u64]) -> Result<SyncChunkWriter, ArrayError> {
         validate_chunk_indices(self, chunk_indices)?;
@@ -1088,8 +1088,8 @@ impl<TStorage: ?Sized + AsyncWritableStorageTraits + 'static> Array<TStorage> {
     /// Returns an [`ArrayError`] if:
     /// - `chunk_indices` is invalid or out of bounds,
     /// - the array's codec chain does not support incremental chunk writing (for example,
-    ///   non-sharded arrays or sharded arrays with outer array-to-array or bytes-to-bytes codecs),
-    ///   or
+    ///   non-sharded arrays, sharded arrays with outer bytes-to-bytes codecs, or outer
+    ///   array-to-array codecs without rectangular partial-encode subchunk mappings), or
     /// - storage transformer initialisation fails.
     pub async fn async_chunk_writer(
         &self,

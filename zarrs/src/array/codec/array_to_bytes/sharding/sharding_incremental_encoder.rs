@@ -731,7 +731,7 @@ mod tests {
                 .is_some()
         );
 
-        // With array-to-array codec -> None
+        // With rectangular array-to-array codec -> Some
         let a2a_chain = CodecChain::new(
             vec![Arc::new(crate::array::codec::ReshapeCodec::new(
                 crate::metadata_ext::codec::reshape::ReshapeShape::new(vec![
@@ -752,6 +752,52 @@ mod tests {
         assert!(
             a2a_chain
                 .create_incremental_encoder(&shard_shape, caps, &options)
+                .unwrap()
+                .is_some()
+        );
+
+        // With non-rectangular array-to-array reshape ([2, 6] -> [3, 4] with [3, 1] subchunks) -> None
+        let non_rect_sharding =
+            ShardingCodecBuilder::new(vec![nz(3), nz(1)], &data_type::uint8()).build_arc();
+        let non_rect_chain = CodecChain::new(
+            vec![Arc::new(crate::array::codec::ReshapeCodec::new(
+                crate::metadata_ext::codec::reshape::ReshapeShape::new(vec![
+                    crate::metadata_ext::codec::reshape::ReshapeDim::Size(nz(3)),
+                    crate::metadata_ext::codec::reshape::ReshapeDim::Size(nz(4)),
+                ])
+                .unwrap(),
+            ))],
+            non_rect_sharding,
+            vec![],
+        )
+        .with_context(
+            data_type::uint8(),
+            Some(FillValue::from(0u8)),
+            &CodecSpecificOptions::default(),
+        )
+        .unwrap();
+        assert!(
+            non_rect_chain
+                .create_incremental_encoder(&[nz(2), nz(6)], caps, &options)
+                .unwrap()
+                .is_none()
+        );
+
+        // With non-invertible array-to-array codec (numcodecs.packbits) -> None
+        let packbits_chain = CodecChain::new(
+            vec![Arc::new(crate::array::codec::NumcodecsPackBitsCodec::new())],
+            ShardingCodecBuilder::new(vec![nz(1)], &data_type::uint8()).build_arc(),
+            vec![],
+        )
+        .with_context(
+            data_type::bool(),
+            Some(FillValue::from(false)),
+            &CodecSpecificOptions::default(),
+        )
+        .unwrap();
+        assert!(
+            packbits_chain
+                .create_incremental_encoder(&[nz(4), nz(3)], caps, &options)
                 .unwrap()
                 .is_none()
         );

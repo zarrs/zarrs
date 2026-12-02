@@ -6,7 +6,7 @@ use std::sync::Arc;
 use zarrs_byte_range::{ByteRange, InvalidByteRangeError};
 use zarrs_chunk_grid::{
     ArrayIndices, ArraySubset, ChunkGrid, ChunkGridCreateError, ChunkGridTraits,
-    IncompatibleDimensionError, IncompatibleDimensionalityError,
+    IncompatibleDimensionError, IncompatibleDimensionalityError, ravel_indices, unravel_index,
 };
 use zarrs_data_type::{DataType, FillValue};
 use zarrs_metadata::v3::MetadataV3;
@@ -20,7 +20,9 @@ use crate::plan::{
     PreparedDecoder, Reads, StepHint, Task, TaskTarget, TaskValue, WriteOp, place_fill_value,
     plan_decode_whole, plan_partial_encode_whole, whole_chunk_hint,
 };
-use crate::stream::{BytePayload, IncrementalEncoder, StreamCapabilities};
+use crate::stream::{
+    BytePayload, IncrementalEncoder, PlannedSubchunk, StreamCapabilities, StreamEnd, SubchunkPlan,
+};
 use crate::{
     ArrayBytes, ArrayBytesTarget, ArrayCodecTraits, ArrayToArrayCodecTraits,
     ArrayToBytesCodecSubchunkingTraits, ArrayToBytesCodecTraits, BytesDecodeInput,
@@ -1825,12 +1827,102 @@ impl ArrayToBytesCodecTraits for CodecChainBound {
         capabilities: StreamCapabilities,
         options: &CodecOptions,
     ) -> Result<Option<Box<dyn IncrementalEncoder>>, CodecError> {
-        if !self.array_to_array.is_empty() || !self.bytes_to_bytes.is_empty() {
+        if !self.bytes_to_bytes.is_empty() {
             return Ok(None);
         }
-        self.array_to_bytes
-            .clone()
-            .create_incremental_encoder(shape, capabilities, options)
+        if self.array_to_array.is_empty() {
+            return self.array_to_bytes.clone().create_incremental_encoder(
+                shape,
+                capabilities,
+                options,
+            );
+        }
+        if !self
+            .array_to_array
+            .iter()
+            .all(|codec| codec.supports_partial_encode())
+        {
+            return Ok(None);
+        }
+        let Some(subchunking) = self.array_to_bytes.as_subchunking() else {
+            return Ok(None);
+        };
+
+        let mut shapes = Vec::with_capacity(self.array_to_array.len() + 1);
+        shapes.push(shape.to_vec());
+        for codec in &self.array_to_array {
+            let cur_shape = shapes.last().expect("shapes is non-empty");
+            shapes.push(codec.encoded_shape(cur_shape)?);
+        }
+        let inner_shape = shapes.last().expect("shapes is non-empty");
+
+        let inner_chunk_grid = ChunkGrid::new(SingleChunkGrid::new(inner_shape));
+        let encoded_grids = subchunking
+            .decoded_subchunk_grids(ChunkGridDecodedRef::Array(&inner_chunk_grid))
+            .map_err(|err| CodecError::Other(err.to_string()))?;
+        let Some(ChunkGridDecoded::Array(encoded_grid)) = encoded_grids.into_iter().next() else {
+            return Ok(None);
+        };
+
+        let mut decoded_grid = encoded_grid.clone();
+        for (codec, cur_shape) in self
+            .array_to_array
+            .iter()
+            .rev()
+            .zip(shapes.iter().rev().skip(1))
+        {
+            let Some(next) = codec.decoded_local_subchunk_grid(cur_shape, &decoded_grid)? else {
+                return Ok(None);
+            };
+            decoded_grid = next;
+        }
+
+        // Probe the first subchunk with the partial-encode planner so codecs returning
+        // `Unmapped` or non-rectangular subsets are rejected up front.
+        let probe_indices = vec![0u64; decoded_grid.dimensionality()];
+        if let Some(probe_subset) = decoded_grid.subset(&probe_indices)? {
+            let mut cur_subset = probe_subset;
+            for (codec, cur_shape) in self.array_to_array.iter().zip(&shapes) {
+                let Some(next_subset) = codec.encoded_subset(cur_shape, &cur_subset)? else {
+                    return Ok(None);
+                };
+                match codec
+                    .plan_partial_encode_request(cur_shape, PlanIndexer::Subset(cur_subset))?
+                {
+                    ArrayToArrayEncodePlan::PassThrough(encoded_indexer)
+                    | ArrayToArrayEncodePlan::Transform {
+                        encoded_indexer, ..
+                    } => {
+                        if !indexer_matches_subset(&encoded_indexer, &next_subset) {
+                            return Ok(None);
+                        }
+                    }
+                    ArrayToArrayEncodePlan::Unmapped(_) => return Ok(None),
+                }
+                cur_subset = next_subset;
+            }
+            if encoded_grid.exact_chunk_indices(&cur_subset)?.is_none() {
+                return Ok(None);
+            }
+        }
+
+        let Some(inner) = self.array_to_bytes.clone().create_incremental_encoder(
+            inner_shape,
+            capabilities,
+            options,
+        )?
+        else {
+            return Ok(None);
+        };
+
+        Ok(Some(Box::new(ArrayToArrayIncrementalEncoder {
+            array_to_array: self.array_to_array.clone(),
+            shapes,
+            decoded_grid,
+            encoded_grid,
+            options: *options,
+            inner,
+        })))
     }
 
     fn plan_decode<'a>(
@@ -2381,6 +2473,173 @@ impl ArrayCodecTraits for CodecChainBound {
         );
 
         Ok(recommended_concurrency)
+    }
+}
+
+/// Incremental encoder adapter that maps decoded subchunk indices and bytes through outer
+/// array-to-array codecs before delegating to an inner subchunking [`IncrementalEncoder`].
+#[derive(Debug)]
+struct ArrayToArrayIncrementalEncoder {
+    array_to_array: Vec<Arc<dyn ArrayToArrayCodecTraits>>,
+    shapes: Vec<ChunkShape>,
+    decoded_grid: ChunkGrid,
+    encoded_grid: ChunkGrid,
+    options: CodecOptions,
+    inner: Box<dyn IncrementalEncoder>,
+}
+
+impl ArrayToArrayIncrementalEncoder {
+    fn decoded_subset(&self, subchunk_indices: &[u64]) -> Result<ArraySubset, CodecError> {
+        self.decoded_grid.subset(subchunk_indices)?.ok_or_else(|| {
+            CodecError::Other(format!(
+                "subchunk indices {subchunk_indices:?} are out of bounds for subchunk grid {:?}",
+                self.decoded_grid.grid_shape()
+            ))
+        })
+    }
+
+    fn map_decoded_indices(
+        &self,
+        subchunk_indices: &[u64],
+    ) -> Result<(ArraySubset, ArrayIndices), CodecError> {
+        let decoded_subset = self.decoded_subset(subchunk_indices)?;
+        let mut cur_subset = decoded_subset.clone();
+        for (codec, cur_shape) in self.array_to_array.iter().zip(&self.shapes) {
+            let Some(next_subset) = codec.encoded_subset(cur_shape, &cur_subset)? else {
+                return Err(CodecError::UnsupportedEncodedSubchunk);
+            };
+            cur_subset = next_subset;
+        }
+        let Some(encoded_indices) = self.encoded_grid.exact_chunk_indices(&cur_subset)? else {
+            return Err(CodecError::UnsupportedEncodedSubchunk);
+        };
+        Ok((decoded_subset, encoded_indices))
+    }
+}
+
+impl IncrementalEncoder for ArrayToArrayIncrementalEncoder {
+    fn prefix(&self) -> Option<BytePayload<'static>> {
+        self.inner.prefix()
+    }
+
+    fn part_alignment(&self) -> u64 {
+        self.inner.part_alignment()
+    }
+
+    fn subchunk_shape(&self, subchunk_indices: &[u64]) -> Result<ChunkShape, CodecError> {
+        let subset = self.decoded_subset(subchunk_indices)?;
+        subset.chunk_shape().ok_or_else(|| {
+            CodecError::Other(format!(
+                "subchunk indices {subchunk_indices:?} correspond to an empty subchunk"
+            ))
+        })
+    }
+
+    fn subchunk_plan(&self) -> Option<SubchunkPlan> {
+        let inner_plan = self.inner.subchunk_plan()?;
+        let num_subchunks = self
+            .decoded_grid
+            .grid_shape()
+            .iter()
+            .try_fold(1usize, |acc, &d| acc.checked_mul(usize::try_from(d).ok()?))?;
+        let mut by_encoded: Vec<Option<PlannedSubchunk>> = vec![None; num_subchunks];
+        for linear in 0..num_subchunks {
+            let decoded_indices = unravel_index(linear as u64, self.decoded_grid.grid_shape())?;
+            let (decoded_subset, encoded_indices) =
+                self.map_decoded_indices(&decoded_indices).ok()?;
+            let enc_linear = ravel_indices(&encoded_indices, self.encoded_grid.grid_shape())?;
+            let enc_slot = usize::try_from(enc_linear).ok()?;
+            *by_encoded.get_mut(enc_slot)? = Some(PlannedSubchunk {
+                indices: decoded_indices,
+                subset: decoded_subset,
+            });
+        }
+        let mut decoded_subchunks = Vec::with_capacity(inner_plan.subchunks.len());
+        for enc_planned in inner_plan.subchunks {
+            let enc_linear = ravel_indices(&enc_planned.indices, self.encoded_grid.grid_shape())?;
+            let enc_slot = usize::try_from(enc_linear).ok()?;
+            let decoded = by_encoded.get_mut(enc_slot)?.take()?;
+            decoded_subchunks.push(decoded);
+        }
+        Some(SubchunkPlan::new(decoded_subchunks, inner_plan.ordered))
+    }
+
+    fn recommended_subchunk_concurrency(&self) -> Result<RecommendedConcurrency, CodecError> {
+        self.inner.recommended_subchunk_concurrency()
+    }
+
+    fn encode_subchunk(
+        &self,
+        subchunk_indices: &[u64],
+        bytes: ArrayBytes<'_>,
+        resources: &ComputeResources,
+    ) -> Result<Option<BytePayload<'static>>, CodecError> {
+        let decoded_subset = self.decoded_subset(subchunk_indices)?;
+        bytes.validate(
+            decoded_subset.num_elements(),
+            self.array_to_array[0].data_type(),
+        )?;
+
+        let mut cur_subset = decoded_subset;
+        let mut cur_bytes = bytes;
+        for (codec, cur_shape) in self.array_to_array.iter().zip(&self.shapes) {
+            let Some(next_subset) = codec.encoded_subset(cur_shape, &cur_subset)? else {
+                return Err(CodecError::UnsupportedEncodedSubchunk);
+            };
+            match codec.plan_partial_encode_request(cur_shape, PlanIndexer::Subset(cur_subset))? {
+                ArrayToArrayEncodePlan::PassThrough(encoded_indexer) => {
+                    if !indexer_matches_subset(&encoded_indexer, &next_subset) {
+                        return Err(CodecError::UnsupportedEncodedSubchunk);
+                    }
+                }
+                ArrayToArrayEncodePlan::Transform {
+                    encoded_indexer,
+                    fragment_shape,
+                } => {
+                    if !indexer_matches_subset(&encoded_indexer, &next_subset) {
+                        return Err(CodecError::UnsupportedEncodedSubchunk);
+                    }
+                    cur_bytes =
+                        codec.encode(cur_bytes, &fragment_shape, &self.options, resources)?;
+                }
+                ArrayToArrayEncodePlan::Unmapped(_) => {
+                    return Err(CodecError::UnsupportedEncodedSubchunk);
+                }
+            }
+            cur_subset = next_subset;
+        }
+
+        let Some(encoded_indices) = self.encoded_grid.exact_chunk_indices(&cur_subset)? else {
+            return Err(CodecError::UnsupportedEncodedSubchunk);
+        };
+        self.inner
+            .encode_subchunk(&encoded_indices, cur_bytes, resources)
+    }
+
+    fn validate_encoded_subchunk(
+        &self,
+        subchunk_indices: &[u64],
+        encoded: &EncodedSubchunk,
+    ) -> Result<(), CodecError> {
+        let (_decoded_subset, encoded_indices) = self.map_decoded_indices(subchunk_indices)?;
+        self.inner
+            .validate_encoded_subchunk(&encoded_indices, encoded)
+    }
+
+    fn record_subchunk(
+        &mut self,
+        subchunk_indices: &[u64],
+        span: Option<(u64, u64)>,
+    ) -> Result<(), CodecError> {
+        let (_decoded_subset, encoded_indices) = self.map_decoded_indices(subchunk_indices)?;
+        self.inner.record_subchunk(&encoded_indices, span)
+    }
+
+    fn finish(
+        self: Box<Self>,
+        resources: &ComputeResources,
+    ) -> Result<StreamEnd<'static>, CodecError> {
+        self.inner.finish(resources)
     }
 }
 
