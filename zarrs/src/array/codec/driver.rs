@@ -264,7 +264,7 @@ fn inferred_full_read_size(ranges: &[ByteRange], raw: &[CowBytes<'_>]) -> Option
 }
 
 /// Convert a codec [`BytePayload`] into a storage [`WritePayload`] without copying.
-fn byte_payload_to_write_payload(payload: BytePayload<'_>) -> WritePayload<'_> {
+pub(crate) fn byte_payload_to_write_payload(payload: BytePayload<'_>) -> WritePayload<'_> {
     match payload {
         BytePayload::Single(bytes) => WritePayload::Single(bytes),
         BytePayload::Vectored(parts) => WritePayload::Vectored(parts),

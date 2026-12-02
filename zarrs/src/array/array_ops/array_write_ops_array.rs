@@ -342,9 +342,16 @@ impl<TStorage: ?Sized + AsyncWritableStorageTraits + 'static> Array<TStorage> {
         } else {
             let chunk_encoded = self
                 .codecs_bound()
-                .encode(chunk_bytes, &chunk_shape, options, resources.compute())
+                .encode_payload(chunk_bytes, &chunk_shape, options, resources.compute())
                 .map_err(ArrayError::CodecError)?;
-            unsafe { self.async_store_encoded_chunk(chunk_indices, chunk_encoded) }.await?;
+            let chunk_key = self.chunk_key(chunk_indices)?;
+            let storage_transformer = self.async_writable_storage().await?;
+            storage_transformer
+                .set_payload(
+                    &chunk_key,
+                    crate::array::codec::driver::byte_payload_to_write_payload(chunk_encoded),
+                )
+                .await?;
         }
         Ok(())
     }

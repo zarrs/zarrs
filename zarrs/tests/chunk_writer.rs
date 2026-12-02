@@ -715,6 +715,7 @@ fn sync_chunk_writer_all_fill_zero_multipart_and_erases_existing() {
             .unwrap();
         let expected = ref_array.retrieve_encoded_chunk(&[0, 0]).unwrap().unwrap();
 
+        let set_payload_before = store.counters().set_payload_calls.load(Ordering::SeqCst);
         let mut writer = store_empty_array.chunk_writer(&[0, 0]).unwrap();
         writer
             .write_subchunk(&[0, 0], vec![7u16; 4], &resources)
@@ -724,7 +725,10 @@ fn sync_chunk_writer_all_fill_zero_multipart_and_erases_existing() {
             store.counters().set_multipart_calls.load(Ordering::SeqCst),
             0
         );
-        assert_eq!(store.counters().set_payload_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            store.counters().set_payload_calls.load(Ordering::SeqCst) - set_payload_before,
+            1
+        );
         let actual = store_empty_array
             .retrieve_encoded_chunk(&[0, 0])
             .unwrap()

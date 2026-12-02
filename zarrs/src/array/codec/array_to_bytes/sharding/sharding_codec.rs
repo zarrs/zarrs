@@ -29,6 +29,7 @@ use crate::array::{
     ArrayBytes, ArraySubset, BytesRepresentation, ChunkGrid, ChunkShape, ChunkShapeTraits,
     CodecChainBound, CowBytes, DataType, FillValue, transmute_to_bytes_vec, unravel_index,
 };
+use zarrs_codec::stream::BytePayload;
 use zarrs_codec::{
     ArrayBytesTarget, ArrayCodecTraits, ArrayToBytesCodecSubchunkingTraits,
     ArrayToBytesCodecTraits, BytesDecodeInput, ChunkGridDecoded, ChunkGridDecodedRef,
@@ -597,6 +598,49 @@ impl ArrayToBytesCodecTraits for ShardingCodecBound {
         Ok(CowBytes::from(bytes))
     }
 
+    fn encode_payload<'a>(
+        &self,
+        bytes: ArrayBytes<'a>,
+        shape: &[NonZeroU64],
+        options: &CodecOptions,
+        resources: &ComputeResources,
+    ) -> Result<BytePayload<'a>, CodecError> {
+        let data_type = self.data_type();
+        bytes.validate(shape.num_elements_u64(), data_type)?;
+
+        let chunk_bytes_representation = self
+            .inner_codecs
+            .encoded_representation(&self.subchunk_shape)?;
+
+        match chunk_bytes_representation {
+            BytesRepresentation::BoundedSize(size) | BytesRepresentation::FixedSize(size)
+                if matches!(
+                    self.options.subchunk_write_order(),
+                    SubchunkWriteOrder::Unordered
+                ) =>
+            {
+                let encoded = self.encode_bounded(
+                    &bytes,
+                    shape,
+                    &self.subchunk_shape,
+                    size,
+                    options,
+                    resources,
+                )?;
+                Ok(BytePayload::Single(CowBytes::from(encoded)))
+            }
+            BytesRepresentation::BoundedSize(_)
+            | BytesRepresentation::FixedSize(_)
+            | BytesRepresentation::UnboundedSize => self.encode_vectored_payload(
+                &bytes,
+                shape,
+                &self.subchunk_shape,
+                options,
+                resources,
+            ),
+        }
+    }
+
     fn decode<'a>(
         &self,
         encoded_shard: CowBytes<'a>,
@@ -1074,6 +1118,147 @@ impl ShardingCodecBound {
         self.encode_subchunk_bytes(bytes, &chunk_shape, options_inner, resources_inner)
             .map(|opt| opt.map(|encoded| (chunk_index, encoded.into_bytes())))
             .transpose()
+    }
+
+    /// Encode an inner subchunk into a [`BytePayload`], returning `None` if it equals the fill value.
+    fn encode_inner_payload_by_chunk_index(
+        &self,
+        chunk_index: usize,
+        decoded_value: &ArrayBytes,
+        subchunk_grid: &RegularBoundedChunkGrid,
+        options_inner: &CodecOptions,
+        resources_inner: &ComputeResources,
+    ) -> Option<Result<(usize, BytePayload<'static>), CodecError>> {
+        let data_type = self.inner_codecs.data_type();
+        let chunk_subset = subchunk_subset(subchunk_grid, chunk_index);
+
+        let bytes = match decoded_value.extract_array_subset(
+            &chunk_subset,
+            subchunk_grid.array_shape(),
+            data_type,
+        ) {
+            Ok(bytes) => bytes,
+            Err(err) => return Some(Err(err)),
+        };
+
+        if bytes.is_fill_value(&self.fill_value) {
+            return None;
+        }
+        let chunk_shape = chunk_subset.chunk_shape().expect("nonempty subchunk");
+        Some(
+            self.inner_codecs
+                .encode_payload(bytes, &chunk_shape, options_inner, resources_inner)
+                .map(|payload| (chunk_index, payload.into_static())),
+        )
+    }
+
+    /// Encode subchunks in parallel and return a vectored [`BytePayload`] containing the subchunk
+    /// buffers and encoded shard index without allocating or copying into a flat shard buffer.
+    fn encode_vectored_payload(
+        &self,
+        decoded_value: &ArrayBytes,
+        shard_shape: &[NonZeroU64],
+        subchunk_shape: &[NonZeroU64],
+        options: &CodecOptions,
+        resources: &ComputeResources,
+    ) -> Result<BytePayload<'static>, CodecError> {
+        let layout = self.encode_layout(shard_shape, subchunk_shape)?;
+        let index_encoded_size = layout.index_encoded_size;
+        let n_chunks = layout.num_chunks;
+        let subchunk_grid = layout.subchunk_grid;
+
+        let (shard_concurrent_limit, resources_inner) = split_compute_resources(
+            resources,
+            &self.recommended_concurrency(shard_shape)?,
+            &self.inner_codecs.recommended_concurrency(subchunk_shape)?,
+        );
+
+        let encoded_chunks: Vec<(usize, BytePayload<'static>)> =
+            match self.options.subchunk_write_order() {
+                SubchunkWriteOrder::C
+                | SubchunkWriteOrder::Lexicographic
+                | SubchunkWriteOrder::Unordered => (0..n_chunks)
+                    .concurrent_limit(shard_concurrent_limit)
+                    .filter_map(|chunk_index| {
+                        self.encode_inner_payload_by_chunk_index(
+                            chunk_index,
+                            decoded_value,
+                            &subchunk_grid,
+                            options,
+                            &resources_inner,
+                        )
+                    })
+                    .collect::<Result<Vec<_>, _>>()?,
+                order @ (SubchunkWriteOrder::Colexicographic | SubchunkWriteOrder::Morton) => {
+                    subchunk_order_iterator(order, n_chunks, &subchunk_grid)
+                        .concurrent_limit(shard_concurrent_limit)
+                        .filter_map(|chunk_index| {
+                            self.encode_inner_payload_by_chunk_index(
+                                chunk_index,
+                                decoded_value,
+                                &subchunk_grid,
+                                options,
+                                &resources_inner,
+                            )
+                        })
+                        .collect::<Result<Vec<_>, _>>()?
+                }
+            };
+
+        let mut shard_index = vec![u64::MAX; layout.index_shape.num_elements_usize()];
+        let mut offset = match self.index_location {
+            ShardingIndexLocation::Start => index_encoded_size,
+            ShardingIndexLocation::End => 0,
+        };
+
+        let mut total_parts = 1usize;
+        for (chunk_index, payload) in &encoded_chunks {
+            let chunk_len = u64::try_from(payload.len()).unwrap();
+            shard_index[chunk_index * 2] = offset;
+            shard_index[chunk_index * 2 + 1] = chunk_len;
+            offset += chunk_len;
+            total_parts += match payload {
+                BytePayload::Single(_) => 1,
+                BytePayload::Vectored(inner) => inner.len(),
+            };
+        }
+
+        let encoded_array_index =
+            self.encode_shard_index(shard_index, &layout.index_shape, options, resources)?;
+
+        if encoded_chunks.is_empty() {
+            return Ok(BytePayload::Single(encoded_array_index));
+        }
+
+        let mut parts: Vec<CowBytes<'static>> = Vec::with_capacity(total_parts);
+        let trailing_index = match self.index_location {
+            ShardingIndexLocation::Start => {
+                parts.push(encoded_array_index);
+                None
+            }
+            ShardingIndexLocation::End => Some(encoded_array_index),
+        };
+        for (_, payload) in encoded_chunks {
+            match payload {
+                BytePayload::Single(b) => {
+                    if !b.is_empty() {
+                        parts.push(b);
+                    }
+                }
+                BytePayload::Vectored(inner) => {
+                    parts.extend(inner.into_iter().filter(|b| !b.is_empty()));
+                }
+            }
+        }
+        if let Some(encoded_array_index) = trailing_index {
+            parts.push(encoded_array_index);
+        }
+
+        if parts.len() == 1 {
+            Ok(BytePayload::Single(parts.pop().unwrap_or_default()))
+        } else {
+            Ok(BytePayload::Vectored(parts))
+        }
     }
 
     /// Preallocate shard, encode and write chunks (in parallel), then truncate shard
