@@ -310,13 +310,11 @@ impl ArrayToArrayCodecTraits for SqueezeCodecBound {
         shape: &[NonZeroU64],
         mut request: zarrs_codec::plan::DecodeRequest<'a>,
     ) -> Result<zarrs_codec::plan::ArrayToArrayDecodePlan<'a>, CodecError> {
-        use zarrs_codec::plan::{ArrayToArrayDecodePlan, DecodeRequest, PlanIndexer, TaskTarget};
+        use zarrs_codec::plan::{ArrayToArrayDecodePlan, DecodeRequest, PlanIndexer};
 
         if let Some(subset) = request.indexer.as_array_subset() {
             let squeezed = super::get_squeezed_array_subset(subset, shape)?;
-            if let TaskTarget::Into(ref mut target) = request.target {
-                let _ = target.reshape_in_place(squeezed.shape());
-            }
+            let _ = request.target.reshape_in_place(squeezed.shape());
             Ok(ArrayToArrayDecodePlan::PassThrough(DecodeRequest {
                 indexer: PlanIndexer::Subset(squeezed),
                 target: request.target,

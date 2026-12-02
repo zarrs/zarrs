@@ -5,7 +5,7 @@ use std::sync::Arc;
 use smallvec::SmallVec;
 use zarrs_codec::plan::{
     ByteSource, DecodeRequest, Outcome, PartialEncodeRequest, PartialWriteMode, Reads, StepHint,
-    Task, TaskTarget, TaskValue, WriteOp, place_fill_value, plan_decode_whole,
+    Task, TaskValue, WriteOp, place_decoded, place_fill_value, plan_decode_whole,
     plan_partial_encode_whole,
 };
 use zarrs_codec::stream::BytePayload;
@@ -618,11 +618,11 @@ impl ArrayToBytesCodecTraits for BytesCodecBound {
         request.indexer.validate(shape)?;
         let indexer = request.indexer.as_indexer();
         let num_elements = indexer.len();
-        if let TaskTarget::Into(ref target) = request.target
-            && target.num_elements() != num_elements
+        if let Some(target_num_elements) = request.target.num_elements()
+            && target_num_elements != num_elements
         {
             return Err(
-                InvalidNumberOfElementsError::new(target.num_elements(), num_elements).into(),
+                InvalidNumberOfElementsError::new(target_num_elements, num_elements).into(),
             );
         }
 
@@ -639,16 +639,7 @@ impl ArrayToBytesCodecTraits for BytesCodecBound {
                 if matches!(reads, Reads::Missing) {
                     return Err(CodecError::UndefinedFillValue);
                 }
-                match request.target {
-                    TaskTarget::Into(mut target) => {
-                        let empty = ArrayBytes::new_flen(Vec::new());
-                        decode_into_array_bytes_target(&empty, &mut target)?;
-                        Ok(Outcome::done())
-                    }
-                    TaskTarget::Value => Ok(Outcome::Value(TaskValue::Array(
-                        ArrayBytes::new_flen(Vec::new()),
-                    ))),
-                }
+                place_decoded(ArrayBytes::new_flen(Vec::new()), request.target)
             }));
         };
 
@@ -679,47 +670,48 @@ impl ArrayToBytesCodecTraits for BytesCodecBound {
                     .ok_or_else(invalid)?;
                 Ok((start, end))
             };
-            return match request.target {
-                TaskTarget::Into(target) => {
-                    let ArrayBytesTarget::Fixed(mut view) = target else {
-                        return Err(ExpectedFixedLengthBytesError.into());
-                    };
-                    self.decode_bounding_into_view(raw, 0, ranges, &mut view)?;
-                    Ok(Task::done())
-                }
-                TaskTarget::Value => {
-                    if self.mode == DecodeMode::Passthrough
-                        && let Some(first) = ranges.next()
-                    {
-                        let (s0, e0) = slice_range(first)?;
-                        if let Some(second) = ranges.next() {
-                            let (s1, e1) = slice_range(second)?;
-                            let mut buf = Vec::with_capacity(expected_len);
-                            buf.extend_from_slice(&raw[s0..e0]);
-                            buf.extend_from_slice(&raw[s1..e1]);
-                            for range in ranges {
-                                let (s, e) = slice_range(range)?;
-                                buf.extend_from_slice(&raw[s..e]);
-                            }
-                            return Ok(Task::value(TaskValue::Array(ArrayBytes::new_flen(buf))));
-                        }
-                        let sliced = match raw {
-                            CowBytes::Borrowed(b) => CowBytes::Borrowed(&b[s0..e0]),
-                            CowBytes::Shared(b) => CowBytes::Shared(b.slice(s0..e0)),
+            let mut target = request.target;
+            if target.as_target().is_some() {
+                target
+                    .with_target_mut(|target| {
+                        let ArrayBytesTarget::Fixed(view) = target else {
+                            return Err(ExpectedFixedLengthBytesError.into());
                         };
-                        return Ok(Task::value(TaskValue::Array(ArrayBytes::Fixed(sliced))));
-                    }
+                        self.decode_bounding_into_view(raw, 0, ranges, view)
+                    })
+                    .transpose()?;
+                return Ok(Task::done());
+            }
+            if self.mode == DecodeMode::Passthrough
+                && let Some(first) = ranges.next()
+            {
+                let (s0, e0) = slice_range(first)?;
+                if let Some(second) = ranges.next() {
+                    let (s1, e1) = slice_range(second)?;
                     let mut buf = Vec::with_capacity(expected_len);
+                    buf.extend_from_slice(&raw[s0..e0]);
+                    buf.extend_from_slice(&raw[s1..e1]);
                     for range in ranges {
                         let (s, e) = slice_range(range)?;
                         buf.extend_from_slice(&raw[s..e]);
                     }
-                    if self.mode == DecodeMode::InPlace {
-                        self.decode_in_place(&mut buf)?;
-                    }
-                    Ok(Task::value(TaskValue::Array(ArrayBytes::new_flen(buf))))
+                    return Ok(Task::value(TaskValue::Array(ArrayBytes::new_flen(buf))));
                 }
-            };
+                let sliced = match raw {
+                    CowBytes::Borrowed(b) => CowBytes::Borrowed(&b[s0..e0]),
+                    CowBytes::Shared(b) => CowBytes::Shared(b.slice(s0..e0)),
+                };
+                return Ok(Task::value(TaskValue::Array(ArrayBytes::Fixed(sliced))));
+            }
+            let mut buf = Vec::with_capacity(expected_len);
+            for range in ranges {
+                let (s, e) = slice_range(range)?;
+                buf.extend_from_slice(&raw[s..e]);
+            }
+            if self.mode == DecodeMode::InPlace {
+                self.decode_in_place(&mut buf)?;
+            }
+            return Ok(Task::value(TaskValue::Array(ArrayBytes::new_flen(buf))));
         }
         let ranges =
             match plan_ranges_for_indexer(indexer, shape_u64, self.data_type_size, num_elements)? {
@@ -744,13 +736,18 @@ impl ArrayToBytesCodecTraits for BytesCodecBound {
                                 .indexer
                                 .as_indexer()
                                 .iter_contiguous_byte_ranges(shape_u64, self.data_type_size)?;
-                            if self.mode != DecodeMode::Decode
-                                && let TaskTarget::Into(target) = request.target
-                            {
-                                let ArrayBytesTarget::Fixed(mut view) = target else {
-                                    return Err(ExpectedFixedLengthBytesError.into());
-                                };
-                                self.decode_bounding_into_view(&raw, min_start, ranges, &mut view)?;
+                            let mut target = request.target;
+                            if self.mode != DecodeMode::Decode && target.as_target().is_some() {
+                                target
+                                    .with_target_mut(|target| {
+                                        let ArrayBytesTarget::Fixed(view) = target else {
+                                            return Err(ExpectedFixedLengthBytesError.into());
+                                        };
+                                        self.decode_bounding_into_view(
+                                            &raw, min_start, ranges, view,
+                                        )
+                                    })
+                                    .transpose()?;
                                 return Ok(Outcome::done());
                             }
                             let mut buf = Vec::with_capacity(expected_len);
@@ -769,25 +766,26 @@ impl ArrayToBytesCodecTraits for BytesCodecBound {
                                 buf.extend_from_slice(&raw[rel_start..rel_end]);
                             }
                             let bytes = CowBytes::from(buf);
-                            match request.target {
-                                TaskTarget::Into(mut target) => {
-                                    self.decode_into(
-                                        BytesDecodeInput::Bytes(bytes),
-                                        &[num_elements_nz],
-                                        &mut target,
-                                        &options,
-                                        ctx.resources(),
-                                    )?;
-                                    Ok(Outcome::done())
-                                }
-                                TaskTarget::Value => {
-                                    Ok(Outcome::Value(TaskValue::Array(self.decode(
-                                        bytes,
-                                        &[num_elements_nz],
-                                        &options,
-                                        ctx.resources(),
-                                    )?)))
-                                }
+                            if target.as_target().is_some() {
+                                target
+                                    .with_target_mut(|target| {
+                                        self.decode_into(
+                                            BytesDecodeInput::Bytes(bytes),
+                                            &[num_elements_nz],
+                                            target,
+                                            &options,
+                                            ctx.resources(),
+                                        )
+                                    })
+                                    .transpose()?;
+                                Ok(Outcome::done())
+                            } else {
+                                Ok(Outcome::Value(TaskValue::Array(self.decode(
+                                    bytes,
+                                    &[num_elements_nz],
+                                    &options,
+                                    ctx.resources(),
+                                )?)))
                             }
                         },
                     )
@@ -809,15 +807,17 @@ impl ArrayToBytesCodecTraits for BytesCodecBound {
                     .ok_or(CodecError::UndefinedFillValue)?;
                 return place_fill_value(&self.data_type, fill_value, request);
             };
+            let mut target = request.target;
             // Multi-range decode directly into a fixed target view avoids an intermediate concatenation buffer.
-            if slices.len() > 1
-                && self.mode != DecodeMode::Decode
-                && let TaskTarget::Into(target) = request.target
-            {
-                let ArrayBytesTarget::Fixed(mut view) = target else {
-                    return Err(ExpectedFixedLengthBytesError.into());
-                };
-                self.decode_slices_into_view(&slices, expected_len, &mut view)?;
+            if slices.len() > 1 && self.mode != DecodeMode::Decode && target.as_target().is_some() {
+                target
+                    .with_target_mut(|target| {
+                        let ArrayBytesTarget::Fixed(view) = target else {
+                            return Err(ExpectedFixedLengthBytesError.into());
+                        };
+                        self.decode_slices_into_view(&slices, expected_len, view)
+                    })
+                    .transpose()?;
                 return Ok(Outcome::done());
             }
             let bytes = if slices.len() == 1 {
@@ -829,23 +829,26 @@ impl ArrayToBytesCodecTraits for BytesCodecBound {
                 }
                 CowBytes::from(buf)
             };
-            match request.target {
-                TaskTarget::Into(mut target) => {
-                    self.decode_into(
-                        BytesDecodeInput::Bytes(bytes),
-                        &[num_elements_nz],
-                        &mut target,
-                        &options,
-                        ctx.resources(),
-                    )?;
-                    Ok(Outcome::done())
-                }
-                TaskTarget::Value => Ok(Outcome::Value(TaskValue::Array(self.decode(
+            if target.as_target().is_some() {
+                target
+                    .with_target_mut(|target| {
+                        self.decode_into(
+                            BytesDecodeInput::Bytes(bytes),
+                            &[num_elements_nz],
+                            target,
+                            &options,
+                            ctx.resources(),
+                        )
+                    })
+                    .transpose()?;
+                Ok(Outcome::done())
+            } else {
+                Ok(Outcome::Value(TaskValue::Array(self.decode(
                     bytes,
                     &[num_elements_nz],
                     &options,
                     ctx.resources(),
-                )?))),
+                )?)))
             }
         })
         .with_hint(StepHint {

@@ -9,7 +9,7 @@ use zarrs_data_type::{DataType, FillValue};
 use zarrs_metadata::ChunkShape;
 use zarrs_plugin::{MaybeSend, MaybeSync};
 
-use super::decode::{DecodeRequest, TaskTarget, place_fill_value, whole_chunk_hint};
+use super::decode::{DecodeRequest, place_fill_value, whole_chunk_hint};
 use super::source::ByteSource;
 use super::task::{Outcome, Reads, Task, TaskValue};
 use crate::{
@@ -208,41 +208,44 @@ impl PreparedDecoder for DecodedDecoder {
     ) -> Result<Task<'a>, CodecError> {
         request.indexer.validate(&self.shape)?;
         let whole = request.indexer.is_whole(&self.shape);
-        let DecodeRequest { indexer, target } = request;
+        let DecodeRequest {
+            indexer,
+            mut target,
+        } = request;
         let indexer = indexer.as_indexer();
         let shape_u64 = bytemuck::must_cast_slice(&self.shape);
-        match target {
-            TaskTarget::Into(mut target) => {
-                if target.num_elements() != indexer.len() {
-                    return Err(InvalidNumberOfElementsError::new(
-                        target.num_elements(),
-                        indexer.len(),
-                    )
-                    .into());
-                }
-                if whole {
-                    decode_into_array_bytes_target(&self.bytes, &mut target)?;
-                } else if let Some(subset) = indexer.as_array_subset() {
-                    let runs = subset.contiguous_linearised_indices(shape_u64)?;
-                    self.bytes.extract_runs_into(&runs, &mut target)?;
-                } else {
-                    let extracted =
-                        self.bytes
-                            .extract_array_subset(indexer, shape_u64, &self.data_type)?;
-                    decode_into_array_bytes_target(&extracted, &mut target)?;
-                }
-                Ok(Task::done())
+        if let Some(res) = target.with_target_mut(|target| -> Result<(), CodecError> {
+            if target.num_elements() != indexer.len() {
+                return Err(InvalidNumberOfElementsError::new(
+                    target.num_elements(),
+                    indexer.len(),
+                )
+                .into());
             }
-            TaskTarget::Value => {
-                let bytes = if whole {
-                    self.bytes.clone()
-                } else {
+            if whole {
+                decode_into_array_bytes_target(&self.bytes, target)?;
+            } else if let Some(subset) = indexer.as_array_subset() {
+                let runs = subset.contiguous_linearised_indices(shape_u64)?;
+                self.bytes.extract_runs_into(&runs, target)?;
+            } else {
+                let extracted =
                     self.bytes
-                        .extract_array_subset(indexer, shape_u64, &self.data_type)?
-                        .into_owned()
-                };
-                Ok(Task::value(TaskValue::Array(bytes)))
+                        .extract_array_subset(indexer, shape_u64, &self.data_type)?;
+                decode_into_array_bytes_target(&extracted, target)?;
             }
+            Ok(())
+        }) {
+            res?;
+            Ok(Task::done())
+        } else {
+            let bytes = if whole {
+                self.bytes.clone()
+            } else {
+                self.bytes
+                    .extract_array_subset(indexer, shape_u64, &self.data_type)?
+                    .into_owned()
+            };
+            Ok(Task::value(TaskValue::Array(bytes)))
         }
     }
 
@@ -310,7 +313,7 @@ pub fn prepare_decode_default(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::plan::{PlanIndexer, TaskStep};
+    use crate::plan::{PlanIndexer, TaskStep, TaskTarget};
     use crate::{ArrayBytesFixedDisjointView, ArrayBytesTarget};
     use unsafe_cell_slice::UnsafeCellSlice;
     use zarrs_chunk_grid::ArraySubset;

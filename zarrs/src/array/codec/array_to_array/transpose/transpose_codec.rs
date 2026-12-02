@@ -292,7 +292,7 @@ impl ArrayToArrayCodecTraits for TransposeCodecBound {
         shape: &[NonZeroU64],
         request: zarrs_codec::plan::DecodeRequest<'a>,
     ) -> Result<zarrs_codec::plan::ArrayToArrayDecodePlan<'a>, CodecError> {
-        use zarrs_codec::plan::{ArrayToArrayDecodePlan, DecodeRequest, PlanIndexer, TaskTarget};
+        use zarrs_codec::plan::{ArrayToArrayDecodePlan, DecodeRequest, PlanIndexer};
 
         self.validate(shape)?;
         request.indexer.validate(shape)?;
@@ -322,28 +322,28 @@ impl ArrayToArrayCodecTraits for TransposeCodecBound {
                     target: request.target,
                 }));
             }
-            let target = match request.target {
-                TaskTarget::Into(mut target) => {
-                    if target.num_elements() != subset.num_elements() {
-                        return Err(zarrs_codec::InvalidNumberOfElementsError::new(
-                            target.num_elements(),
-                            subset.num_elements(),
-                        )
-                        .into());
-                    }
-                    if (target.shape() == sub_shape.as_ref()
-                        || target.reshape_in_place(sub_shape.as_ref()))
-                        && target.permute_axes_in_place(&self.order.0)
-                    {
-                        return Ok(ArrayToArrayDecodePlan::PassThrough(DecodeRequest {
-                            indexer: PlanIndexer::Subset(transposed_subset),
-                            target: TaskTarget::Into(target),
-                        }));
-                    }
-                    TaskTarget::Into(target)
+            let mut target = request.target;
+            if let Some(target_num_elements) = target.num_elements() {
+                if target_num_elements != subset.num_elements() {
+                    return Err(zarrs_codec::InvalidNumberOfElementsError::new(
+                        target_num_elements,
+                        subset.num_elements(),
+                    )
+                    .into());
                 }
-                TaskTarget::Value => TaskTarget::Value,
-            };
+                let permuted = target
+                    .with_target_mut(|t| {
+                        (t.shape() == sub_shape.as_ref() || t.reshape_in_place(sub_shape.as_ref()))
+                            && t.permute_axes_in_place(&self.order.0)
+                    })
+                    .unwrap_or(false);
+                if permuted {
+                    return Ok(ArrayToArrayDecodePlan::PassThrough(DecodeRequest {
+                        indexer: PlanIndexer::Subset(transposed_subset),
+                        target,
+                    }));
+                }
+            }
             let decoded_shape: ChunkShape = sub_shape
                 .iter()
                 .map(|&d| {

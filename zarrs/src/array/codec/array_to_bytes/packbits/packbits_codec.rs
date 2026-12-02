@@ -11,8 +11,8 @@ use smallvec::SmallVec;
 use std::num::NonZeroU64;
 use std::ops::Range;
 use zarrs_codec::plan::{
-    ByteSource, DecodeRequest, Outcome, PrepareDecode, Reads, SourceDecoder, StepHint, Task,
-    TaskTarget, TaskValue, place_fill_value, plan_decode_whole,
+    ByteSource, DecodeRequest, PrepareDecode, Reads, SourceDecoder, StepHint, Task, place_decoded,
+    place_fill_value, plan_decode_whole,
 };
 use zarrs_codec::{
     ArrayBytesTarget, ArrayCodecTraits, ArrayToBytesCodecTraits, BytesDecodeInput,
@@ -599,11 +599,11 @@ impl ArrayToBytesCodecTraits for PackBitsCodecBound {
         }
         request.indexer.validate(shape)?;
         let num_elements = request.indexer.as_indexer().len();
-        if let TaskTarget::Into(ref target) = request.target
-            && target.num_elements() != num_elements
+        if let Some(target_num_elements) = request.target.num_elements()
+            && target_num_elements != num_elements
         {
             return Err(
-                InvalidNumberOfElementsError::new(target.num_elements(), num_elements).into(),
+                InvalidNumberOfElementsError::new(target_num_elements, num_elements).into(),
             );
         }
         if num_elements == 0 {
@@ -618,14 +618,7 @@ impl ArrayToBytesCodecTraits for PackBitsCodecBound {
                 if matches!(reads, Reads::Missing) {
                     return Err(CodecError::UndefinedFillValue);
                 }
-                let empty = ArrayBytes::new_flen(Vec::new());
-                match request.target {
-                    TaskTarget::Into(mut target) => {
-                        decode_into_array_bytes_target(&empty, &mut target)?;
-                        Ok(Outcome::done())
-                    }
-                    TaskTarget::Value => Ok(Outcome::Value(TaskValue::Array(empty))),
-                }
+                place_decoded(ArrayBytes::new_flen(Vec::new()), request.target)
             }));
         }
 
@@ -683,13 +676,7 @@ impl ArrayToBytesCodecTraits for PackBitsCodecBound {
             // elements up to the empty remainder.
             unsafe { bytes_dec.set_len(decoded_len) };
             let decoded = ArrayBytes::Fixed(self.components_to_bytes(bytes_dec)?);
-            return Ok(Task::ready(match request.target {
-                TaskTarget::Into(mut target) => {
-                    decode_into_array_bytes_target(&decoded, &mut target)?;
-                    Outcome::done()
-                }
-                TaskTarget::Value => Outcome::Value(TaskValue::Array(decoded)),
-            }));
+            return Ok(Task::ready(place_decoded(decoded, request.target)?));
         }
 
         let bit_ranges_iter = request.indexer.as_indexer().iter_contiguous_byte_ranges(
@@ -780,13 +767,7 @@ impl ArrayToBytesCodecTraits for PackBitsCodecBound {
             // elements up to the empty remainder.
             unsafe { bytes_dec.set_len(decoded_len) };
             let decoded = ArrayBytes::Fixed(self.components_to_bytes(bytes_dec)?);
-            match request.target {
-                TaskTarget::Into(mut target) => {
-                    decode_into_array_bytes_target(&decoded, &mut target)?;
-                    Ok(Outcome::done())
-                }
-                TaskTarget::Value => Ok(Outcome::Value(TaskValue::Array(decoded))),
-            }
+            place_decoded(decoded, request.target)
         })
         .with_hint(StepHint {
             compute_bytes: decoded_len_u64,

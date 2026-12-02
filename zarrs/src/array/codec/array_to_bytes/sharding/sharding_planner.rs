@@ -410,14 +410,15 @@ impl<'a, 't: 'a> IndexedTasks<'a> for ShardingSubsetIntoTasks<'a, 't> {
         ctx: &ComputeCtx,
     ) -> Result<Outcome<'a>, CodecError> {
         let geom = self.layout.geometry(index)?;
-        let mut slot: ArrayBytesTarget<'a> = self.target.take(index)?;
         let Some((offset, size)) =
             checked_subchunk_offset_size(self.shard_index.as_slice(), geom.shard_index_idx)?
         else {
+            let mut slot: ArrayBytesTarget<'a> = self.target.take(index)?;
             copy_fill_value_into(self.codec.data_type(), &self.codec.fill_value, &mut slot)?;
             return Ok(Outcome::done());
         };
         if geom.whole && self.direct_whole {
+            let mut slot: ArrayBytesTarget<'a> = self.target.take(index)?;
             let encoded = if let Some(mem) = self.source.as_memory() {
                 Some(subchunk_memory_slice(
                     mem,
@@ -449,6 +450,9 @@ impl<'a, 't: 'a> IndexedTasks<'a> for ShardingSubsetIntoTasks<'a, 't> {
             }
             return Ok(Outcome::done());
         }
+        // Preserve owned-target keepalive across `Outcome::Next` hops so child tasks remain sound
+        // if this parent task is dropped before the child completes (e.g. async cancellation).
+        let slot = self.target.take_target(index)?;
         let sub_src = subchunk_source(
             &self.source,
             self.index_encoded_size,
@@ -461,7 +465,7 @@ impl<'a, 't: 'a> IndexedTasks<'a> for ShardingSubsetIntoTasks<'a, 't> {
             &geom.subchunk_shape,
             DecodeRequest {
                 indexer: PlanIndexer::Subset(geom.subchunk_overlap()),
-                target: TaskTarget::Into(slot),
+                target: slot,
             },
             &self.options,
         )?;
@@ -706,14 +710,12 @@ impl PreparedDecoder for ShardDecoder {
     ) -> Result<Task<'a>, CodecError> {
         request.indexer.validate(&self.shape)?;
         let expected_elements = request.indexer.as_indexer().len();
-        if let TaskTarget::Into(ref target) = request.target
-            && target.num_elements() != expected_elements
+        if let Some(target_num_elements) = request.target.num_elements()
+            && target_num_elements != expected_elements
         {
-            return Err(InvalidNumberOfElementsError::new(
-                expected_elements,
-                target.num_elements(),
-            )
-            .into());
+            return Err(
+                InvalidNumberOfElementsError::new(expected_elements, target_num_elements).into(),
+            );
         }
         let Some(shard_index_slice) = self.shard_index.as_deref() else {
             return Ok(Task::ready(place_fill_value(
@@ -1034,14 +1036,12 @@ impl ShardingCodecBound {
             .ok_or(CodecError::UndefinedFillValue)?;
         request.indexer.validate(shape)?;
         let expected_elements = request.indexer.as_indexer().len();
-        if let TaskTarget::Into(ref target) = request.target
-            && target.num_elements() != expected_elements
+        if let Some(target_num_elements) = request.target.num_elements()
+            && target_num_elements != expected_elements
         {
-            return Err(InvalidNumberOfElementsError::new(
-                expected_elements,
-                target.num_elements(),
-            )
-            .into());
+            return Err(
+                InvalidNumberOfElementsError::new(expected_elements, target_num_elements).into(),
+            );
         }
         let index_shape = sharding_index_shape_small(shape, &self.subchunk_shape)?;
         let index_encoded_size = compute_index_encoded_size(&self.index_codecs, &index_shape)?;
@@ -1160,10 +1160,10 @@ impl ShardingCodecBound {
 
         // If target has a different shape with the same element count, reshape it to the subset
         // shape in place when possible so inner codecs can decode directly into it.
-        if let TaskTarget::Into(ref mut t) = target {
+        if let Some(target_shape) = target.shape() {
             let subset_shape = subset.shape();
-            if t.shape() != subset_shape.as_ref() {
-                let _ = t.reshape_in_place(&subset_shape);
+            if target_shape != subset_shape.as_ref() {
+                let _ = target.reshape_in_place(&subset_shape);
             }
         }
 
@@ -1268,15 +1268,20 @@ impl ShardingCodecBound {
 
         if fixed {
             match target {
-                TaskTarget::Into(mut target) => {
-                    let shape_matches = target.shape() == subset_shape.as_ref()
+                mut target @ (TaskTarget::Into(_) | TaskTarget::Owned(_)) => {
+                    let shape_matches = target.shape() == Some(subset_shape.as_ref())
                         || target.reshape_in_place(&subset_shape);
                     if shape_matches {
                         let subsets_iter =
                             (0..layout.num_subchunks).map(|i| layout.output_subset(i));
                         // SAFETY: subchunks in `subchunk_grid` partition the shard into pairwise
                         // disjoint subsets, so their overlaps with `subset` are pairwise disjoint.
-                        let subdivided = unsafe { SubdividedTarget::new(target, subsets_iter) }?;
+                        let Some(subdivided) = unsafe { target.into_subdivided(subsets_iter) }?
+                        else {
+                            return Err(CodecError::Other(
+                                "expected fixed target when subdividing shard output".to_string(),
+                            ));
+                        };
                         let indexed = Arc::new(ShardingSubsetIntoTasks {
                             codec: self,
                             source,
@@ -1317,7 +1322,7 @@ impl ShardingCodecBound {
                                 // SAFETY: subchunks cover `subset`, every child initialized its
                                 // disjoint region, and the driver dropped `children` before `join`.
                                 let bytes = unsafe { owned.into_array_bytes() }?;
-                                place_decoded(bytes, TaskTarget::Into(target))
+                                place_decoded(bytes, target)
                             })),
                         });
                     }
@@ -1328,7 +1333,7 @@ impl ShardingCodecBound {
                         index_encoded_size,
                         layout,
                         subset_shape.into_owned(),
-                        TaskTarget::Into(target),
+                        target,
                         inner_concurrency,
                         direct_whole,
                         options,
@@ -1500,65 +1505,75 @@ impl ShardingCodecBound {
         let fixed = optional_innermost(codec_for_join.data_type()).is_fixed();
 
         match request.target {
-            TaskTarget::Into(mut target) if fixed => Ok(Outcome::Fork {
-                children: Children::Indexed(indexed),
-                join: Some(Join::collect(move |values, _ctx| {
-                    let data_type = codec_for_join.data_type();
-                    let fill_value = &codec_for_join.fill_value;
-                    for (value, group) in values.into_iter().zip(&join_groups) {
-                        match value {
-                            TaskValue::None => {
-                                copy_fill_value_into_elements(
-                                    data_type,
-                                    fill_value,
-                                    &group.positions,
-                                    &mut target,
-                                )?;
-                            }
-                            TaskValue::Array(bytes) => {
-                                decode_into_array_bytes_target_elements(
-                                    &bytes,
-                                    &group.positions,
-                                    &mut target,
-                                )?;
-                            }
-                            TaskValue::Bytes(_) | TaskValue::Prepared(_) | _ => {
-                                return Err(CodecError::Other(
-                                    "expected decoded subchunk array bytes".to_string(),
-                                ));
-                            }
+            mut target @ (TaskTarget::Into(_) | TaskTarget::Owned(_)) if fixed => {
+                Ok(Outcome::Fork {
+                    children: Children::Indexed(indexed),
+                    join: Some(Join::collect(move |values, _ctx| {
+                        let data_type = codec_for_join.data_type();
+                        let fill_value = &codec_for_join.fill_value;
+                        target
+                            .with_target_mut(|target| -> Result<(), CodecError> {
+                                for (value, group) in values.into_iter().zip(&join_groups) {
+                                    match value {
+                                        TaskValue::None => {
+                                            copy_fill_value_into_elements(
+                                                data_type,
+                                                fill_value,
+                                                &group.positions,
+                                                target,
+                                            )?;
+                                        }
+                                        TaskValue::Array(bytes) => {
+                                            decode_into_array_bytes_target_elements(
+                                                &bytes,
+                                                &group.positions,
+                                                target,
+                                            )?;
+                                        }
+                                        TaskValue::Bytes(_) | TaskValue::Prepared(_) | _ => {
+                                            return Err(CodecError::Other(
+                                                "expected decoded subchunk array bytes".to_string(),
+                                            ));
+                                        }
+                                    }
+                                }
+                                Ok(())
+                            })
+                            .transpose()?;
+                        Ok(Outcome::done())
+                    })),
+                })
+            }
+            target @ (TaskTarget::Into(_) | TaskTarget::Owned(_) | TaskTarget::Value) => {
+                Ok(Outcome::Fork {
+                    children: Children::Indexed(indexed),
+                    join: Some(Join::collect(move |values, _ctx| {
+                        let data_type = codec_for_join.data_type();
+                        let fill_value = &codec_for_join.fill_value;
+                        let mut merged_groups = Vec::with_capacity(values.len());
+                        for (value, group) in values.into_iter().zip(join_groups) {
+                            let bytes = match value {
+                                TaskValue::None => {
+                                    ArrayBytes::new_fill_value(data_type, group.len(), fill_value)?
+                                }
+                                TaskValue::Array(bytes) => bytes.into_owned(),
+                                TaskValue::Bytes(_) | TaskValue::Prepared(_) | _ => {
+                                    return Err(CodecError::Other(
+                                        "expected decoded subchunk array bytes".to_string(),
+                                    ));
+                                }
+                            };
+                            // Driver dropped `children` before `join`, so `Arc::try_unwrap` avoids cloning.
+                            let positions = Arc::try_unwrap(group)
+                                .map_or_else(|arc| arc.positions.clone(), |g| g.positions);
+                            merged_groups.push((bytes, positions));
                         }
-                    }
-                    Ok(Outcome::done())
-                })),
-            }),
-            target @ (TaskTarget::Into(_) | TaskTarget::Value) => Ok(Outcome::Fork {
-                children: Children::Indexed(indexed),
-                join: Some(Join::collect(move |values, _ctx| {
-                    let data_type = codec_for_join.data_type();
-                    let fill_value = &codec_for_join.fill_value;
-                    let mut merged_groups = Vec::with_capacity(values.len());
-                    for (value, group) in values.into_iter().zip(join_groups) {
-                        let bytes = match value {
-                            TaskValue::None => {
-                                ArrayBytes::new_fill_value(data_type, group.len(), fill_value)?
-                            }
-                            TaskValue::Array(bytes) => bytes.into_owned(),
-                            TaskValue::Bytes(_) | TaskValue::Prepared(_) | _ => {
-                                return Err(CodecError::Other(
-                                    "expected decoded subchunk array bytes".to_string(),
-                                ));
-                            }
-                        };
-                        // Driver dropped `children` before `join`, so `Arc::try_unwrap` avoids cloning.
-                        let positions = Arc::try_unwrap(group)
-                            .map_or_else(|arc| arc.positions.clone(), |g| g.positions);
-                        merged_groups.push((bytes, positions));
-                    }
-                    let merged = merge_indexer_subchunks(merged_groups, num_elements, data_type)?;
-                    place_decoded(merged, target)
-                })),
-            }),
+                        let merged =
+                            merge_indexer_subchunks(merged_groups, num_elements, data_type)?;
+                        place_decoded(merged, target)
+                    })),
+                })
+            }
         }
     }
 }

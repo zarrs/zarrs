@@ -293,17 +293,15 @@ impl ArrayToArrayCodecTraits for NumcodecsPackBitsCodecBound {
         shape: &[NonZeroU64],
         request: zarrs_codec::plan::DecodeRequest<'a>,
     ) -> Result<zarrs_codec::plan::ArrayToArrayDecodePlan<'a>, CodecError> {
-        use zarrs_codec::plan::{
-            ArrayToArrayDecodePlan, Outcome, PlanIndexer, TaskTarget, TaskValue,
-        };
+        use zarrs_codec::plan::{ArrayToArrayDecodePlan, PlanIndexer, place_decoded};
 
         request.indexer.validate(shape)?;
         let num_elements = request.indexer.as_indexer().len();
-        if let TaskTarget::Into(ref target) = request.target
-            && target.num_elements() != num_elements
+        if let Some(target_num_elements) = request.target.num_elements()
+            && target_num_elements != num_elements
         {
             return Err(zarrs_codec::InvalidNumberOfElementsError::new(
-                target.num_elements(),
+                target_num_elements,
                 num_elements,
             )
             .into());
@@ -332,13 +330,7 @@ impl ArrayToArrayCodecTraits for NumcodecsPackBitsCodecBound {
             move |encoded_bytes, _options, _ctx| {
                 let packed = encoded_bytes.into_fixed()?;
                 let decoded = packbits.unpack_packed_runs(&packed, &packed_ranges, num_elements)?;
-                match target {
-                    TaskTarget::Into(mut target) => {
-                        zarrs_codec::decode_into_array_bytes_target(&decoded, &mut target)?;
-                        Ok(Outcome::done())
-                    }
-                    TaskTarget::Value => Ok(Outcome::Value(TaskValue::Array(decoded))),
-                }
+                place_decoded(decoded, target)
             },
         ))
     }

@@ -91,22 +91,25 @@ fn run_a2a_post_steps<'a>(
             A2APostStep::Subarray {
                 codec,
                 decoded_shape,
-                target,
-            } => match target {
-                TaskTarget::Into(mut target) => {
-                    codec.decode_into(
-                        bytes,
-                        &decoded_shape,
-                        &mut target,
-                        options,
-                        ctx.resources(),
-                    )?;
-                }
-                TaskTarget::Value => {
+                mut target,
+            } => {
+                if target.as_target().is_some() {
+                    target
+                        .with_target_mut(|target| {
+                            codec.decode_into(
+                                bytes,
+                                &decoded_shape,
+                                target,
+                                options,
+                                ctx.resources(),
+                            )
+                        })
+                        .transpose()?;
+                } else {
                     current =
                         Some(codec.decode(bytes, &decoded_shape, options, ctx.resources())?);
                 }
-            },
+            }
             A2APostStep::Mapped { decode } => {
                 let outcome = decode.call(bytes, options, ctx)?;
                 if let Outcome::Value(TaskValue::Array(decoded)) = outcome {
@@ -134,37 +137,40 @@ fn run_a2a_post_steps<'a>(
                 let (shape_i, data_type_i) = &array_representations[from_idx];
                 let shape_u64 = bytemuck::must_cast_slice(shape_i);
                 let whole = request.indexer.is_whole(shape_i);
-                let DecodeRequest { indexer, target } = request;
+                let DecodeRequest {
+                    indexer,
+                    mut target,
+                } = request;
                 let indexer = indexer.as_indexer();
-                match target {
-                    TaskTarget::Into(mut target) => {
-                        if target.num_elements() != indexer.len() {
-                            return Err(InvalidNumberOfElementsError::new(
-                                target.num_elements(),
-                                indexer.len(),
-                            )
-                            .into());
-                        }
-                        if whole {
-                            decode_into_array_bytes_target(&bytes, &mut target)?;
-                        } else if let Some(subset) = indexer.as_array_subset() {
-                            let runs = subset.contiguous_linearised_indices(shape_u64)?;
-                            bytes.extract_runs_into(&runs, &mut target)?;
-                        } else {
-                            let extracted =
-                                bytes.extract_array_subset(indexer, shape_u64, data_type_i)?;
-                            decode_into_array_bytes_target(&extracted, &mut target)?;
-                        }
+                if let Some(res) = target.with_target_mut(|target| -> Result<(), CodecError> {
+                    if target.num_elements() != indexer.len() {
+                        return Err(InvalidNumberOfElementsError::new(
+                            target.num_elements(),
+                            indexer.len(),
+                        )
+                        .into());
                     }
-                    TaskTarget::Value => {
-                        current = Some(if whole {
-                            bytes
-                        } else {
-                            bytes
-                                .extract_array_subset(indexer, shape_u64, data_type_i)?
-                                .into_owned()
-                        });
+                    if whole {
+                        decode_into_array_bytes_target(&bytes, target)?;
+                    } else if let Some(subset) = indexer.as_array_subset() {
+                        let runs = subset.contiguous_linearised_indices(shape_u64)?;
+                        bytes.extract_runs_into(&runs, target)?;
+                    } else {
+                        let extracted =
+                            bytes.extract_array_subset(indexer, shape_u64, data_type_i)?;
+                        decode_into_array_bytes_target(&extracted, target)?;
                     }
+                    Ok(())
+                }) {
+                    res?;
+                } else {
+                    current = Some(if whole {
+                        bytes
+                    } else {
+                        bytes
+                            .extract_array_subset(indexer, shape_u64, data_type_i)?
+                            .into_owned()
+                    });
                 }
             }
         }

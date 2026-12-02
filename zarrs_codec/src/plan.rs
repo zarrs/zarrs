@@ -29,7 +29,7 @@ pub use prepare::{
 };
 pub use source::{ByteSource, ByteSourceKind, RangeDecoder, ResolvedRange};
 pub use subchunk::{EncodedSubchunk, SubchunkLocation, plan_retrieve_encoded_subchunk};
-pub use target::{OwnedOutput, SubdividedTarget};
+pub use target::{OwnedFixedTarget, OwnedOutput, SubdividedTarget};
 pub use task::{
     ChildStep, Children, ComputeCtx, DeferredStep, IndexedTasks, Join, JoinCollectFn, JoinThenFn,
     Outcome, ReadIntent, Reads, StepHint, Task, TaskStep, TaskValue,

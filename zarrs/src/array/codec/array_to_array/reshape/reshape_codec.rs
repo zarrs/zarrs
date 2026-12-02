@@ -279,14 +279,13 @@ impl ArrayToArrayCodecTraits for ReshapeCodecBound {
         shape: &[NonZeroU64],
         mut request: zarrs_codec::plan::DecodeRequest<'a>,
     ) -> Result<zarrs_codec::plan::ArrayToArrayDecodePlan<'a>, CodecError> {
-        use zarrs_codec::plan::{ArrayToArrayDecodePlan, DecodeRequest, PlanIndexer, TaskTarget};
+        use zarrs_codec::plan::{ArrayToArrayDecodePlan, DecodeRequest, PlanIndexer};
 
         let encoded_indexer = self.map_indexer(shape, &request.indexer)?;
-        if let (PlanIndexer::Subset(subset), TaskTarget::Into(target)) =
-            (&encoded_indexer, &mut request.target)
+        if let PlanIndexer::Subset(subset) = &encoded_indexer
             && !subset.is_empty()
         {
-            let _ = target.reshape_in_place(subset.shape());
+            let _ = request.target.reshape_in_place(subset.shape());
         }
         Ok(ArrayToArrayDecodePlan::PassThrough(DecodeRequest {
             indexer: encoded_indexer,

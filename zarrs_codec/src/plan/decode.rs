@@ -12,6 +12,7 @@ use zarrs_data_type::{DataType, FillValue};
 use zarrs_metadata::ChunkShape;
 
 use super::source::ByteSource;
+use super::target::{OwnedFixedTarget, SubdividedTarget};
 use super::task::{ComputeCtx, Outcome, Reads, StepHint, Task, TaskValue};
 use crate::{
     ArrayBytes, ArrayBytesTarget, ArrayToBytesCodecTraits, BytesDecodeInput, CodecError,
@@ -97,8 +98,10 @@ impl From<Arc<dyn Indexer>> for PlanIndexer<'_> {
 /// Where a planned decode task places its decoded elements.
 #[allow(clippy::large_enum_variant)] // Avoid a per-decode heap allocation for direct target decodes.
 pub enum TaskTarget<'a> {
-    /// Decode directly into a preallocated fixed or optional-fixed output target.
+    /// Decode directly into a preallocated borrowed fixed or optional-fixed output target.
     Into(ArrayBytesTarget<'a>),
+    /// Decode directly into a preallocated `'static` owned fixed or optional-fixed output target.
+    Owned(OwnedFixedTarget),
     /// Return the decoded elements as [`TaskValue::Array`].
     Value,
 }
@@ -107,7 +110,88 @@ impl std::fmt::Debug for TaskTarget<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Into(target) => f.debug_tuple("Into").field(&target.shape()).finish(),
+            Self::Owned(target) => f.debug_tuple("Owned").field(&target.shape()).finish(),
             Self::Value => f.write_str("Value"),
+        }
+    }
+}
+
+impl<'a> TaskTarget<'a> {
+    /// Return a shared reference to the underlying [`ArrayBytesTarget`] if this target is
+    /// [`Into`](Self::Into) or [`Owned`](Self::Owned).
+    #[must_use]
+    pub fn as_target(&self) -> Option<&ArrayBytesTarget<'a>> {
+        match self {
+            Self::Into(target) => Some(target),
+            Self::Owned(target) => Some(target.target()),
+            Self::Value => None,
+        }
+    }
+
+    /// Invoke `f` on a mutable reference to the underlying [`ArrayBytesTarget`] if this target is
+    /// [`Into`](Self::Into) or [`Owned`](Self::Owned).
+    pub fn with_target_mut<R>(
+        &mut self,
+        f: impl FnOnce(&mut ArrayBytesTarget<'_>) -> R,
+    ) -> Option<R> {
+        match self {
+            Self::Into(target) => Some(f(target)),
+            Self::Owned(target) => Some(f(target.target_mut())),
+            Self::Value => None,
+        }
+    }
+
+    /// Return the number of elements covered by this target, or [`None`] for [`Value`](Self::Value).
+    #[must_use]
+    pub fn num_elements(&self) -> Option<u64> {
+        self.as_target().map(ArrayBytesTarget::num_elements)
+    }
+
+    /// Return the shape of this target, or [`None`] for [`Value`](Self::Value).
+    #[must_use]
+    pub fn shape(&self) -> Option<&[u64]> {
+        self.as_target().map(ArrayBytesTarget::shape)
+    }
+
+    /// Permute this target's axes in place if it is [`Into`](Self::Into) or [`Owned`](Self::Owned).
+    pub fn permute_axes_in_place(&mut self, order: &[usize]) -> bool {
+        self.with_target_mut(|t| t.permute_axes_in_place(order))
+            .unwrap_or(false)
+    }
+
+    /// Reshape this target in place if it is [`Into`](Self::Into) or [`Owned`](Self::Owned).
+    pub fn reshape_in_place(&mut self, shape: &[u64]) -> bool {
+        self.with_target_mut(|t| t.reshape_in_place(shape))
+            .unwrap_or(false)
+    }
+
+    /// Subdivide this target into a take-once [`SubdividedTarget`], returning `Ok(None)` for
+    /// [`Value`](Self::Value).
+    ///
+    /// For [`Owned`](Self::Owned), preserves ownership of the backing [`OwnedOutput`](super::OwnedOutput)
+    /// allocation so views taken via [`SubdividedTarget::take_target`] remain valid even if the
+    /// parent target is dropped.
+    ///
+    /// # Errors
+    /// Returns a [`CodecError`] if any `Some(subset)` has incompatible dimensionality with, or is
+    /// out-of-bounds of, this target.
+    ///
+    /// # Safety
+    /// All `Some(subset)` items yielded by `subsets` must be pairwise disjoint within this target,
+    /// and no other views aliasing this target's elements may be accessed concurrently while the
+    /// returned [`SubdividedTarget`] or any target taken from it is in use.
+    pub unsafe fn into_subdivided<I>(
+        self,
+        subsets: I,
+    ) -> Result<Option<SubdividedTarget<'a>>, CodecError>
+    where
+        I: IntoIterator<Item = Option<ArraySubset>>,
+        I::IntoIter: ExactSizeIterator,
+    {
+        match self {
+            Self::Into(target) => Ok(Some(unsafe { SubdividedTarget::new(target, subsets) }?)),
+            Self::Owned(target) => Ok(Some(unsafe { target.into_subdivided(subsets) }?)),
+            Self::Value => Ok(None),
         }
     }
 }
@@ -243,23 +327,27 @@ pub fn plan_elementwise_decode_request<'a>(
 ) -> Result<ArrayToArrayDecodePlan<'a>, CodecError> {
     request.indexer.validate(shape)?;
     let num_elements = request.indexer.as_indexer().len();
-    if let TaskTarget::Into(ref target) = request.target
-        && target.num_elements() != num_elements
+    if let Some(target_len) = request.target.num_elements()
+        && target_len != num_elements
     {
-        return Err(InvalidNumberOfElementsError::new(target.num_elements(), num_elements).into());
+        return Err(InvalidNumberOfElementsError::new(target_len, num_elements).into());
     }
     let Some(num_elements_nz) = NonZeroU64::new(num_elements) else {
-        let DecodeRequest { indexer, target } = request;
+        let DecodeRequest {
+            indexer,
+            mut target,
+        } = request;
         return Ok(ArrayToArrayDecodePlan::mapped(
             indexer,
             move |_encoded, _options, _ctx| {
                 let empty = ArrayBytes::new_flen(Vec::new());
-                match target {
-                    TaskTarget::Into(mut target) => {
-                        decode_into_array_bytes_target(&empty, &mut target)?;
-                        Ok(Outcome::done())
-                    }
-                    TaskTarget::Value => Ok(Outcome::Value(TaskValue::Array(empty))),
+                if let Some(res) =
+                    target.with_target_mut(|t| decode_into_array_bytes_target(&empty, t))
+                {
+                    res?;
+                    Ok(Outcome::done())
+                } else {
+                    Ok(Outcome::Value(TaskValue::Array(empty)))
                 }
             },
         ));
@@ -297,14 +385,13 @@ pub fn whole_chunk_hint(codec: &dyn ArrayToBytesCodecTraits, shape: &[NonZeroU64
 /// Returns a [`CodecError`] if `bytes` is incompatible with `target`.
 pub fn place_decoded<'a>(
     bytes: ArrayBytes<'a>,
-    target: TaskTarget<'a>,
+    mut target: TaskTarget<'a>,
 ) -> Result<Outcome<'a>, CodecError> {
-    match target {
-        TaskTarget::Into(mut target) => {
-            decode_into_array_bytes_target(&bytes, &mut target)?;
-            Ok(Outcome::done())
-        }
-        TaskTarget::Value => Ok(Outcome::Value(TaskValue::Array(bytes))),
+    if let Some(res) = target.with_target_mut(|t| decode_into_array_bytes_target(&bytes, t)) {
+        res?;
+        Ok(Outcome::done())
+    } else {
+        Ok(Outcome::Value(TaskValue::Array(bytes)))
     }
 }
 
@@ -316,30 +403,29 @@ pub fn place_decoded<'a>(
 pub fn place_fill_value<'a>(
     data_type: &DataType,
     fill_value: &FillValue,
-    request: DecodeRequest<'a>,
+    mut request: DecodeRequest<'a>,
 ) -> Result<Outcome<'a>, CodecError> {
     let expected = request.indexer.as_indexer().len();
-    match request.target {
-        TaskTarget::Into(mut target) => {
-            if target.num_elements() != expected {
-                return Err(
-                    InvalidNumberOfElementsError::new(target.num_elements(), expected).into(),
-                );
-            }
-            copy_fill_value_into(data_type, fill_value, &mut target)?;
-            Ok(Outcome::done())
+    if let Some(res) = request.target.with_target_mut(|target| {
+        if target.num_elements() != expected {
+            return Err(InvalidNumberOfElementsError::new(target.num_elements(), expected).into());
         }
-        TaskTarget::Value => Ok(Outcome::Value(TaskValue::Array(
+        copy_fill_value_into(data_type, fill_value, target)
+    }) {
+        res?;
+        Ok(Outcome::done())
+    } else {
+        Ok(Outcome::Value(TaskValue::Array(
             ArrayBytes::new_fill_value(data_type, expected, fill_value)?,
-        ))),
+        )))
     }
 }
 
 /// Decode `request` from the whole-chunk `encoded` input (or the fill value if `encoded` is [`None`]).
 ///
-/// Whole-chunk requests with [`TaskTarget::Into`] decode directly into the target via
-/// [`ArrayToBytesCodecTraits::decode_into`]. Subset requests with [`TaskTarget::Into`] copy runs
-/// directly into the target without an intermediate extracted buffer.
+/// Whole-chunk requests with [`TaskTarget::Into`] or [`TaskTarget::Owned`] decode directly into
+/// the target via [`ArrayToBytesCodecTraits::decode_into`]. Subset requests copy runs directly
+/// into the target without an intermediate extracted buffer.
 ///
 /// # Errors
 /// Returns a [`CodecError`] if decoding, fill value placement, or extraction fails.
@@ -358,60 +444,59 @@ pub fn decode_whole<'a>(
     };
 
     let whole = request.indexer.is_whole(shape);
-    let DecodeRequest { indexer, target } = request;
+    let DecodeRequest {
+        indexer,
+        mut target,
+    } = request;
     let indexer = indexer.as_indexer();
     let shape_u64 = bytemuck::must_cast_slice(shape);
-    match target {
-        TaskTarget::Into(mut target) if whole => {
-            if target.num_elements() != indexer.len() {
-                return Err(InvalidNumberOfElementsError::new(
-                    target.num_elements(),
-                    indexer.len(),
-                )
-                .into());
-            }
-            codec.decode_into(encoded, shape, &mut target, options, resources)?;
-            Ok(Outcome::done())
-        }
-        TaskTarget::Into(mut target) => {
-            if target.num_elements() != indexer.len() {
-                return Err(InvalidNumberOfElementsError::new(
-                    target.num_elements(),
-                    indexer.len(),
-                )
-                .into());
-            }
-            let decoded = codec.decode(
-                encoded.into_bytes(options, resources)?,
-                shape,
-                options,
-                resources,
-            )?;
-            if let Some(subset) = indexer.as_array_subset() {
-                let runs = subset.contiguous_linearised_indices(shape_u64)?;
-                decoded.extract_runs_into(&runs, &mut target)?;
-            } else {
-                let extracted = decoded.extract_array_subset(indexer, shape_u64, data_type)?;
-                decode_into_array_bytes_target(&extracted, &mut target)?;
-            }
-            Ok(Outcome::done())
-        }
-        TaskTarget::Value => {
-            let decoded = codec.decode(
-                encoded.into_bytes(options, resources)?,
-                shape,
-                options,
-                resources,
-            )?;
-            let bytes = if whole {
-                decoded
-            } else {
-                decoded
-                    .extract_array_subset(indexer, shape_u64, data_type)?
-                    .into_owned()
-            };
-            Ok(Outcome::Value(TaskValue::Array(bytes)))
-        }
+    if target.as_target().is_some() {
+        target
+            .with_target_mut(|target| -> Result<(), CodecError> {
+                if target.num_elements() != indexer.len() {
+                    return Err(InvalidNumberOfElementsError::new(
+                        target.num_elements(),
+                        indexer.len(),
+                    )
+                    .into());
+                }
+                if whole {
+                    codec.decode_into(encoded, shape, target, options, resources)?;
+                } else {
+                    let decoded = codec.decode(
+                        encoded.into_bytes(options, resources)?,
+                        shape,
+                        options,
+                        resources,
+                    )?;
+                    if let Some(subset) = indexer.as_array_subset() {
+                        let runs = subset.contiguous_linearised_indices(shape_u64)?;
+                        decoded.extract_runs_into(&runs, target)?;
+                    } else {
+                        let extracted =
+                            decoded.extract_array_subset(indexer, shape_u64, data_type)?;
+                        decode_into_array_bytes_target(&extracted, target)?;
+                    }
+                }
+                Ok(())
+            })
+            .transpose()?;
+        Ok(Outcome::done())
+    } else {
+        let decoded = codec.decode(
+            encoded.into_bytes(options, resources)?,
+            shape,
+            options,
+            resources,
+        )?;
+        let bytes = if whole {
+            decoded
+        } else {
+            decoded
+                .extract_array_subset(indexer, shape_u64, data_type)?
+                .into_owned()
+        };
+        Ok(Outcome::Value(TaskValue::Array(bytes)))
     }
 }
 
