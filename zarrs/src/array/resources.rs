@@ -9,6 +9,9 @@ const DEFAULT_IO_TARGET: usize = 32;
 /// The default per-drive in-flight fetched byte budget (256 MiB).
 const DEFAULT_FETCHED_BYTES_LIMIT: Option<usize> = Some(256 * 1024 * 1024);
 
+/// The default minimum decoded chunk size in bytes for streamed whole-chunk writes (1 MiB).
+const DEFAULT_STREAM_ENCODE_MIN_BYTES: Option<u64> = Some(1024 * 1024);
+
 /// The default decoded-byte threshold at which async compute steps are offloaded to Rayon.
 #[cfg(not(target_arch = "wasm32"))]
 const DEFAULT_COMPUTE_OFFLOAD_THRESHOLD: Option<u64> = Some(64 * 1024);
@@ -30,6 +33,7 @@ const DEFAULT_COMPUTE_OFFLOAD_THRESHOLD: Option<u64> = None;
 /// - `read_coalescing`: `None` (use the store's [`ReadHints::coalescing`](zarrs_storage::ReadHints::coalescing) hint)
 /// - `compute_offload_threshold`: `Some(65536)` (`None` on `wasm32`)
 /// - `fetched_bytes_limit`: `Some(268_435_456)` (256 MiB)
+/// - `stream_encode_min_bytes`: `Some(1_048_576)` (1 MiB)
 #[derive(Debug, Clone)]
 pub struct Resources {
     compute: ComputeResources,
@@ -37,6 +41,7 @@ pub struct Resources {
     read_coalescing: Option<ReadCoalescing>,
     compute_offload_threshold: Option<u64>,
     fetched_bytes_limit: Option<usize>,
+    stream_encode_min_bytes: Option<u64>,
 }
 
 impl Default for Resources {
@@ -58,6 +63,7 @@ impl From<ComputeResources> for Resources {
             read_coalescing: None,
             compute_offload_threshold: DEFAULT_COMPUTE_OFFLOAD_THRESHOLD,
             fetched_bytes_limit: DEFAULT_FETCHED_BYTES_LIMIT,
+            stream_encode_min_bytes: DEFAULT_STREAM_ENCODE_MIN_BYTES,
         }
     }
 }
@@ -200,6 +206,33 @@ impl Resources {
         self.fetched_bytes_limit = limit;
         self
     }
+
+    /// Return the minimum decoded chunk size in bytes for streamed whole-chunk writes, if enabled.
+    ///
+    /// When `Some(min_bytes)`, whole-chunk writes (`store_chunk`, `async_store_chunk`) with a
+    /// decoded size of at least `min_bytes` bytes stream subchunks incrementally through
+    /// [`IncrementalEncoder`](zarrs_codec::stream::IncrementalEncoder) and the store's multipart
+    /// writer when supported by the store and codec chain. When `None`, whole-chunk writes always
+    /// use the buffered `encode_payload` + `set_payload` path.
+    #[must_use]
+    pub fn stream_encode_min_bytes(&self) -> Option<u64> {
+        self.stream_encode_min_bytes
+    }
+
+    /// Set the minimum decoded chunk size in bytes for streamed whole-chunk writes (`None` disables
+    /// streaming).
+    pub fn set_stream_encode_min_bytes(&mut self, min_bytes: Option<u64>) -> &mut Self {
+        self.stream_encode_min_bytes = min_bytes;
+        self
+    }
+
+    /// Set the minimum decoded chunk size in bytes for streamed whole-chunk writes (`None` disables
+    /// streaming).
+    #[must_use]
+    pub fn with_stream_encode_min_bytes(mut self, min_bytes: Option<u64>) -> Self {
+        self.stream_encode_min_bytes = min_bytes;
+        self
+    }
 }
 
 #[cfg(test)]
@@ -224,17 +257,23 @@ mod tests {
             DEFAULT_COMPUTE_OFFLOAD_THRESHOLD
         );
         assert_eq!(resources.fetched_bytes_limit(), DEFAULT_FETCHED_BYTES_LIMIT);
+        assert_eq!(
+            resources.stream_encode_min_bytes(),
+            DEFAULT_STREAM_ENCODE_MIN_BYTES
+        );
 
         let resources = resources
             .with_compute_target(0)
             .with_io_target(0)
             .with_compute_offload_threshold(None)
-            .with_fetched_bytes_limit(None);
+            .with_fetched_bytes_limit(None)
+            .with_stream_encode_min_bytes(None);
         assert_eq!(resources.compute_target(), 0);
         assert_eq!(resources.compute().compute_target(), 0);
         assert_eq!(resources.io_target(), 0);
         assert_eq!(resources.compute_offload_threshold(), None);
         assert_eq!(resources.fetched_bytes_limit(), None);
+        assert_eq!(resources.stream_encode_min_bytes(), None);
     }
 
     #[test]
@@ -251,12 +290,14 @@ mod tests {
             .set_io_target(8)
             .set_read_coalescing(Some(coalescing))
             .set_compute_offload_threshold(Some(16 * 1024))
-            .set_fetched_bytes_limit(Some(4 * 1024 * 1024));
+            .set_fetched_bytes_limit(Some(4 * 1024 * 1024))
+            .set_stream_encode_min_bytes(Some(512 * 1024));
         assert_eq!(resources.compute_target(), 2);
         assert_eq!(resources.io_target(), 8);
         assert_eq!(resources.read_coalescing(), Some(coalescing));
         assert_eq!(resources.compute_offload_threshold(), Some(16 * 1024));
         assert_eq!(resources.fetched_bytes_limit(), Some(4 * 1024 * 1024));
+        assert_eq!(resources.stream_encode_min_bytes(), Some(512 * 1024));
         assert_eq!(clone.compute_target(), 12);
         assert_eq!(clone.io_target(), DEFAULT_IO_TARGET);
         assert_eq!(clone.read_coalescing(), None);

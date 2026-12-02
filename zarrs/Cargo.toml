@@ -224,6 +224,11 @@ required-features = ["zstd", "crc32c"]
 name = "sharded_partial_read_memory"
 harness = false
 
+[[bench]]
+name = "shard_write"
+harness = false
+required-features = ["filesystem", "zstd"]
+
 [[test]]
 name = "array_ops"
 required-features = ["transpose"]
