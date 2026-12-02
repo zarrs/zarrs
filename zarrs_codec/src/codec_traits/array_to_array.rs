@@ -17,8 +17,9 @@ use crate::{
 /// encoded representations of an array-to-array codec without encoding or decoding array data:
 /// - **Shape mapping**: [`encoded_shape`](Self::encoded_shape) maps a decoded chunk shape to its encoded shape.
 /// - **Coordinate mappings** operate on a single chunk of `decoded_shape`:
-///   [`encoded_element_indices`](Self::encoded_element_indices) and
-///   [`encoded_subset`](Self::encoded_subset) map element indices and
+///   [`encoded_element_indices`](Self::encoded_element_indices),
+///   [`encoded_subchunk_indices`](Self::encoded_subchunk_indices), and
+///   [`encoded_subset`](Self::encoded_subset) map element indices, subchunk indices, and
 ///   exact rectangular subsets from the decoded chunk to the encoded chunk.
 /// - **Whole-array grid mappings** ([`encoded_chunk_grid`](Self::encoded_chunk_grid),
 ///   [`decoded_subchunk_grid`](Self::decoded_subchunk_grid)) propagate chunk and subchunk grids
@@ -123,6 +124,63 @@ pub trait ArrayToArrayCodecGeometryTraits: ArrayCodecTraits {
         decoded_shape: &[NonZeroU64],
         decoded_subset: &ArraySubset,
     ) -> Result<Option<ArraySubset>, CodecError>;
+
+    /// Map `decoded_subchunk_indices` in a decoded chunk of `decoded_shape` to the corresponding subchunk indices in `encoded_subchunk_grid`.
+    ///
+    /// `decoded_subchunk_indices` index the grid returned by
+    /// [`decoded_local_subchunk_grid`](Self::decoded_local_subchunk_grid) for `encoded_subchunk_grid`.
+    /// The default implementation maps the origin of the decoded subchunk via
+    /// [`encoded_element_indices`](Self::encoded_element_indices) and locates the containing subchunk in `encoded_subchunk_grid`.
+    ///
+    /// Returns [`None`] if [`decoded_local_subchunk_grid`](Self::decoded_local_subchunk_grid) or
+    /// [`encoded_element_indices`](Self::encoded_element_indices) returns [`None`].
+    ///
+    /// # Errors
+    /// Returns a [`CodecError`] if `decoded_subchunk_indices` are out of bounds or the subchunk cannot be located in `encoded_subchunk_grid`.
+    fn encoded_subchunk_indices(
+        &self,
+        decoded_shape: &[NonZeroU64],
+        encoded_subchunk_grid: &ChunkGrid,
+        decoded_subchunk_indices: &[u64],
+    ) -> Result<Option<ArrayIndices>, CodecError> {
+        let Some(decoded_subchunk_grid) =
+            self.decoded_local_subchunk_grid(decoded_shape, encoded_subchunk_grid)?
+        else {
+            return Ok(None);
+        };
+        if !decoded_subchunk_grid.chunk_indices_inbounds(decoded_subchunk_indices) {
+            return Err(CodecError::Other(format!(
+                "subchunk indices {decoded_subchunk_indices:?} are out of bounds of a subchunk grid with shape {:?}",
+                decoded_subchunk_grid.grid_shape()
+            )));
+        }
+        let subset = decoded_subchunk_grid
+            .subset(decoded_subchunk_indices)?
+            .ok_or_else(|| {
+                CodecError::Other(format!(
+                    "subchunk indices {decoded_subchunk_indices:?} are out of bounds of a subchunk grid with shape {:?}",
+                    decoded_subchunk_grid.grid_shape()
+                ))
+            })?;
+        let Some(encoded_element_indices) =
+            self.encoded_element_indices(decoded_shape, subset.start())?
+        else {
+            return Ok(None);
+        };
+        if !encoded_subchunk_grid.array_indices_inbounds(&encoded_element_indices) {
+            return Err(CodecError::Other(format!(
+                "encoded element indices {encoded_element_indices:?} are out of bounds of the encoded subchunk grid"
+            )));
+        }
+        encoded_subchunk_grid
+            .chunk_indices(&encoded_element_indices)?
+            .ok_or_else(|| {
+                CodecError::Other(format!(
+                    "encoded element indices {encoded_element_indices:?} are out of bounds of the encoded subchunk grid"
+                ))
+            })
+            .map(Some)
+    }
 }
 
 /// Check that `element_indices` are in bounds of a chunk of `shape`.
@@ -220,6 +278,29 @@ where
             )));
         }
         Ok(Some(encoded_subchunk_grid.clone()))
+    }
+
+    fn encoded_subchunk_indices(
+        &self,
+        decoded_shape: &[NonZeroU64],
+        encoded_subchunk_grid: &ChunkGrid,
+        decoded_subchunk_indices: &[u64],
+    ) -> Result<Option<ArrayIndices>, CodecError> {
+        if encoded_subchunk_grid.array_shape()
+            != bytemuck::must_cast_slice::<NonZeroU64, u64>(decoded_shape)
+        {
+            return Err(CodecError::Other(format!(
+                "encoded subchunk grid array shape {:?} does not match encoded chunk shape {decoded_shape:?}",
+                encoded_subchunk_grid.array_shape()
+            )));
+        }
+        if !encoded_subchunk_grid.chunk_indices_inbounds(decoded_subchunk_indices) {
+            return Err(CodecError::Other(format!(
+                "subchunk indices {decoded_subchunk_indices:?} are out of bounds of a subchunk grid with shape {:?}",
+                encoded_subchunk_grid.grid_shape()
+            )));
+        }
+        Ok(Some(decoded_subchunk_indices.into()))
     }
 }
 
