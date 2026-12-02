@@ -57,6 +57,11 @@
 //!
 //! [`ArrayMutOps::set_codec_options`] can instead update an array through a mutable reference.
 
+use ambisync::ambisync;
+#[cfg(feature = "async")]
+use futures::{StreamExt, TryStreamExt};
+#[cfg(not(target_arch = "wasm32"))]
+use rayon::iter::ParallelIterator;
 use std::sync::Arc;
 
 use super::array_bytes_internal::{FixedDecodeBuffers, reordered};
@@ -70,16 +75,16 @@ use super::{
     ElementOrder, FillValue, FromArrayBytes, IncompatibleDimensionalityError, Indexer,
     IntoArrayBytes, NodePath, StorageTransformerChain,
 };
+use crate::IntoConcurrentLimitIterator;
 use crate::config::MetadataEraseVersion;
 use zarrs_codec::{ArrayCodecTraits, RecommendedConcurrency};
 #[cfg(feature = "async")]
 use zarrs_storage::{
     AsyncReadableStorageTraits, AsyncReadableWritableStorageTraits, AsyncWritableStorageTraits,
-    MaybeSend,
 };
 use zarrs_storage::{
-    StorageError, StoreKey, SyncReadableStorageTraits, SyncReadableWritableStorageTraits,
-    SyncWritableStorageTraits,
+    MaybeSend, MaybeSync, StorageError, StoreKey, SyncReadableStorageTraits,
+    SyncReadableWritableStorageTraits, SyncWritableStorageTraits,
 };
 
 mod array_mut_ops;
@@ -100,13 +105,7 @@ mod array_write_ops;
 mod array_write_ops_array;
 mod array_write_ops_array_cached;
 #[cfg(feature = "async")]
-mod async_array_read_ops;
-#[cfg(feature = "async")]
-mod async_array_read_ops_array;
-#[cfg(feature = "async")]
 mod async_array_read_ops_array_cached;
-#[cfg(feature = "async")]
-mod async_array_read_ops_common;
 #[cfg(feature = "async")]
 mod async_array_update_ops;
 #[cfg(feature = "async")]
@@ -122,11 +121,11 @@ mod async_array_write_ops_array_cached;
 
 pub use array_mut_ops::ArrayMutOps;
 pub use array_ops::ArrayOps;
+#[cfg(feature = "async")]
+pub use array_read_ops::AsyncArrayReadOps;
 pub use array_read_ops::SyncArrayReadOps;
 pub use array_update_ops::SyncArrayUpdateOps;
 pub use array_write_ops::SyncArrayWriteOps;
-#[cfg(feature = "async")]
-pub use async_array_read_ops::AsyncArrayReadOps;
 #[cfg(feature = "async")]
 pub use async_array_update_ops::AsyncArrayUpdateOps;
 #[cfg(feature = "async")]
@@ -268,33 +267,10 @@ pub(in crate::array) fn validate_partial_chunk_subset(
 /// `shape` must be validated by the caller, since it sizes the output of F order before any retrieval.
 /// If `order` reorders the elements of `shape`, fixed length data is decoded by `retrieve_into` into buffers with an F-ordered layout, and variable length data is retrieved in C order by `retrieve_c_order` and reordered.
 /// Otherwise, the C and F orders of the elements coincide, and the elements retrieved by `retrieve_c_order` are labelled `order`.
-fn retrieve_in_order<T, B>(
-    data_type: &DataType,
-    order: ElementOrder,
-    shape: &[u64],
-    retrieve_into: impl FnOnce(&mut ArrayBytesTarget<'_>) -> Result<(), ArrayError>,
-    retrieve_c_order: impl FnOnce() -> Result<B, ArrayError>,
-) -> Result<T, ArrayError>
-where
-    T: FromArrayBytes,
-    B: COrderBytes,
-{
-    if !order.is_reordered(shape) {
-        return retrieve_c_order()?.into_elements(shape, data_type, order);
-    }
-    if let Some(mut buffers) = FixedDecodeBuffers::new(data_type, shape) {
-        retrieve_into(&mut buffers.target_in_order(ElementOrder::F)?)?;
-        // SAFETY: a successful retrieval into a target writes every element, and only 0 or 1 to masks (the `decode_into` contract)
-        unsafe { from_f_order_buffers(buffers, shape, data_type) }
-    } else {
-        from_c_order_in_f_order(retrieve_c_order()?.borrow(), shape, data_type)
-    }
-}
-
-/// Retrieve `T` with the elements of `shape` in `order` asynchronously.
-///
-/// This is the asynchronous counterpart of [`retrieve_in_order`].
-#[cfg(feature = "async")]
+#[ambisync(
+    sync(fns("async_{}"), types(AsyncFnOnce => FnOnce)),
+    async(feature = "async")
+)]
 async fn async_retrieve_in_order<T, B>(
     data_type: &DataType,
     order: ElementOrder,
@@ -318,6 +294,121 @@ where
     } else {
         from_c_order_in_f_order(retrieve_c_order().await?.borrow(), shape, data_type)
     }
+}
+
+/// Map `f` over the indices of `chunks` with up to `concurrent_limit` concurrent calls, collecting the results in order.
+///
+/// A `concurrent_limit` of zero is unconstrained.
+#[ambisync(
+    sync(fns("async_{}"), types(Fut => Result<T, ArrayError>)),
+    async(feature = "async")
+)]
+async fn async_concurrent_try_map<
+    #[sync_bounds(MaybeSend)] T,
+    #[sync_bounds(Fn(ArrayIndices) -> Fut + MaybeSend + MaybeSync)] F: Fn(ArrayIndices) -> Fut,
+    #[async_only] Fut: Future<Output = Result<T, ArrayError>>,
+>(
+    chunks: &dyn Indexer,
+    concurrent_limit: usize,
+    f: F,
+) -> Result<Vec<T>, ArrayError> {
+    ambisync::alt!(
+        sync => {
+            if let Some(chunks) = chunks.as_array_subset() {
+                chunks
+                    .indices()
+                    .concurrent_limit(concurrent_limit)
+                    .map(f)
+                    .collect()
+            } else {
+                // `Indexer::iter_indices` is a sequential iterator, so collect it for parallel iteration.
+                chunks
+                    .iter_indices()
+                    .collect::<Vec<_>>()
+                    .concurrent_limit(concurrent_limit)
+                    .map(f)
+                    .collect()
+            }
+        },
+        async => {
+            if let Some(chunks) = chunks.as_array_subset() {
+                try_collect_buffered(chunks.indices().into_iter().map(f), concurrent_limit).await
+            } else {
+                try_collect_buffered(chunks.iter_indices().map(f), concurrent_limit).await
+            }
+        },
+    )
+}
+
+/// Await `futures` with up to `concurrent_limit` in flight, collecting their results in order.
+///
+/// A `concurrent_limit` of zero is unconstrained.
+#[cfg(feature = "async")]
+async fn try_collect_buffered<T, Fut>(
+    futures: impl Iterator<Item = Fut>,
+    concurrent_limit: usize,
+) -> Result<Vec<T>, ArrayError>
+where
+    Fut: Future<Output = Result<T, ArrayError>>,
+{
+    let mut values = Vec::with_capacity(futures.size_hint().0);
+    // `buffered(0)` never makes progress.
+    let mut results = futures::stream::iter(futures).buffered(match concurrent_limit {
+        0 => usize::MAX,
+        limit => limit,
+    });
+    while let Some(value) = results.try_next().await? {
+        values.push(value);
+    }
+    Ok(values)
+}
+
+/// Call `f` on the indices of `chunks` with up to `concurrent_limit` concurrent calls, stopping at the first error.
+///
+/// A `concurrent_limit` of zero is unconstrained.
+#[ambisync(
+    sync(fns("async_{}"), types(Fut => Result<(), ArrayError>)),
+    async(feature = "async")
+)]
+async fn async_concurrent_try_for_each<
+    #[sync_bounds(Fn(ArrayIndices) -> Fut + MaybeSend + MaybeSync)] F: Fn(ArrayIndices) -> Fut,
+    #[async_only] Fut: Future<Output = Result<(), ArrayError>>,
+>(
+    chunks: &dyn Indexer,
+    concurrent_limit: usize,
+    f: F,
+) -> Result<(), ArrayError> {
+    ambisync::alt!(
+        sync => {
+            if let Some(chunks) = chunks.as_array_subset() {
+                chunks
+                    .indices()
+                    .concurrent_limit(concurrent_limit)
+                    .try_for_each(f)
+            } else {
+                // `Indexer::iter_indices` is a sequential iterator, so collect it for parallel iteration.
+                chunks
+                    .iter_indices()
+                    .collect::<Vec<_>>()
+                    .concurrent_limit(concurrent_limit)
+                    .try_for_each(f)
+            }
+        },
+        async => {
+            // `try_for_each_concurrent` treats a zero limit as unconstrained.
+            if let Some(chunks) = chunks.as_array_subset() {
+                futures::stream::iter(chunks.indices())
+                    .map(Ok)
+                    .try_for_each_concurrent(Some(concurrent_limit), f)
+                    .await
+            } else {
+                futures::stream::iter(chunks.iter_indices())
+                    .map(Ok)
+                    .try_for_each_concurrent(Some(concurrent_limit), f)
+                    .await
+            }
+        },
+    )
 }
 
 /// Return `chunk`, in the element order of `array`, if it exists, otherwise the fill value of the chunk at `chunk_indices`.

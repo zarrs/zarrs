@@ -6,6 +6,7 @@
 //! transformers of an array are only known after its metadata is read.
 //! A storage transformer that remaps metadata keys therefore makes the array unopenable.
 
+use ambisync::ambisync;
 use std::sync::Arc;
 
 #[cfg(feature = "async")]
@@ -28,11 +29,21 @@ impl<TStorage: ?Sized> Array<TStorage> {
     }
 }
 
-impl<TStorage: ?Sized + SyncReadableStorageTraits + 'static> Array<TStorage> {
+#[ambisync(
+    sync(
+        fns("async_{}", "create_async_{} => create_{}"),
+        types("Async{} => Sync{}")
+    ),
+    async(feature = "async")
+)]
+impl<TStorage: ?Sized + AsyncReadableStorageTraits + 'static> Array<TStorage> {
     /// The readable storage of the array, transformed by its storage transformers.
-    pub(crate) fn readable_storage(&self) -> Result<SyncReadableStorage, StorageError> {
+    pub(crate) async fn async_readable_storage(
+        &self,
+    ) -> Result<AsyncReadableStorage, StorageError> {
         self.storage_transformers()
-            .create_readable_transformer(self.storage_handle())
+            .create_async_readable_transformer(self.storage_handle())
+            .await
     }
 }
 
@@ -51,18 +62,6 @@ impl<TStorage: ?Sized + SyncReadableWritableStorageTraits + 'static> Array<TStor
     ) -> Result<SyncReadableWritableStorage, StorageError> {
         self.storage_transformers()
             .create_readable_writable_transformer(self.storage_handle())
-    }
-}
-
-#[cfg(feature = "async")]
-impl<TStorage: ?Sized + AsyncReadableStorageTraits + 'static> Array<TStorage> {
-    /// The asynchronous readable storage of the array, transformed by its storage transformers.
-    pub(crate) async fn async_readable_storage(
-        &self,
-    ) -> Result<AsyncReadableStorage, StorageError> {
-        self.storage_transformers()
-            .create_async_readable_transformer(self.storage_handle())
-            .await
     }
 }
 

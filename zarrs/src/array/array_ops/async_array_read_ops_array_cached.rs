@@ -4,7 +4,7 @@ use zarrs_codec::Resources;
 
 use futures::{StreamExt, TryStreamExt};
 
-use super::async_array_read_ops_common::{AsyncRetrieveInto, retrieve_multi_chunk_fixed_into};
+use super::array_read_ops_common::{AsyncRetrieveInto, async_retrieve_multi_chunk_fixed_into};
 use super::{
     Array, ArrayCached, ArrayError, ArraySubset, ArraySubsetTraits, AsyncArrayReadOps,
     AsyncReadableStorageTraits, COrderBytes, ChunkGrid, CodecOptions, FromArrayBytes, Indexer,
@@ -176,7 +176,7 @@ where
         optional_depth,
         &array_subset.shape(),
     );
-    retrieve_multi_chunk_fixed_into(
+    async_retrieve_multi_chunk_fixed_into(
         array,
         array_subset,
         chunks,
@@ -525,7 +525,7 @@ where
         output_target: &mut ArrayBytesTarget<'_>,
         resources: &Resources,
     ) -> Result<(), ArrayError> {
-        super::async_array_read_ops_common::retrieve_array_subset_into(
+        super::array_read_ops_common::async_retrieve_array_subset_into(
             self.array().as_ref(),
             self,
             array_subset,

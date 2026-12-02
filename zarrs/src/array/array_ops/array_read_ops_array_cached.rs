@@ -5,7 +5,7 @@ use zarrs_codec::Resources;
 #[cfg(not(target_arch = "wasm32"))]
 use rayon::iter::ParallelIterator;
 
-use super::array_read_ops_common::retrieve_multi_chunk_fixed_into;
+use super::array_read_ops_common::{RetrieveInto, retrieve_multi_chunk_fixed_into};
 use super::{
     Array, ArrayCached, ArrayError, ArraySubset, ArraySubsetTraits, COrderBytes, ChunkGrid,
     CodecOptions, FromArrayBytes, Indexer, SyncArrayReadOps, SyncReadableStorageTraits,
@@ -170,16 +170,14 @@ where
         chunks,
         chunk_concurrent_limit,
         &buffers.target()?,
-        options,
-        resources,
-        &|chunk_indices, chunk_subset, overlap, target, options, resources| {
+        |chunk_indices, chunk_subset, overlap, mut target| {
             retrieve_chunk_overlap_into(
                 cache,
                 array,
-                chunk_indices,
-                chunk_subset,
-                overlap,
-                target,
+                &chunk_indices,
+                &chunk_subset,
+                &overlap,
+                &mut target,
                 options,
                 resources,
             )
@@ -220,6 +218,39 @@ where
     ) -> Result<(), ArrayError> {
         self.cache().cached_partial_chunk_into(
             self.array().as_ref(),
+            chunk_indices,
+            indexer,
+            output_target,
+            options,
+            resources,
+        )
+    }
+}
+
+impl<TStorage, C> RetrieveInto for ArrayCached<TStorage, C>
+where
+    TStorage: ?Sized + SyncReadableStorageTraits + 'static,
+    C: SyncArrayCache + ?Sized,
+{
+    fn retrieve_chunk_into(
+        &self,
+        chunk_indices: &[u64],
+        output_target: &mut ArrayBytesTarget<'_>,
+        options: &CodecOptions,
+        resources: &Resources,
+    ) -> Result<(), ArrayError> {
+        self.retrieve_chunk_into_with_options(chunk_indices, output_target, options, resources)
+    }
+
+    fn retrieve_partial_chunk_into(
+        &self,
+        chunk_indices: &[u64],
+        indexer: &dyn Indexer,
+        output_target: &mut ArrayBytesTarget<'_>,
+        options: &CodecOptions,
+        resources: &Resources,
+    ) -> Result<(), ArrayError> {
+        self.retrieve_partial_chunk_into_with_options(
             chunk_indices,
             indexer,
             output_target,
@@ -440,29 +471,13 @@ where
         resources: &Resources,
     ) -> Result<(), ArrayError> {
         super::array_read_ops_common::retrieve_array_subset_into(
+            self.array().as_ref(),
             self,
             array_subset,
             output_target,
             self.array().chunk_concurrent_minimum,
             self.codec_options(),
             resources,
-            |chunk_indices, output_target, options, resources| {
-                self.retrieve_chunk_into_with_options(
-                    chunk_indices,
-                    output_target,
-                    options,
-                    resources,
-                )
-            },
-            |chunk_indices, chunk_subset, output_target, options, resources| {
-                self.retrieve_partial_chunk_into_with_options(
-                    chunk_indices,
-                    chunk_subset,
-                    output_target,
-                    options,
-                    resources,
-                )
-            },
         )
     }
 
