@@ -3,13 +3,16 @@
 mod coalesce;
 #[cfg(feature = "async")]
 mod offload;
+mod prefetch;
 
 #[cfg(feature = "async")]
 pub use offload::async_drive_offload;
 #[cfg(all(feature = "async", not(target_arch = "wasm32")))]
 pub(crate) use offload::spawn_on_rayon;
 #[cfg(feature = "async")]
-pub(crate) use offload::{offload_active, should_offload};
+pub(crate) use offload::{
+    async_drive_offload_plain, async_drive_prepare_then_offload, offload_active, should_offload,
+};
 
 use std::ops::ControlFlow;
 
@@ -26,7 +29,9 @@ use zarrs_codec::plan::{
 use zarrs_codec::stream::BytePayload;
 use zarrs_codec::{CodecError, CodecOptions, CowBytes, RecommendedConcurrency};
 use zarrs_storage::byte_range::ByteRange;
-use zarrs_storage::{PartialReadOptions, ReadCoalescing, WritePayload};
+use zarrs_storage::{
+    PartialReadMeta, PartialReadOptions, ReadCoalescing, StorageError, WritePayload,
+};
 
 #[cfg(feature = "async")]
 use super::{AsyncBytesPartialDecoderTraits, AsyncBytesPartialEncoderTraits};
@@ -35,6 +40,7 @@ use coalesce::{
     CoalescedForkGroup, CoalescedRanges, ForkReadCandidate, effective_read_coalescing,
     group_fork_reads, known_range,
 };
+use prefetch::{DriveState, PrefetchPlan};
 
 use crate::IntoConcurrentLimitIterator;
 use crate::array::concurrency::split_resources;
@@ -469,6 +475,7 @@ fn plan_fork_indexed<'a>(
     indexed: &(dyn IndexedTasks<'a> + 'a),
     coalescing: ReadCoalescing,
     ctx: &ComputeCtx,
+    state: &DriveState,
 ) -> Result<Vec<IndexedForkWork<'a>>, CodecError> {
     let len = indexed.len();
     let mut member_slots: Vec<Option<CoalescedIndexedMember<'a>>> = Vec::with_capacity(len);
@@ -482,7 +489,9 @@ fn plan_fork_indexed<'a>(
                 let outcome = indexed.compute(child_idx, Reads::Missing, ctx)?;
                 match advance_planning_step(TaskStep::Ready(outcome), ctx)? {
                     TaskStep::Deferred(deferred) => {
-                        if let Some(resolved) = extract_coalescable_ranges(&deferred)? {
+                        if let Some(resolved) = extract_coalescable_ranges(&deferred)?
+                            && !state.covers_all_resolved(&resolved)
+                        {
                             let cand_idx = member_slots.len();
                             member_slots.push(Some(CoalescedIndexedMember::Step {
                                 child_idx,
@@ -522,7 +531,7 @@ fn plan_fork_indexed<'a>(
                     }
                     resolved.push(r);
                 }
-                if all_coalescable {
+                if all_coalescable && !state.covers_all_resolved(&resolved) {
                     let cand_idx = member_slots.len();
                     member_slots.push(Some(CoalescedIndexedMember::Indexed { child_idx, hint }));
                     candidates.push(ForkReadCandidate {
@@ -568,6 +577,7 @@ fn plan_fork_tasks<'a>(
     tasks: Vec<Task<'a>>,
     coalescing: ReadCoalescing,
     ctx: &ComputeCtx,
+    state: &DriveState,
 ) -> Result<Vec<TaskForkWork<'a>>, CodecError> {
     let mut coalescable_steps: Vec<Option<(usize, DeferredStep<'a>)>> = Vec::new();
     let mut candidates = Vec::new();
@@ -582,7 +592,9 @@ fn plan_fork_tasks<'a>(
                 });
             }
             TaskStep::Deferred(step) => {
-                if let Some(resolved) = extract_coalescable_ranges(&step)? {
+                if let Some(resolved) = extract_coalescable_ranges(&step)?
+                    && !state.covers_all_resolved(&resolved)
+                {
                     let cand_idx = coalescable_steps.len();
                     coalescable_steps.push(Some((child_idx, step)));
                     candidates.push(ForkReadCandidate {
@@ -664,14 +676,25 @@ fn apply_join<'a>(
     }
 }
 
-/// Fetch one or more external ranges synchronously without metadata, avoiding a `Vec` allocation
-/// for single-range requests.
+/// Fetch one or more external ranges synchronously, passing `if_match` when pinned in `state`.
 fn sync_fetch_range_slice<'b, H: SyncBytesPartialDecoderTraits + ?Sized>(
     ranges: &[ByteRange],
     input: &'b H,
     options: &CodecOptions,
     resources: &Resources,
+    state: &DriveState,
 ) -> Result<Option<SmallVec<[CowBytes<'b>; 1]>>, CodecIoError> {
+    if state.if_match().is_some() {
+        let read_options = state.read_options();
+        return Ok(input
+            .partial_decode_many_with_meta(
+                Box::new(ranges.iter().copied()),
+                options,
+                resources,
+                &read_options,
+            )?
+            .map(|(raw, _)| SmallVec::from_vec(raw)));
+    }
     if let [single] = ranges {
         Ok(input
             .partial_decode(*single, options, resources)?
@@ -683,52 +706,75 @@ fn sync_fetch_range_slice<'b, H: SyncBytesPartialDecoderTraits + ?Sized>(
     }
 }
 
-/// Execute a size-aware [`ExternalFetch`] synchronously against `input`, using
-/// `partial_decode_many_with_meta` with a single `size` fallback if the store does not report size.
-fn sync_fetch_with_size<'a, H: SyncBytesPartialDecoderTraits + ?Sized>(
+/// Extract the single byte slice expected from a 1-range `partial_decode_many_with_meta` response.
+fn pop_single_raw_slice<'a>(mut raw: Vec<CowBytes<'a>>) -> Result<CowBytes<'a>, CodecError> {
+    match raw.pop() {
+        Some(bytes) if raw.is_empty() => Ok(bytes),
+        other => {
+            let count = raw.len() + usize::from(other.is_some());
+            Err(CodecError::Other(format!(
+                "storage returned {count} byte ranges, expected 1"
+            )))
+        }
+    }
+}
+
+/// Execute a metadata-aware or conditional [`ExternalFetch`] synchronously against `input`,
+/// returning both the resolved [`Reads`] and any [`PartialReadMeta`] reported by storage.
+#[inline(never)]
+fn sync_fetch_meta<'a, H: SyncBytesPartialDecoderTraits + ?Sized>(
     fetch: ExternalFetch<'_>,
-    size_source: &ByteSource<'a>,
+    size_source: Option<&ByteSource<'a>>,
+    read_options: PartialReadOptions<'_>,
     input: &H,
     options: &CodecOptions,
     resources: &Resources,
-) -> Result<Reads<'a>, CodecIoError> {
-    let read_options = PartialReadOptions::default();
+) -> Result<(Reads<'a>, Option<PartialReadMeta>), CodecIoError> {
     match fetch {
-        ExternalFetch::SizeOnly => match input.size()? {
-            None => Ok(Reads::Missing),
-            Some(root_size) => Ok(Reads::present_with_size(
-                SmallVec::new(),
-                Some(size_source.resolve_total_size(root_size)?),
-            )),
-        },
+        ExternalFetch::SizeOnly => {
+            let Some(size_source) = size_source else {
+                return Err(
+                    CodecError::Other("size-only fetch missing byte source".to_string()).into(),
+                );
+            };
+            match input.size()? {
+                None => Ok((Reads::Missing, None)),
+                Some(root_size) => Ok((
+                    Reads::present_with_size(
+                        SmallVec::new(),
+                        Some(size_source.resolve_total_size(root_size)?),
+                    ),
+                    None,
+                )),
+            }
+        }
         ExternalFetch::Single(resolved) => {
             let ext_range = resolved.external_range();
-            let Some((mut raw, meta)) = input.partial_decode_many_with_meta(
+            let Some((raw, meta)) = input.partial_decode_many_with_meta(
                 Box::new([ext_range].into_iter()),
                 options,
                 resources,
                 &read_options,
             )?
             else {
-                return Ok(Reads::Missing);
+                return Ok((Reads::Missing, None));
             };
-            let bytes = match raw.pop() {
-                Some(bytes) if raw.is_empty() => bytes,
-                other => {
-                    let count = raw.len() + usize::from(other.is_some());
-                    return Err(CodecError::Other(format!(
-                        "storage returned {count} byte ranges, expected 1"
-                    ))
-                    .into());
+            let bytes = pop_single_raw_slice(raw)?;
+            let root_size = if size_source.is_some() {
+                match meta.total_size {
+                    Some(sz) => Some(sz),
+                    None if ext_range == ByteRange::FromStart(0, None) => Some(bytes.len() as u64),
+                    None => input.size()?,
                 }
-            };
-            let root_size = match meta.total_size {
-                Some(sz) => Some(sz),
-                None if ext_range == ByteRange::FromStart(0, None) => Some(bytes.len() as u64),
-                None => input.size()?,
+            } else {
+                None
             };
             let reads = finish_single(resolved, Some(bytes))?;
-            Ok(attach_total_size(reads, size_source, root_size)?)
+            let reads = match size_source {
+                Some(src) => attach_total_size(reads, src, root_size)?,
+                None => reads,
+            };
+            Ok((reads, Some(meta)))
         }
         ExternalFetch::ManyPlain(ranges) => {
             let Some((raw, meta)) = input.partial_decode_many_with_meta(
@@ -738,17 +784,25 @@ fn sync_fetch_with_size<'a, H: SyncBytesPartialDecoderTraits + ?Sized>(
                 &read_options,
             )?
             else {
-                return Ok(Reads::Missing);
+                return Ok((Reads::Missing, None));
             };
-            let root_size = match meta.total_size {
-                Some(sz) => Some(sz),
-                None => match inferred_full_read_size(ranges, &raw) {
+            let root_size = if size_source.is_some() {
+                match meta.total_size {
                     Some(sz) => Some(sz),
-                    None => input.size()?,
-                },
+                    None => match inferred_full_read_size(ranges, &raw) {
+                        Some(sz) => Some(sz),
+                        None => input.size()?,
+                    },
+                }
+            } else {
+                None
             };
             let reads = finish_many_plain(ranges, Some(raw))?;
-            Ok(attach_total_size(reads, size_source, root_size)?)
+            let reads = match size_source {
+                Some(src) => attach_total_size(reads, src, root_size)?,
+                None => reads,
+            };
+            Ok((reads, Some(meta)))
         }
         ExternalFetch::CoalescedPlain { ranges, coalesced } => {
             let Some((raw, meta)) = input.partial_decode_many_with_meta(
@@ -758,18 +812,26 @@ fn sync_fetch_with_size<'a, H: SyncBytesPartialDecoderTraits + ?Sized>(
                 &read_options,
             )?
             else {
-                return Ok(Reads::Missing);
+                return Ok((Reads::Missing, None));
             };
-            let root_size = match meta.total_size {
-                Some(sz) => Some(sz),
-                None => match inferred_full_read_size(&coalesced.fetch_ranges, &raw) {
+            let root_size = if size_source.is_some() {
+                match meta.total_size {
                     Some(sz) => Some(sz),
-                    None => input.size()?,
-                },
+                    None => match inferred_full_read_size(&coalesced.fetch_ranges, &raw) {
+                        Some(sz) => Some(sz),
+                        None => input.size()?,
+                    },
+                }
+            } else {
+                None
             };
             let extracted = coalesced.extract(Some(SmallVec::from_vec(raw)))?;
             let reads = finish_many_plain(ranges, extracted)?;
-            Ok(attach_total_size(reads, size_source, root_size)?)
+            let reads = match size_source {
+                Some(src) => attach_total_size(reads, src, root_size)?,
+                None => reads,
+            };
+            Ok((reads, Some(meta)))
         }
         ExternalFetch::Many {
             resolved,
@@ -782,17 +844,25 @@ fn sync_fetch_with_size<'a, H: SyncBytesPartialDecoderTraits + ?Sized>(
                 &read_options,
             )?
             else {
-                return Ok(Reads::Missing);
+                return Ok((Reads::Missing, None));
             };
-            let root_size = match meta.total_size {
-                Some(sz) => Some(sz),
-                None => match inferred_full_read_size(&ext_ranges, &raw) {
+            let root_size = if size_source.is_some() {
+                match meta.total_size {
                     Some(sz) => Some(sz),
-                    None => input.size()?,
-                },
+                    None => match inferred_full_read_size(&ext_ranges, &raw) {
+                        Some(sz) => Some(sz),
+                        None => input.size()?,
+                    },
+                }
+            } else {
+                None
             };
             let reads = finish_many(&resolved, Some(raw))?;
-            Ok(attach_total_size(reads, size_source, root_size)?)
+            let reads = match size_source {
+                Some(src) => attach_total_size(reads, src, root_size)?,
+                None => reads,
+            };
+            Ok((reads, Some(meta)))
         }
         ExternalFetch::Coalesced {
             resolved,
@@ -805,29 +875,87 @@ fn sync_fetch_with_size<'a, H: SyncBytesPartialDecoderTraits + ?Sized>(
                 &read_options,
             )?
             else {
-                return Ok(Reads::Missing);
+                return Ok((Reads::Missing, None));
             };
-            let root_size = match meta.total_size {
-                Some(sz) => Some(sz),
-                None => match inferred_full_read_size(&coalesced.fetch_ranges, &raw) {
+            let root_size = if size_source.is_some() {
+                match meta.total_size {
                     Some(sz) => Some(sz),
-                    None => input.size()?,
-                },
+                    None => match inferred_full_read_size(&coalesced.fetch_ranges, &raw) {
+                        Some(sz) => Some(sz),
+                        None => input.size()?,
+                    },
+                }
+            } else {
+                None
             };
             let extracted = coalesced.extract(Some(SmallVec::from_vec(raw)))?;
             let reads = finish_many(&resolved, extracted)?;
-            Ok(attach_total_size(reads, size_source, root_size)?)
+            let reads = match size_source {
+                Some(src) => attach_total_size(reads, src, root_size)?,
+                None => reads,
+            };
+            Ok((reads, Some(meta)))
         }
     }
 }
 
-/// Execute a [`PreparedFetch`] synchronously against `input`.
-fn sync_fetch<'a, H: SyncBytesPartialDecoderTraits + ?Sized>(
+/// Execute a speculative header/footer prefetch synchronously, falling back to a whole-object read
+/// if the store rejects a widened range larger than the object with `InvalidByteRangeError`.
+#[inline(never)]
+fn sync_fetch_prefetch<'a, H: SyncBytesPartialDecoderTraits + ?Sized>(
+    resolved: ResolvedRange,
+    plan: PrefetchPlan,
+    size_source: Option<&ByteSource<'a>>,
+    input: &H,
+    options: &CodecOptions,
+    resources: &Resources,
+    state: &mut DriveState,
+) -> Result<Reads<'a>, CodecIoError> {
+    let read_options = PartialReadOptions::default();
+    let (raw_opt, was_full_fallback) = match input.partial_decode_many_with_meta(
+        Box::new([plan.fetch_range].into_iter()),
+        options,
+        resources,
+        &read_options,
+    ) {
+        Ok(res) => (res, false),
+        Err(StorageError::InvalidByteRangeError(_)) => (
+            input.partial_decode_many_with_meta(
+                Box::new([ByteRange::FromStart(0, None)].into_iter()),
+                options,
+                resources,
+                &read_options,
+            )?,
+            true,
+        ),
+        Err(err) => return Err(err.into()),
+    };
+    let Some((raw, meta)) = raw_opt else {
+        state.mark_initial_read_done();
+        return Ok(Reads::Missing);
+    };
+    let bytes = pop_single_raw_slice(raw)?;
+    let (req_slice, total_size) = state.finish_prefetch(plan, bytes, &meta, was_full_fallback)?;
+    let reads = finish_single(resolved, Some(req_slice))?;
+    if let Some(src) = size_source {
+        let root_size = match total_size {
+            Some(sz) => Some(sz),
+            None => input.size()?,
+        };
+        Ok(attach_total_size(reads, src, root_size)?)
+    } else {
+        Ok(reads)
+    }
+}
+
+/// Execute a [`PreparedFetch`] synchronously without prefetch or conditional-read state.
+fn sync_fetch_plain<'a, H: SyncBytesPartialDecoderTraits + ?Sized>(
     prepared: PreparedFetch<'a, '_>,
     input: &H,
     options: &CodecOptions,
     resources: &Resources,
 ) -> Result<Reads<'a>, CodecIoError> {
+    let inactive = DriveState::default();
     match prepared {
         PreparedFetch::Immediate(reads) => Ok(reads),
         PreparedFetch::External {
@@ -847,8 +975,13 @@ fn sync_fetch<'a, H: SyncBytesPartialDecoderTraits + ?Sized>(
                 Ok(finish_many_plain(ranges, raw)?)
             }
             ExternalFetch::CoalescedPlain { ranges, coalesced } => {
-                let raw =
-                    sync_fetch_range_slice(&coalesced.fetch_ranges, input, options, resources)?;
+                let raw = sync_fetch_range_slice(
+                    &coalesced.fetch_ranges,
+                    input,
+                    options,
+                    resources,
+                    &inactive,
+                )?;
                 let extracted = coalesced.extract(raw)?;
                 Ok(finish_many_plain(ranges, extracted)?)
             }
@@ -867,8 +1000,13 @@ fn sync_fetch<'a, H: SyncBytesPartialDecoderTraits + ?Sized>(
                 resolved,
                 coalesced,
             } => {
-                let raw =
-                    sync_fetch_range_slice(&coalesced.fetch_ranges, input, options, resources)?;
+                let raw = sync_fetch_range_slice(
+                    &coalesced.fetch_ranges,
+                    input,
+                    options,
+                    resources,
+                    &inactive,
+                )?;
                 let extracted = coalesced.extract(raw)?;
                 Ok(finish_many(&resolved, extracted)?)
             }
@@ -879,8 +1017,112 @@ fn sync_fetch<'a, H: SyncBytesPartialDecoderTraits + ?Sized>(
         PreparedFetch::External {
             fetch,
             size_source: Some(size_source),
-        } => sync_fetch_with_size(fetch, size_source, input, options, resources),
+        } => Ok(sync_fetch_meta(
+            fetch,
+            Some(size_source),
+            PartialReadOptions::default(),
+            input,
+            options,
+            resources,
+        )?
+        .0),
     }
+}
+
+/// Execute a [`PreparedFetch`] synchronously on the sequential root loop, updating `state` on the
+/// initial read (prefetch window + conditional `if_match` version token).
+fn sync_fetch_root<'a, H: SyncBytesPartialDecoderTraits + ?Sized>(
+    prepared: PreparedFetch<'a, '_>,
+    input: &H,
+    options: &CodecOptions,
+    resources: &Resources,
+    state: &mut DriveState,
+) -> Result<Reads<'a>, CodecIoError> {
+    if state.is_inactive() {
+        return sync_fetch_plain(prepared, input, options, resources);
+    }
+    let PreparedFetch::External { fetch, size_source } = prepared else {
+        return sync_fetch_plain(prepared, input, options, resources);
+    };
+    if let Some(reads) = state.try_serve_fetch(&fetch, size_source)? {
+        return Ok(reads);
+    }
+    if let ExternalFetch::Single(resolved) = &fetch
+        && let Some(plan) = state.plan_initial_prefetch(resolved.external_range())
+    {
+        let ExternalFetch::Single(resolved) = fetch else {
+            return Err(CodecError::Other("expected single fetch for prefetch".to_string()).into());
+        };
+        return sync_fetch_prefetch(
+            resolved,
+            plan,
+            size_source,
+            input,
+            options,
+            resources,
+            state,
+        );
+    }
+    if state.should_capture_version() || state.if_match().is_some() || size_source.is_some() {
+        let (reads, meta) = sync_fetch_meta(
+            fetch,
+            size_source,
+            state.read_options(),
+            input,
+            options,
+            resources,
+        )?;
+        if let Some(meta) = meta {
+            state.record_meta(&meta);
+        } else {
+            state.mark_initial_read_done();
+        }
+        return Ok(reads);
+    }
+    state.mark_initial_read_done();
+    sync_fetch_plain(
+        PreparedFetch::External { fetch, size_source },
+        input,
+        options,
+        resources,
+    )
+}
+
+/// Execute a [`PreparedFetch`] synchronously with shared read-only `state` (inside forks / nested
+/// tasks), serving hits from any prefetched window and passing `if_match` on storage reads.
+fn sync_fetch_shared<'a, H: SyncBytesPartialDecoderTraits + ?Sized>(
+    prepared: PreparedFetch<'a, '_>,
+    input: &H,
+    options: &CodecOptions,
+    resources: &Resources,
+    state: &DriveState,
+) -> Result<Reads<'a>, CodecIoError> {
+    if state.is_inactive() {
+        return sync_fetch_plain(prepared, input, options, resources);
+    }
+    let PreparedFetch::External { fetch, size_source } = prepared else {
+        return sync_fetch_plain(prepared, input, options, resources);
+    };
+    if let Some(reads) = state.try_serve_fetch(&fetch, size_source)? {
+        return Ok(reads);
+    }
+    if state.if_match().is_some() || size_source.is_some() {
+        return Ok(sync_fetch_meta(
+            fetch,
+            size_source,
+            state.read_options(),
+            input,
+            options,
+            resources,
+        )?
+        .0);
+    }
+    sync_fetch_plain(
+        PreparedFetch::External { fetch, size_source },
+        input,
+        options,
+        resources,
+    )
 }
 
 /// Drive a pre-extracted [`TaskStep`] synchronously to completion.
@@ -890,22 +1132,30 @@ fn drive_task_step_sync<'a, H: SyncBytesPartialDecoderTraits + ?Sized>(
     options: &CodecOptions,
     resources: &Resources,
     coalescing: Option<ReadCoalescing>,
+    state: &DriveState,
 ) -> Result<TaskValue<'a>, CodecIoError> {
     let outcome = match step {
         TaskStep::Ready(outcome) => outcome,
         TaskStep::Deferred(step) => {
-            let reads = sync_fetch(prepare_step(&step, coalescing)?, input, options, resources)?;
+            let reads = sync_fetch_shared(
+                prepare_step(&step, coalescing)?,
+                input,
+                options,
+                resources,
+                state,
+            )?;
             let ctx = ComputeCtx::new(resources.compute().clone());
             step.run(reads, &ctx)?
         }
     };
     match outcome_step(outcome)? {
         ControlFlow::Break(value) => Ok(value),
-        ControlFlow::Continue(next) => drive(next, input, options, resources),
+        ControlFlow::Continue(next) => drive_with_state(next, input, options, resources, state),
     }
 }
 
 /// Execute an already-obtained [`ChildStep`] of an [`IndexedTasks`] synchronously.
+#[expect(clippy::too_many_arguments)]
 fn drive_indexed_step_sync<'a, H: SyncBytesPartialDecoderTraits + ?Sized>(
     indexed: &(dyn IndexedTasks<'a> + 'a),
     index: usize,
@@ -914,6 +1164,7 @@ fn drive_indexed_step_sync<'a, H: SyncBytesPartialDecoderTraits + ?Sized>(
     options: &CodecOptions,
     resources: &Resources,
     coalescing: Option<ReadCoalescing>,
+    state: &DriveState,
 ) -> Result<TaskValue<'a>, CodecIoError> {
     let outcome = match step {
         ChildStep::Skip => return Ok(TaskValue::None),
@@ -923,14 +1174,14 @@ fn drive_indexed_step_sync<'a, H: SyncBytesPartialDecoderTraits + ?Sized>(
         }
         ChildStep::Read { source, intent, .. } => {
             let prepared = prepare_read_intent(Some(&source), &intent, coalescing)?;
-            let reads = sync_fetch(prepared, input, options, resources)?;
+            let reads = sync_fetch_shared(prepared, input, options, resources, state)?;
             let ctx = ComputeCtx::new(resources.compute().clone());
             indexed.compute(index, reads, &ctx)?
         }
     };
     match outcome_step(outcome)? {
         ControlFlow::Break(value) => Ok(value),
-        ControlFlow::Continue(next) => drive(next, input, options, resources),
+        ControlFlow::Continue(next) => drive_with_state(next, input, options, resources, state),
     }
 }
 
@@ -942,9 +1193,12 @@ fn drive_indexed_child_sync<'a, H: SyncBytesPartialDecoderTraits + ?Sized>(
     options: &CodecOptions,
     resources: &Resources,
     coalescing: Option<ReadCoalescing>,
+    state: &DriveState,
 ) -> Result<TaskValue<'a>, CodecIoError> {
     let step = indexed.step(index)?;
-    drive_indexed_step_sync(indexed, index, step, input, options, resources, coalescing)
+    drive_indexed_step_sync(
+        indexed, index, step, input, options, resources, coalescing, state,
+    )
 }
 
 /// Execute a coalesced `Children::Indexed` fork synchronously.
@@ -961,8 +1215,9 @@ fn drive_fork_indexed_coalesced_sync<'a, H: SyncBytesPartialDecoderTraits + ?Siz
     ctx: &ComputeCtx,
     input: &H,
     options: &CodecOptions,
+    state: &DriveState,
 ) -> Result<Option<Vec<TaskValue<'a>>>, CodecIoError> {
-    let work = plan_fork_indexed(indexed, coalescing, ctx)?;
+    let work = plan_fork_indexed(indexed, coalescing, ctx, state)?;
     if work.is_empty() {
         return Ok(wants_values.then(|| (0..len).map(|_| TaskValue::None).collect()));
     }
@@ -993,7 +1248,9 @@ fn drive_fork_indexed_coalesced_sync<'a, H: SyncBytesPartialDecoderTraits + ?Siz
         };
         let val = match outcome_step(outcome)? {
             ControlFlow::Break(value) => value,
-            ControlFlow::Continue(next) => drive(next, input, options, &member_resources)?,
+            ControlFlow::Continue(next) => {
+                drive_with_state(next, input, options, &member_resources, state)?
+            }
         };
         Ok((child_idx, val))
     };
@@ -1010,6 +1267,7 @@ fn drive_fork_indexed_coalesced_sync<'a, H: SyncBytesPartialDecoderTraits + ?Siz
                         options,
                         &group_resources,
                         Some(coalescing),
+                        state,
                     )?;
                     if wants_values {
                         Ok(SmallVec::from_buf([(child_idx, val)]))
@@ -1024,6 +1282,7 @@ fn drive_fork_indexed_coalesced_sync<'a, H: SyncBytesPartialDecoderTraits + ?Siz
                         options,
                         &group_resources,
                         Some(coalescing),
+                        state,
                     )?;
                     if wants_values {
                         Ok(SmallVec::from_buf([(child_idx, val)]))
@@ -1037,6 +1296,7 @@ fn drive_fork_indexed_coalesced_sync<'a, H: SyncBytesPartialDecoderTraits + ?Siz
                         input,
                         options,
                         &group_resources,
+                        state,
                     )?;
                     let member_reads = group.split_reads(raw)?;
                     if wants_values {
@@ -1106,8 +1366,9 @@ fn drive_fork_tasks_coalesced_sync<'a, H: SyncBytesPartialDecoderTraits + ?Sized
     ctx: &ComputeCtx,
     input: &H,
     options: &CodecOptions,
+    state: &DriveState,
 ) -> Result<Option<Vec<TaskValue<'a>>>, CodecIoError> {
-    let work = plan_fork_tasks(tasks, coalescing, ctx)?;
+    let work = plan_fork_tasks(tasks, coalescing, ctx, state)?;
     if work.is_empty() {
         return Ok(wants_values.then(|| (0..len).map(|_| TaskValue::None).collect()));
     }
@@ -1133,7 +1394,9 @@ fn drive_fork_tasks_coalesced_sync<'a, H: SyncBytesPartialDecoderTraits + ?Sized
         let outcome = step.run(reads, &ctx)?;
         let val = match outcome_step(outcome)? {
             ControlFlow::Break(value) => value,
-            ControlFlow::Continue(next) => drive(next, input, options, &member_resources)?,
+            ControlFlow::Continue(next) => {
+                drive_with_state(next, input, options, &member_resources, state)?
+            }
         };
         Ok((child_idx, val))
     };
@@ -1148,6 +1411,7 @@ fn drive_fork_tasks_coalesced_sync<'a, H: SyncBytesPartialDecoderTraits + ?Sized
                         options,
                         &group_resources,
                         Some(coalescing),
+                        state,
                     )?;
                     if wants_values {
                         Ok(SmallVec::from_buf([(child_idx, val)]))
@@ -1161,6 +1425,7 @@ fn drive_fork_tasks_coalesced_sync<'a, H: SyncBytesPartialDecoderTraits + ?Sized
                         input,
                         options,
                         &group_resources,
+                        state,
                     )?;
                     let member_reads = group.split_reads(raw)?;
                     if wants_values {
@@ -1217,6 +1482,7 @@ fn drive_fork_tasks_coalesced_sync<'a, H: SyncBytesPartialDecoderTraits + ?Sized
 }
 
 /// Execute an [`Outcome::Fork`] synchronously, dropping `children` before invoking `join`.
+#[expect(clippy::too_many_arguments)]
 fn drive_fork_sync<'a, H: SyncBytesPartialDecoderTraits + ?Sized>(
     children: Children<'a>,
     join: Option<Join<'a>>,
@@ -1225,6 +1491,7 @@ fn drive_fork_sync<'a, H: SyncBytesPartialDecoderTraits + ?Sized>(
     resources: &Resources,
     ctx: &ComputeCtx,
     coalescing: Option<ReadCoalescing>,
+    state: &DriveState,
 ) -> Result<Outcome<'a>, CodecIoError> {
     let len = children.len();
     if len == 0 {
@@ -1239,11 +1506,12 @@ fn drive_fork_sync<'a, H: SyncBytesPartialDecoderTraits + ?Sized>(
                     return Ok(apply_join(join, Some(Vec::new()), ctx)?);
                 };
                 drop(tasks);
-                drive(child, input, options, resources)?
+                drive_with_state(child, input, options, resources, state)?
             }
             Children::Indexed(indexed) => {
-                let val =
-                    drive_indexed_child_sync(&*indexed, 0, input, options, resources, coalescing)?;
+                let val = drive_indexed_child_sync(
+                    &*indexed, 0, input, options, resources, coalescing, state,
+                )?;
                 drop(indexed);
                 val
             }
@@ -1267,6 +1535,7 @@ fn drive_fork_sync<'a, H: SyncBytesPartialDecoderTraits + ?Sized>(
                 ctx,
                 input,
                 options,
+                state,
             )?,
             Children::Indexed(indexed) => {
                 let res = drive_fork_indexed_coalesced_sync(
@@ -1280,6 +1549,7 @@ fn drive_fork_sync<'a, H: SyncBytesPartialDecoderTraits + ?Sized>(
                     ctx,
                     input,
                     options,
+                    state,
                 )?;
                 drop(indexed);
                 res
@@ -1297,23 +1567,27 @@ fn drive_fork_sync<'a, H: SyncBytesPartialDecoderTraits + ?Sized>(
                 let collected = if outer <= 1 {
                     tasks
                         .into_iter()
-                        .map(|child| drive(child, input, options, &inner_resources))
+                        .map(|child| {
+                            drive_with_state(child, input, options, &inner_resources, state)
+                        })
                         .collect::<Result<Vec<_>, _>>()?
                 } else {
                     tasks
                         .concurrent_limit(outer)
-                        .map(|child| drive(child, input, options, &inner_resources))
+                        .map(|child| {
+                            drive_with_state(child, input, options, &inner_resources, state)
+                        })
                         .collect::<Result<Vec<_>, _>>()?
                 };
                 Some(collected)
             } else {
                 if outer <= 1 {
                     tasks.into_iter().try_for_each(|child| {
-                        drive(child, input, options, &inner_resources).map(|_| ())
+                        drive_with_state(child, input, options, &inner_resources, state).map(|_| ())
                     })?;
                 } else {
                     tasks.concurrent_limit(outer).try_for_each(|child| {
-                        drive(child, input, options, &inner_resources).map(|_| ())
+                        drive_with_state(child, input, options, &inner_resources, state).map(|_| ())
                     })?;
                 }
                 None
@@ -1332,6 +1606,7 @@ fn drive_fork_sync<'a, H: SyncBytesPartialDecoderTraits + ?Sized>(
                                 options,
                                 &inner_resources,
                                 None,
+                                state,
                             )
                         })
                         .collect::<Result<Vec<_>, _>>()?
@@ -1346,6 +1621,7 @@ fn drive_fork_sync<'a, H: SyncBytesPartialDecoderTraits + ?Sized>(
                                 options,
                                 &inner_resources,
                                 None,
+                                state,
                             )
                         })
                         .collect::<Result<Vec<_>, _>>()?
@@ -1361,6 +1637,7 @@ fn drive_fork_sync<'a, H: SyncBytesPartialDecoderTraits + ?Sized>(
                             options,
                             &inner_resources,
                             None,
+                            state,
                         )
                         .map(|_| ())
                     })?;
@@ -1373,6 +1650,7 @@ fn drive_fork_sync<'a, H: SyncBytesPartialDecoderTraits + ?Sized>(
                             options,
                             &inner_resources,
                             None,
+                            state,
                         )
                         .map(|_| ())
                     })?;
@@ -1386,16 +1664,13 @@ fn drive_fork_sync<'a, H: SyncBytesPartialDecoderTraits + ?Sized>(
     Ok(apply_join(join, values, ctx)?)
 }
 
-/// Drive a sans-I/O read [`Task`] to completion against a synchronous byte partial decoder.
-///
-/// # Errors
-/// Returns [`CodecIoError`] if codec planning or compute fails, if `task` yields a write outcome,
-/// or if reading from `input` fails.
-pub fn drive<'a, H: SyncBytesPartialDecoderTraits + ?Sized>(
+/// Drive a nested read [`Task`] synchronously sharing a parent drive's read-only [`DriveState`].
+fn drive_with_state<'a, H: SyncBytesPartialDecoderTraits + ?Sized>(
     mut task: Task<'a>,
     input: &H,
     options: &CodecOptions,
     resources: &Resources,
+    state: &DriveState,
 ) -> Result<TaskValue<'a>, CodecIoError> {
     let ctx = ComputeCtx::new(resources.compute().clone());
     let coalescing = effective_read_coalescing(resources, input.read_hints().coalescing);
@@ -1403,8 +1678,13 @@ pub fn drive<'a, H: SyncBytesPartialDecoderTraits + ?Sized>(
         let outcome = match task.into_step() {
             TaskStep::Ready(outcome) => outcome,
             TaskStep::Deferred(step) => {
-                let reads =
-                    sync_fetch(prepare_step(&step, coalescing)?, input, options, resources)?;
+                let reads = sync_fetch_shared(
+                    prepare_step(&step, coalescing)?,
+                    input,
+                    options,
+                    resources,
+                    state,
+                )?;
                 step.run(reads, &ctx)?
             }
         };
@@ -1413,7 +1693,7 @@ pub fn drive<'a, H: SyncBytesPartialDecoderTraits + ?Sized>(
             Outcome::Next(next) => task = *next,
             Outcome::Fork { children, join } => {
                 match outcome_step(drive_fork_sync(
-                    children, join, input, options, resources, &ctx, coalescing,
+                    children, join, input, options, resources, &ctx, coalescing, state,
                 )?)? {
                     ControlFlow::Break(value) => return Ok(value),
                     ControlFlow::Continue(next) => task = next,
@@ -1430,6 +1710,111 @@ pub fn drive<'a, H: SyncBytesPartialDecoderTraits + ?Sized>(
     }
 }
 
+/// Drive a root read [`Task`] synchronously using a caller-owned [`DriveState`].
+fn drive_root_with_state<'a, H: SyncBytesPartialDecoderTraits + ?Sized>(
+    mut task: Task<'a>,
+    input: &H,
+    options: &CodecOptions,
+    resources: &Resources,
+    coalescing: Option<ReadCoalescing>,
+    state: &mut DriveState,
+) -> Result<TaskValue<'a>, CodecIoError> {
+    let ctx = ComputeCtx::new(resources.compute().clone());
+    loop {
+        let outcome = match task.into_step() {
+            TaskStep::Ready(outcome) => outcome,
+            TaskStep::Deferred(step) => {
+                let reads = sync_fetch_root(
+                    prepare_step(&step, coalescing)?,
+                    input,
+                    options,
+                    resources,
+                    state,
+                )?;
+                step.run(reads, &ctx)?
+            }
+        };
+        match outcome {
+            Outcome::Value(value) => return Ok(value),
+            Outcome::Next(next) => task = *next,
+            Outcome::Fork { children, join } => {
+                match outcome_step(drive_fork_sync(
+                    children, join, input, options, resources, &ctx, coalescing, state,
+                )?)? {
+                    ControlFlow::Break(value) => return Ok(value),
+                    ControlFlow::Continue(next) => task = next,
+                }
+            }
+            Outcome::Write { .. } => {
+                return Err(CodecError::Other(
+                    "read driver encountered a write outcome".to_string(),
+                )
+                .into());
+            }
+            _ => return Err(CodecError::Other("unsupported task outcome".to_string()).into()),
+        }
+    }
+}
+
+/// Drive a `prepare_decode` task followed by a dependent read task sharing one [`DriveState`].
+pub(crate) fn drive_prepare_then<'a, R, H, F>(
+    prepare_task: Task<'static>,
+    input: &H,
+    options: &CodecOptions,
+    resources: &Resources,
+    then: F,
+) -> Result<ControlFlow<R, TaskValue<'a>>, CodecIoError>
+where
+    H: SyncBytesPartialDecoderTraits + ?Sized,
+    F: FnOnce(TaskValue<'static>) -> Result<ControlFlow<R, Task<'a>>, CodecError>,
+{
+    let hints = input.read_hints();
+    let coalescing = effective_read_coalescing(resources, hints.coalescing);
+    let mut state = DriveState::new(hints);
+    let prepared = drive_root_with_state(
+        prepare_task,
+        input,
+        options,
+        resources,
+        coalescing,
+        &mut state,
+    )?;
+    match then(prepared)? {
+        ControlFlow::Break(early) => Ok(ControlFlow::Break(early)),
+        ControlFlow::Continue(next_task) => Ok(ControlFlow::Continue(drive_root_with_state(
+            next_task, input, options, resources, coalescing, &mut state,
+        )?)),
+    }
+}
+
+/// Drive a read [`Task`] synchronously without speculative prefetching or conditional-read state.
+pub(crate) fn drive_plain<'a, H: SyncBytesPartialDecoderTraits + ?Sized>(
+    task: Task<'a>,
+    input: &H,
+    options: &CodecOptions,
+    resources: &Resources,
+) -> Result<TaskValue<'a>, CodecIoError> {
+    let state = DriveState::default();
+    drive_with_state(task, input, options, resources, &state)
+}
+
+/// Drive a sans-I/O read [`Task`] to completion against a synchronous byte partial decoder.
+///
+/// # Errors
+/// Returns [`CodecIoError`] if codec planning or compute fails, if `task` yields a write outcome,
+/// or if reading from `input` fails.
+pub fn drive<'a, H: SyncBytesPartialDecoderTraits + ?Sized>(
+    task: Task<'a>,
+    input: &H,
+    options: &CodecOptions,
+    resources: &Resources,
+) -> Result<TaskValue<'a>, CodecIoError> {
+    let hints = input.read_hints();
+    let coalescing = effective_read_coalescing(resources, hints.coalescing);
+    let mut state = DriveState::new(hints);
+    drive_root_with_state(task, input, options, resources, coalescing, &mut state)
+}
+
 /// Drive a sans-I/O write [`Task`] to completion against a synchronous byte partial encoder.
 ///
 /// # Errors
@@ -1443,12 +1828,13 @@ pub fn drive_write<'a, H: SyncBytesPartialEncoderTraits + ?Sized>(
 ) -> Result<TaskValue<'a>, CodecIoError> {
     let ctx = ComputeCtx::new(resources.compute().clone());
     let coalescing = effective_read_coalescing(resources, handle.read_hints().coalescing);
+    let state = DriveState::default();
     loop {
         let outcome = match task.into_step() {
             TaskStep::Ready(outcome) => outcome,
             TaskStep::Deferred(step) => {
                 let reads =
-                    sync_fetch(prepare_step(&step, coalescing)?, handle, options, resources)?;
+                    sync_fetch_plain(prepare_step(&step, coalescing)?, handle, options, resources)?;
                 step.run(reads, &ctx)?
             }
         };
@@ -1457,7 +1843,7 @@ pub fn drive_write<'a, H: SyncBytesPartialEncoderTraits + ?Sized>(
             Outcome::Next(next) => task = *next,
             Outcome::Fork { children, join } => {
                 match outcome_step(drive_fork_sync(
-                    children, join, handle, options, resources, &ctx, coalescing,
+                    children, join, handle, options, resources, &ctx, coalescing, &state,
                 )?)? {
                     ControlFlow::Break(value) => return Ok(value),
                     ControlFlow::Continue(next) => task = next,
@@ -1482,15 +1868,27 @@ maybe_send_sync::cfg_not_send! {
     type BoxForkFuture<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + 'a>>;
 }
 
-/// Fetch one or more external ranges asynchronously without metadata, avoiding a `Vec` allocation
-/// for single-range requests.
+/// Fetch one or more external ranges asynchronously, passing `if_match` when pinned in `state`.
 #[cfg(feature = "async")]
 async fn async_fetch_range_slice<'b, H: AsyncBytesPartialDecoderTraits + ?Sized>(
     ranges: &'b [ByteRange],
     input: &'b H,
     options: &CodecOptions,
     resources: &Resources,
+    state: &DriveState,
 ) -> Result<Option<SmallVec<[CowBytes<'static>; 1]>>, CodecIoError> {
+    if state.if_match().is_some() {
+        let read_options = state.read_options();
+        return Ok(input
+            .partial_decode_many_with_meta(
+                Box::new(ranges.iter().copied()),
+                options,
+                resources,
+                &read_options,
+            )
+            .await?
+            .map(|(v, _)| v.into_iter().map(CowBytes::into_static).collect()));
+    }
     if let [single] = ranges {
         Ok(input
             .partial_decode(*single, options, resources)
@@ -1504,8 +1902,8 @@ async fn async_fetch_range_slice<'b, H: AsyncBytesPartialDecoderTraits + ?Sized>
     }
 }
 
-/// Execute a coalesced single-step fetch asynchronously (boxed from `async_fetch` so `async_drive`
-/// future size does not grow).
+/// Execute a coalesced single-step fetch asynchronously (boxed from `async_fetch_plain` so
+/// `async_drive` future size does not grow).
 #[cfg(feature = "async")]
 async fn async_fetch_coalesced<'a, H: AsyncBytesPartialDecoderTraits + ?Sized>(
     ranges_plain: Option<&[ByteRange]>,
@@ -1515,7 +1913,15 @@ async fn async_fetch_coalesced<'a, H: AsyncBytesPartialDecoderTraits + ?Sized>(
     options: &CodecOptions,
     resources: &Resources,
 ) -> Result<Reads<'a>, CodecIoError> {
-    let raw = async_fetch_range_slice(&coalesced.fetch_ranges, input, options, resources).await?;
+    let inactive = DriveState::default();
+    let raw = async_fetch_range_slice(
+        &coalesced.fetch_ranges,
+        input,
+        options,
+        resources,
+        &inactive,
+    )
+    .await?;
     let extracted = coalesced.extract(raw)?;
     if let Some(ranges) = ranges_plain {
         Ok(finish_many_plain(ranges, extracted)?)
@@ -1526,28 +1932,38 @@ async fn async_fetch_coalesced<'a, H: AsyncBytesPartialDecoderTraits + ?Sized>(
     }
 }
 
-/// Execute a size-aware [`ExternalFetch`] asynchronously against `input`, using
-/// `partial_decode_many_with_meta` with a single `size` fallback if the store does not report size.
+/// Execute a metadata-aware or conditional [`ExternalFetch`] asynchronously against `input`,
+/// returning both the resolved [`Reads`] and any [`PartialReadMeta`] reported by storage.
 #[cfg(feature = "async")]
-async fn async_fetch_with_size<'a, H: AsyncBytesPartialDecoderTraits + ?Sized>(
+async fn async_fetch_meta<'a, H: AsyncBytesPartialDecoderTraits + ?Sized>(
     fetch: ExternalFetch<'_>,
-    size_source: &ByteSource<'a>,
+    size_source: Option<&ByteSource<'a>>,
+    read_options: PartialReadOptions<'_>,
     input: &H,
     options: &CodecOptions,
     resources: &Resources,
-) -> Result<Reads<'a>, CodecIoError> {
-    let read_options = PartialReadOptions::default();
+) -> Result<(Reads<'a>, Option<PartialReadMeta>), CodecIoError> {
     match fetch {
-        ExternalFetch::SizeOnly => match input.size().await? {
-            None => Ok(Reads::Missing),
-            Some(root_size) => Ok(Reads::present_with_size(
-                SmallVec::new(),
-                Some(size_source.resolve_total_size(root_size)?),
-            )),
-        },
+        ExternalFetch::SizeOnly => {
+            let Some(size_source) = size_source else {
+                return Err(
+                    CodecError::Other("size-only fetch missing byte source".to_string()).into(),
+                );
+            };
+            match input.size().await? {
+                None => Ok((Reads::Missing, None)),
+                Some(root_size) => Ok((
+                    Reads::present_with_size(
+                        SmallVec::new(),
+                        Some(size_source.resolve_total_size(root_size)?),
+                    ),
+                    None,
+                )),
+            }
+        }
         ExternalFetch::Single(resolved) => {
             let ext_range = resolved.external_range();
-            let Some((mut raw, meta)) = input
+            let Some((raw, meta)) = input
                 .partial_decode_many_with_meta(
                     Box::new([ext_range].into_iter()),
                     options,
@@ -1556,25 +1972,24 @@ async fn async_fetch_with_size<'a, H: AsyncBytesPartialDecoderTraits + ?Sized>(
                 )
                 .await?
             else {
-                return Ok(Reads::Missing);
+                return Ok((Reads::Missing, None));
             };
-            let bytes = match raw.pop() {
-                Some(bytes) if raw.is_empty() => bytes,
-                other => {
-                    let count = raw.len() + usize::from(other.is_some());
-                    return Err(CodecError::Other(format!(
-                        "storage returned {count} byte ranges, expected 1"
-                    ))
-                    .into());
+            let bytes = pop_single_raw_slice(raw)?;
+            let root_size = if size_source.is_some() {
+                match meta.total_size {
+                    Some(sz) => Some(sz),
+                    None if ext_range == ByteRange::FromStart(0, None) => Some(bytes.len() as u64),
+                    None => input.size().await?,
                 }
-            };
-            let root_size = match meta.total_size {
-                Some(sz) => Some(sz),
-                None if ext_range == ByteRange::FromStart(0, None) => Some(bytes.len() as u64),
-                None => input.size().await?,
+            } else {
+                None
             };
             let reads = finish_single(resolved, Some(bytes))?;
-            Ok(attach_total_size(reads, size_source, root_size)?)
+            let reads = match size_source {
+                Some(src) => attach_total_size(reads, src, root_size)?,
+                None => reads,
+            };
+            Ok((reads, Some(meta)))
         }
         ExternalFetch::ManyPlain(ranges) => {
             let Some((raw, meta)) = input
@@ -1586,17 +2001,25 @@ async fn async_fetch_with_size<'a, H: AsyncBytesPartialDecoderTraits + ?Sized>(
                 )
                 .await?
             else {
-                return Ok(Reads::Missing);
+                return Ok((Reads::Missing, None));
             };
-            let root_size = match meta.total_size {
-                Some(sz) => Some(sz),
-                None => match inferred_full_read_size(ranges, &raw) {
+            let root_size = if size_source.is_some() {
+                match meta.total_size {
                     Some(sz) => Some(sz),
-                    None => input.size().await?,
-                },
+                    None => match inferred_full_read_size(ranges, &raw) {
+                        Some(sz) => Some(sz),
+                        None => input.size().await?,
+                    },
+                }
+            } else {
+                None
             };
             let reads = finish_many_plain(ranges, Some(raw))?;
-            Ok(attach_total_size(reads, size_source, root_size)?)
+            let reads = match size_source {
+                Some(src) => attach_total_size(reads, src, root_size)?,
+                None => reads,
+            };
+            Ok((reads, Some(meta)))
         }
         ExternalFetch::CoalescedPlain { ranges, coalesced } => {
             let Some((raw, meta)) = input
@@ -1608,18 +2031,26 @@ async fn async_fetch_with_size<'a, H: AsyncBytesPartialDecoderTraits + ?Sized>(
                 )
                 .await?
             else {
-                return Ok(Reads::Missing);
+                return Ok((Reads::Missing, None));
             };
-            let root_size = match meta.total_size {
-                Some(sz) => Some(sz),
-                None => match inferred_full_read_size(&coalesced.fetch_ranges, &raw) {
+            let root_size = if size_source.is_some() {
+                match meta.total_size {
                     Some(sz) => Some(sz),
-                    None => input.size().await?,
-                },
+                    None => match inferred_full_read_size(&coalesced.fetch_ranges, &raw) {
+                        Some(sz) => Some(sz),
+                        None => input.size().await?,
+                    },
+                }
+            } else {
+                None
             };
             let extracted = coalesced.extract(Some(SmallVec::from_vec(raw)))?;
             let reads = finish_many_plain(ranges, extracted)?;
-            Ok(attach_total_size(reads, size_source, root_size)?)
+            let reads = match size_source {
+                Some(src) => attach_total_size(reads, src, root_size)?,
+                None => reads,
+            };
+            Ok((reads, Some(meta)))
         }
         ExternalFetch::Many {
             resolved,
@@ -1634,17 +2065,25 @@ async fn async_fetch_with_size<'a, H: AsyncBytesPartialDecoderTraits + ?Sized>(
                 )
                 .await?
             else {
-                return Ok(Reads::Missing);
+                return Ok((Reads::Missing, None));
             };
-            let root_size = match meta.total_size {
-                Some(sz) => Some(sz),
-                None => match inferred_full_read_size(&ext_ranges, &raw) {
+            let root_size = if size_source.is_some() {
+                match meta.total_size {
                     Some(sz) => Some(sz),
-                    None => input.size().await?,
-                },
+                    None => match inferred_full_read_size(&ext_ranges, &raw) {
+                        Some(sz) => Some(sz),
+                        None => input.size().await?,
+                    },
+                }
+            } else {
+                None
             };
             let reads = finish_many(&resolved, Some(raw))?;
-            Ok(attach_total_size(reads, size_source, root_size)?)
+            let reads = match size_source {
+                Some(src) => attach_total_size(reads, src, root_size)?,
+                None => reads,
+            };
+            Ok((reads, Some(meta)))
         }
         ExternalFetch::Coalesced {
             resolved,
@@ -1659,25 +2098,87 @@ async fn async_fetch_with_size<'a, H: AsyncBytesPartialDecoderTraits + ?Sized>(
                 )
                 .await?
             else {
-                return Ok(Reads::Missing);
+                return Ok((Reads::Missing, None));
             };
-            let root_size = match meta.total_size {
-                Some(sz) => Some(sz),
-                None => match inferred_full_read_size(&coalesced.fetch_ranges, &raw) {
+            let root_size = if size_source.is_some() {
+                match meta.total_size {
                     Some(sz) => Some(sz),
-                    None => input.size().await?,
-                },
+                    None => match inferred_full_read_size(&coalesced.fetch_ranges, &raw) {
+                        Some(sz) => Some(sz),
+                        None => input.size().await?,
+                    },
+                }
+            } else {
+                None
             };
             let extracted = coalesced.extract(Some(SmallVec::from_vec(raw)))?;
             let reads = finish_many(&resolved, extracted)?;
-            Ok(attach_total_size(reads, size_source, root_size)?)
+            let reads = match size_source {
+                Some(src) => attach_total_size(reads, src, root_size)?,
+                None => reads,
+            };
+            Ok((reads, Some(meta)))
         }
     }
 }
 
-/// Execute a [`PreparedFetch`] asynchronously against `input`.
+/// Execute a speculative header/footer prefetch asynchronously, falling back to a whole-object
+/// read if the store rejects a widened range larger than the object with `InvalidByteRangeError`.
 #[cfg(feature = "async")]
-async fn async_fetch<'a, H: AsyncBytesPartialDecoderTraits + ?Sized>(
+async fn async_fetch_prefetch<'a, H: AsyncBytesPartialDecoderTraits + ?Sized>(
+    resolved: ResolvedRange,
+    plan: PrefetchPlan,
+    size_source: Option<&ByteSource<'a>>,
+    input: &H,
+    options: &CodecOptions,
+    resources: &Resources,
+    state: &mut DriveState,
+) -> Result<Reads<'a>, CodecIoError> {
+    let read_options = PartialReadOptions::default();
+    let (raw_opt, was_full_fallback) = match input
+        .partial_decode_many_with_meta(
+            Box::new([plan.fetch_range].into_iter()),
+            options,
+            resources,
+            &read_options,
+        )
+        .await
+    {
+        Ok(res) => (res, false),
+        Err(StorageError::InvalidByteRangeError(_)) => (
+            input
+                .partial_decode_many_with_meta(
+                    Box::new([ByteRange::FromStart(0, None)].into_iter()),
+                    options,
+                    resources,
+                    &read_options,
+                )
+                .await?,
+            true,
+        ),
+        Err(err) => return Err(err.into()),
+    };
+    let Some((raw, meta)) = raw_opt else {
+        state.mark_initial_read_done();
+        return Ok(Reads::Missing);
+    };
+    let bytes = pop_single_raw_slice(raw)?;
+    let (req_slice, total_size) = state.finish_prefetch(plan, bytes, &meta, was_full_fallback)?;
+    let reads = finish_single(resolved, Some(req_slice))?;
+    if let Some(src) = size_source {
+        let root_size = match total_size {
+            Some(sz) => Some(sz),
+            None => input.size().await?,
+        };
+        Ok(attach_total_size(reads, src, root_size)?)
+    } else {
+        Ok(reads)
+    }
+}
+
+/// Execute a [`PreparedFetch`] asynchronously without prefetch or conditional-read state.
+#[cfg(feature = "async")]
+async fn async_fetch_plain<'a, H: AsyncBytesPartialDecoderTraits + ?Sized>(
     prepared: PreparedFetch<'a, '_>,
     input: &H,
     options: &CodecOptions,
@@ -1743,12 +2244,167 @@ async fn async_fetch<'a, H: AsyncBytesPartialDecoderTraits + ?Sized>(
             fetch,
             size_source: Some(size_source),
         } => {
-            Box::pin(async_fetch_with_size(
+            Box::pin(async move {
+                Ok(async_fetch_meta(
+                    fetch,
+                    Some(size_source),
+                    PartialReadOptions::default(),
+                    input,
+                    options,
+                    resources,
+                )
+                .await?
+                .0)
+            })
+            .await
+        }
+    }
+}
+
+/// Active-state async root fetch helper (boxed from `async_fetch_root` so `async_drive` future
+/// size does not grow when prefetching and conditional reads are inactive).
+#[cfg(feature = "async")]
+async fn async_fetch_root_active<'a, H: AsyncBytesPartialDecoderTraits + ?Sized>(
+    fetch: ExternalFetch<'_>,
+    size_source: Option<&ByteSource<'a>>,
+    input: &H,
+    options: &CodecOptions,
+    resources: &Resources,
+    state: &mut DriveState,
+) -> Result<Reads<'a>, CodecIoError> {
+    if let Some(reads) = state.try_serve_fetch(&fetch, size_source)? {
+        return Ok(reads);
+    }
+    if let ExternalFetch::Single(resolved) = &fetch
+        && let Some(plan) = state.plan_initial_prefetch(resolved.external_range())
+    {
+        let ExternalFetch::Single(resolved) = fetch else {
+            return Err(CodecError::Other("expected single fetch for prefetch".to_string()).into());
+        };
+        return async_fetch_prefetch(
+            resolved,
+            plan,
+            size_source,
+            input,
+            options,
+            resources,
+            state,
+        )
+        .await;
+    }
+    if state.should_capture_version() || state.if_match().is_some() || size_source.is_some() {
+        let (reads, meta) = async_fetch_meta(
+            fetch,
+            size_source,
+            state.read_options(),
+            input,
+            options,
+            resources,
+        )
+        .await?;
+        if let Some(meta) = meta {
+            state.record_meta(&meta);
+        } else {
+            state.mark_initial_read_done();
+        }
+        return Ok(reads);
+    }
+    state.mark_initial_read_done();
+    async_fetch_plain(
+        PreparedFetch::External { fetch, size_source },
+        input,
+        options,
+        resources,
+    )
+    .await
+}
+
+/// Execute a [`PreparedFetch`] asynchronously on the sequential root loop, updating `state` on the
+/// initial read (prefetch window + conditional `if_match` version token).
+#[cfg(feature = "async")]
+async fn async_fetch_root<'a, H: AsyncBytesPartialDecoderTraits + ?Sized>(
+    prepared: PreparedFetch<'a, '_>,
+    input: &H,
+    options: &CodecOptions,
+    resources: &Resources,
+    state: &mut DriveState,
+) -> Result<Reads<'a>, CodecIoError> {
+    if state.is_inactive() {
+        return async_fetch_plain(prepared, input, options, resources).await;
+    }
+    match prepared {
+        PreparedFetch::Immediate(reads) => Ok(reads),
+        PreparedFetch::External { fetch, size_source } => {
+            Box::pin(async_fetch_root_active(
                 fetch,
                 size_source,
                 input,
                 options,
                 resources,
+                state,
+            ))
+            .await
+        }
+    }
+}
+
+/// Active-state async shared fetch helper (boxed from `async_fetch_shared`).
+#[cfg(feature = "async")]
+async fn async_fetch_shared_active<'a, H: AsyncBytesPartialDecoderTraits + ?Sized>(
+    fetch: ExternalFetch<'_>,
+    size_source: Option<&ByteSource<'a>>,
+    input: &H,
+    options: &CodecOptions,
+    resources: &Resources,
+    state: &DriveState,
+) -> Result<Reads<'a>, CodecIoError> {
+    if let Some(reads) = state.try_serve_fetch(&fetch, size_source)? {
+        return Ok(reads);
+    }
+    if state.if_match().is_some() || size_source.is_some() {
+        return Ok(async_fetch_meta(
+            fetch,
+            size_source,
+            state.read_options(),
+            input,
+            options,
+            resources,
+        )
+        .await?
+        .0);
+    }
+    async_fetch_plain(
+        PreparedFetch::External { fetch, size_source },
+        input,
+        options,
+        resources,
+    )
+    .await
+}
+
+/// Execute a [`PreparedFetch`] asynchronously with shared read-only `state` (inside forks / nested
+/// tasks), serving hits from any prefetched window and passing `if_match` on storage reads.
+#[cfg(feature = "async")]
+async fn async_fetch_shared<'a, H: AsyncBytesPartialDecoderTraits + ?Sized>(
+    prepared: PreparedFetch<'a, '_>,
+    input: &H,
+    options: &CodecOptions,
+    resources: &Resources,
+    state: &DriveState,
+) -> Result<Reads<'a>, CodecIoError> {
+    if state.is_inactive() {
+        return async_fetch_plain(prepared, input, options, resources).await;
+    }
+    match prepared {
+        PreparedFetch::Immediate(reads) => Ok(reads),
+        PreparedFetch::External { fetch, size_source } => {
+            Box::pin(async_fetch_shared_active(
+                fetch,
+                size_source,
+                input,
+                options,
+                resources,
+                state,
             ))
             .await
         }
@@ -1805,12 +2461,15 @@ fn drive_fork_async_boxed<'a, 'b, 'c, H: AsyncBytesPartialDecoderTraits + ?Sized
     input: &'b H,
     options: &'b CodecOptions,
     resources: &'b Resources,
+    state: &'b DriveState,
 ) -> BoxForkFuture<'c, Result<Outcome<'a>, CodecIoError>>
 where
     'a: 'c,
     'b: 'c,
 {
-    Box::pin(drive_fork_async(children, join, input, options, resources))
+    Box::pin(drive_fork_async(
+        children, join, input, options, resources, state,
+    ))
 }
 
 /// Drive a pre-extracted [`TaskStep`] asynchronously to completion.
@@ -1820,20 +2479,23 @@ async fn async_drive_task_step<'a, H: AsyncBytesPartialDecoderTraits + ?Sized>(
     input: &H,
     options: &CodecOptions,
     resources: &Resources,
+    state: &DriveState,
 ) -> Result<TaskValue<'a>, CodecIoError> {
     let outcome = match step {
         TaskStep::Ready(outcome) => outcome,
         TaskStep::Deferred(step) => {
             let coalescing = effective_read_coalescing(resources, input.read_hints().coalescing);
             let prepared = prepare_step(&step, coalescing)?;
-            let reads = async_fetch(prepared, input, options, resources).await?;
+            let reads = async_fetch_shared(prepared, input, options, resources, state).await?;
             let ctx = ComputeCtx::new(resources.compute().clone());
             step.run(reads, &ctx)?
         }
     };
     match outcome_step(outcome)? {
         ControlFlow::Break(value) => Ok(value),
-        ControlFlow::Continue(next) => async_drive(next, input, options, resources).await,
+        ControlFlow::Continue(next) => {
+            async_drive_with_state(next, input, options, resources, state).await
+        }
     }
 }
 
@@ -1846,6 +2508,7 @@ async fn async_drive_indexed_step<'a, H: AsyncBytesPartialDecoderTraits + ?Sized
     input: &H,
     options: &CodecOptions,
     resources: &Resources,
+    state: &DriveState,
 ) -> Result<TaskValue<'a>, CodecIoError> {
     let outcome = match step {
         ChildStep::Skip => return Ok(TaskValue::None),
@@ -1856,14 +2519,16 @@ async fn async_drive_indexed_step<'a, H: AsyncBytesPartialDecoderTraits + ?Sized
         ChildStep::Read { source, intent, .. } => {
             let coalescing = effective_read_coalescing(resources, input.read_hints().coalescing);
             let prepared = prepare_read_intent(Some(&source), &intent, coalescing)?;
-            let reads = async_fetch(prepared, input, options, resources).await?;
+            let reads = async_fetch_shared(prepared, input, options, resources, state).await?;
             let ctx = ComputeCtx::new(resources.compute().clone());
             indexed.compute(index, reads, &ctx)?
         }
     };
     match outcome_step(outcome)? {
         ControlFlow::Break(value) => Ok(value),
-        ControlFlow::Continue(next) => async_drive(next, input, options, resources).await,
+        ControlFlow::Continue(next) => {
+            async_drive_with_state(next, input, options, resources, state).await
+        }
     }
 }
 
@@ -1875,9 +2540,10 @@ async fn async_drive_indexed_child<'a, H: AsyncBytesPartialDecoderTraits + ?Size
     input: &H,
     options: &CodecOptions,
     resources: &Resources,
+    state: &DriveState,
 ) -> Result<TaskValue<'a>, CodecIoError> {
     let step = indexed.step(index)?;
-    async_drive_indexed_step(indexed, index, step, input, options, resources).await
+    async_drive_indexed_step(indexed, index, step, input, options, resources, state).await
 }
 
 /// Execute one [`IndexedForkWork`] item asynchronously.
@@ -1889,11 +2555,14 @@ async fn async_run_indexed_fork_work<'a, H: AsyncBytesPartialDecoderTraits + ?Si
     input: &H,
     options: &CodecOptions,
     resources: &Resources,
+    state: &DriveState,
 ) -> Result<SmallVec<[(usize, TaskValue<'a>); 1]>, CodecIoError> {
     match item {
         IndexedForkWork::SingleChild { child_idx, step } => {
-            let val = async_drive_indexed_step(indexed, child_idx, step, input, options, resources)
-                .await?;
+            let val = async_drive_indexed_step(
+                indexed, child_idx, step, input, options, resources, state,
+            )
+            .await?;
             if wants_values {
                 Ok(SmallVec::from_buf([(child_idx, val)]))
             } else {
@@ -1901,7 +2570,7 @@ async fn async_run_indexed_fork_work<'a, H: AsyncBytesPartialDecoderTraits + ?Si
             }
         }
         IndexedForkWork::SingleTask { child_idx, step } => {
-            let val = async_drive_task_step(step, input, options, resources).await?;
+            let val = async_drive_task_step(step, input, options, resources, state).await?;
             if wants_values {
                 Ok(SmallVec::from_buf([(child_idx, val)]))
             } else {
@@ -1910,7 +2579,8 @@ async fn async_run_indexed_fork_work<'a, H: AsyncBytesPartialDecoderTraits + ?Si
         }
         IndexedForkWork::Group { group, members } => {
             let raw =
-                async_fetch_range_slice(&group.fetch_ranges, input, options, resources).await?;
+                async_fetch_range_slice(&group.fetch_ranges, input, options, resources, state)
+                    .await?;
             let member_reads = group.split_reads(raw)?;
             let ctx = ComputeCtx::new(resources.compute().clone());
             let mut batch = if wants_values {
@@ -1930,7 +2600,7 @@ async fn async_run_indexed_fork_work<'a, H: AsyncBytesPartialDecoderTraits + ?Si
                 let val = match outcome_step(outcome)? {
                     ControlFlow::Break(value) => value,
                     ControlFlow::Continue(next) => {
-                        async_drive(next, input, options, resources).await?
+                        async_drive_with_state(next, input, options, resources, state).await?
                     }
                 };
                 if wants_values {
@@ -1950,10 +2620,11 @@ async fn async_run_task_fork_work<'a, H: AsyncBytesPartialDecoderTraits + ?Sized
     input: &H,
     options: &CodecOptions,
     resources: &Resources,
+    state: &DriveState,
 ) -> Result<SmallVec<[(usize, TaskValue<'a>); 1]>, CodecIoError> {
     match item {
         TaskForkWork::Single { child_idx, step } => {
-            let val = async_drive_task_step(step, input, options, resources).await?;
+            let val = async_drive_task_step(step, input, options, resources, state).await?;
             if wants_values {
                 Ok(SmallVec::from_buf([(child_idx, val)]))
             } else {
@@ -1962,7 +2633,8 @@ async fn async_run_task_fork_work<'a, H: AsyncBytesPartialDecoderTraits + ?Sized
         }
         TaskForkWork::Group { group, steps } => {
             let raw =
-                async_fetch_range_slice(&group.fetch_ranges, input, options, resources).await?;
+                async_fetch_range_slice(&group.fetch_ranges, input, options, resources, state)
+                    .await?;
             let member_reads = group.split_reads(raw)?;
             let ctx = ComputeCtx::new(resources.compute().clone());
             let mut batch = if wants_values {
@@ -1975,7 +2647,7 @@ async fn async_run_task_fork_work<'a, H: AsyncBytesPartialDecoderTraits + ?Sized
                 let val = match outcome_step(outcome)? {
                     ControlFlow::Break(value) => value,
                     ControlFlow::Continue(next) => {
-                        async_drive(next, input, options, resources).await?
+                        async_drive_with_state(next, input, options, resources, state).await?
                     }
                 };
                 if wants_values {
@@ -1995,6 +2667,7 @@ async fn drive_fork_async<'a, H: AsyncBytesPartialDecoderTraits + ?Sized>(
     input: &H,
     options: &CodecOptions,
     resources: &Resources,
+    state: &DriveState,
 ) -> Result<Outcome<'a>, CodecIoError> {
     let ctx = ComputeCtx::new(resources.compute().clone());
     let len = children.len();
@@ -2010,11 +2683,11 @@ async fn drive_fork_async<'a, H: AsyncBytesPartialDecoderTraits + ?Sized>(
                     return Ok(apply_join(join, Some(Vec::new()), &ctx)?);
                 };
                 drop(tasks);
-                async_drive(child, input, options, resources).await?
+                async_drive_with_state(child, input, options, resources, state).await?
             }
             Children::Indexed(indexed) => {
-                let val =
-                    async_drive_indexed_child(&*indexed, 0, input, options, resources).await?;
+                let val = async_drive_indexed_child(&*indexed, 0, input, options, resources, state)
+                    .await?;
                 drop(indexed);
                 val
             }
@@ -2029,7 +2702,7 @@ async fn drive_fork_async<'a, H: AsyncBytesPartialDecoderTraits + ?Sized>(
     if let Some(coalescing) = coalescing {
         let values = match children {
             Children::Tasks(tasks) => {
-                let work = plan_fork_tasks(tasks, coalescing, &ctx)?;
+                let work = plan_fork_tasks(tasks, coalescing, &ctx, state)?;
                 if work.is_empty() {
                     wants_values.then(|| (0..len).map(|_| TaskValue::None).collect())
                 } else {
@@ -2049,6 +2722,7 @@ async fn drive_fork_async<'a, H: AsyncBytesPartialDecoderTraits + ?Sized>(
                             input,
                             options,
                             inner_resources,
+                            state,
                         ));
                     }
                     let mut batches = if wants_values {
@@ -2068,6 +2742,7 @@ async fn drive_fork_async<'a, H: AsyncBytesPartialDecoderTraits + ?Sized>(
                                 input,
                                 options,
                                 inner_resources,
+                                state,
                             ));
                         }
                     }
@@ -2077,7 +2752,7 @@ async fn drive_fork_async<'a, H: AsyncBytesPartialDecoderTraits + ?Sized>(
             Children::Indexed(indexed) => {
                 let res = {
                     let indexed_ref: &(dyn IndexedTasks<'a> + 'a) = &*indexed;
-                    let work = plan_fork_indexed(indexed_ref, coalescing, &ctx)?;
+                    let work = plan_fork_indexed(indexed_ref, coalescing, &ctx, state)?;
                     if work.is_empty() {
                         wants_values.then(|| (0..len).map(|_| TaskValue::None).collect())
                     } else {
@@ -2101,6 +2776,7 @@ async fn drive_fork_async<'a, H: AsyncBytesPartialDecoderTraits + ?Sized>(
                                 input,
                                 options,
                                 inner_resources,
+                                state,
                             ));
                         }
                         let mut batches = if wants_values {
@@ -2121,6 +2797,7 @@ async fn drive_fork_async<'a, H: AsyncBytesPartialDecoderTraits + ?Sized>(
                                     input,
                                     options,
                                     inner_resources,
+                                    state,
                                 ));
                             }
                         }
@@ -2147,13 +2824,25 @@ async fn drive_fork_async<'a, H: AsyncBytesPartialDecoderTraits + ?Sized>(
                     let Some(child) = iter.next() else {
                         break;
                     };
-                    pending.push_back(async_drive(child, input, options, inner_resources));
+                    pending.push_back(async_drive_with_state(
+                        child,
+                        input,
+                        options,
+                        inner_resources,
+                        state,
+                    ));
                 }
                 let mut collected = Vec::with_capacity(len);
                 while let Some(res) = pending.next().await {
                     collected.push(res?);
                     if let Some(child) = iter.next() {
-                        pending.push_back(async_drive(child, input, options, inner_resources));
+                        pending.push_back(async_drive_with_state(
+                            child,
+                            input,
+                            options,
+                            inner_resources,
+                            state,
+                        ));
                     }
                 }
                 Some(collected)
@@ -2163,12 +2852,24 @@ async fn drive_fork_async<'a, H: AsyncBytesPartialDecoderTraits + ?Sized>(
                     let Some(child) = iter.next() else {
                         break;
                     };
-                    pending.push(async_drive(child, input, options, inner_resources));
+                    pending.push(async_drive_with_state(
+                        child,
+                        input,
+                        options,
+                        inner_resources,
+                        state,
+                    ));
                 }
                 while let Some(res) = pending.next().await {
                     let _ = res?;
                     if let Some(child) = iter.next() {
-                        pending.push(async_drive(child, input, options, inner_resources));
+                        pending.push(async_drive_with_state(
+                            child,
+                            input,
+                            options,
+                            inner_resources,
+                            state,
+                        ));
                     }
                 }
                 None
@@ -2190,6 +2891,7 @@ async fn drive_fork_async<'a, H: AsyncBytesPartialDecoderTraits + ?Sized>(
                             input,
                             options,
                             inner_resources,
+                            state,
                         ));
                     }
                     let mut collected = Vec::with_capacity(len);
@@ -2202,6 +2904,7 @@ async fn drive_fork_async<'a, H: AsyncBytesPartialDecoderTraits + ?Sized>(
                                 input,
                                 options,
                                 inner_resources,
+                                state,
                             ));
                         }
                     }
@@ -2218,6 +2921,7 @@ async fn drive_fork_async<'a, H: AsyncBytesPartialDecoderTraits + ?Sized>(
                             input,
                             options,
                             inner_resources,
+                            state,
                         ));
                     }
                     while let Some(res) = pending.next().await {
@@ -2229,6 +2933,7 @@ async fn drive_fork_async<'a, H: AsyncBytesPartialDecoderTraits + ?Sized>(
                                 input,
                                 options,
                                 inner_resources,
+                                state,
                             ));
                         }
                     }
@@ -2242,17 +2947,14 @@ async fn drive_fork_async<'a, H: AsyncBytesPartialDecoderTraits + ?Sized>(
     Ok(apply_join(join, values, &ctx)?)
 }
 
-/// Drive a sans-I/O read [`Task`] to completion against an asynchronous byte partial decoder.
-///
-/// # Errors
-/// Returns [`CodecIoError`] if codec planning or compute fails, if `task` yields a write outcome,
-/// or if reading from `input` fails.
+/// Drive a nested read [`Task`] asynchronously sharing a parent drive's read-only [`DriveState`].
 #[cfg(feature = "async")]
-pub async fn async_drive<'a, H: AsyncBytesPartialDecoderTraits + ?Sized>(
+async fn async_drive_with_state<'a, H: AsyncBytesPartialDecoderTraits + ?Sized>(
     mut task: Task<'a>,
     input: &H,
     options: &CodecOptions,
     resources: &Resources,
+    state: &DriveState,
 ) -> Result<TaskValue<'a>, CodecIoError> {
     let ctx = ComputeCtx::new(resources.compute().clone());
     let mut discard_value = false;
@@ -2264,7 +2966,7 @@ pub async fn async_drive<'a, H: AsyncBytesPartialDecoderTraits + ?Sized>(
                     &step,
                     effective_read_coalescing(resources, input.read_hints().coalescing),
                 )?;
-                let reads = async_fetch(prepared, input, options, resources).await?;
+                let reads = async_fetch_shared(prepared, input, options, resources, state).await?;
                 step.run(reads, &ctx)?
             }
         };
@@ -2313,7 +3015,7 @@ pub async fn async_drive<'a, H: AsyncBytesPartialDecoderTraits + ?Sized>(
                         },
                     }
                 } else {
-                    drive_fork_async_boxed(children, join, input, options, resources).await?
+                    drive_fork_async_boxed(children, join, input, options, resources, state).await?
                 };
                 match outcome_step(next_outcome)? {
                     ControlFlow::Break(value) => {
@@ -2337,6 +3039,151 @@ pub async fn async_drive<'a, H: AsyncBytesPartialDecoderTraits + ?Sized>(
     }
 }
 
+/// Drive a root read [`Task`] asynchronously using a caller-owned [`DriveState`].
+#[cfg(feature = "async")]
+async fn async_drive_root_with_state<'a, H: AsyncBytesPartialDecoderTraits + ?Sized>(
+    mut task: Task<'a>,
+    input: &H,
+    options: &CodecOptions,
+    resources: &Resources,
+    state: &mut DriveState,
+) -> Result<TaskValue<'a>, CodecIoError> {
+    let ctx = ComputeCtx::new(resources.compute().clone());
+    let mut discard_value = false;
+    loop {
+        let outcome = match task.into_step() {
+            TaskStep::Ready(outcome) => outcome,
+            TaskStep::Deferred(step) => {
+                let prepared = prepare_step(
+                    &step,
+                    effective_read_coalescing(resources, input.read_hints().coalescing),
+                )?;
+                let reads = async_fetch_root(prepared, input, options, resources, state).await?;
+                step.run(reads, &ctx)?
+            }
+        };
+        match outcome {
+            Outcome::Value(value) => {
+                return Ok(if discard_value {
+                    TaskValue::None
+                } else {
+                    value
+                });
+            }
+            Outcome::Next(next) => task = *next,
+            Outcome::Fork { children, join } => {
+                let len = children.len();
+                let next_outcome = if len == 0 {
+                    drop(children);
+                    apply_join(join, Some(Vec::new()), &ctx)?
+                } else if len == 1 && join.is_none() {
+                    discard_value = true;
+                    match children {
+                        Children::Tasks(mut tasks) => {
+                            let Some(child) = tasks.pop() else {
+                                return Ok(TaskValue::None);
+                            };
+                            task = child;
+                            continue;
+                        }
+                        Children::Indexed(indexed) => match indexed.step(0)? {
+                            ChildStep::Skip => {
+                                drop(indexed);
+                                return Ok(TaskValue::None);
+                            }
+                            ChildStep::Compute { .. } => {
+                                let out = indexed.compute(0, Reads::Missing, &ctx)?;
+                                drop(indexed);
+                                out
+                            }
+                            ChildStep::Read {
+                                source,
+                                intent,
+                                hint,
+                            } => {
+                                task = indexed_read_to_task(indexed, 0, source, intent, hint)?;
+                                continue;
+                            }
+                        },
+                    }
+                } else {
+                    drive_fork_async_boxed(children, join, input, options, resources, state).await?
+                };
+                match outcome_step(next_outcome)? {
+                    ControlFlow::Break(value) => {
+                        return Ok(if discard_value {
+                            TaskValue::None
+                        } else {
+                            value
+                        });
+                    }
+                    ControlFlow::Continue(next) => task = next,
+                }
+            }
+            Outcome::Write { .. } => {
+                return Err(CodecError::Other(
+                    "read driver encountered a write outcome".to_string(),
+                )
+                .into());
+            }
+            _ => return Err(CodecError::Other("unsupported task outcome".to_string()).into()),
+        }
+    }
+}
+
+/// Drive a `prepare_decode` task followed by a dependent read task asynchronously sharing one
+/// [`DriveState`].
+#[cfg(feature = "async")]
+pub(crate) async fn async_drive_prepare_then<'a, R, H, F>(
+    prepare_task: Task<'static>,
+    input: &H,
+    options: &CodecOptions,
+    resources: &Resources,
+    then: F,
+) -> Result<ControlFlow<R, TaskValue<'a>>, CodecIoError>
+where
+    H: AsyncBytesPartialDecoderTraits + ?Sized,
+    F: FnOnce(TaskValue<'static>) -> Result<ControlFlow<R, Task<'a>>, CodecError>,
+{
+    let mut state = DriveState::new(input.read_hints());
+    let prepared =
+        async_drive_root_with_state(prepare_task, input, options, resources, &mut state).await?;
+    match then(prepared)? {
+        ControlFlow::Break(early) => Ok(ControlFlow::Break(early)),
+        ControlFlow::Continue(next_task) => Ok(ControlFlow::Continue(
+            async_drive_root_with_state(next_task, input, options, resources, &mut state).await?,
+        )),
+    }
+}
+
+/// Drive a read [`Task`] asynchronously without speculative prefetching or conditional-read state.
+#[cfg(feature = "async")]
+pub(super) async fn async_drive_plain<'a, H: AsyncBytesPartialDecoderTraits + ?Sized>(
+    task: Task<'a>,
+    input: &H,
+    options: &CodecOptions,
+    resources: &Resources,
+) -> Result<TaskValue<'a>, CodecIoError> {
+    let state = DriveState::default();
+    async_drive_with_state(task, input, options, resources, &state).await
+}
+
+/// Drive a sans-I/O read [`Task`] to completion against an asynchronous byte partial decoder.
+///
+/// # Errors
+/// Returns [`CodecIoError`] if codec planning or compute fails, if `task` yields a write outcome,
+/// or if reading from `input` fails.
+#[cfg(feature = "async")]
+pub async fn async_drive<'a, H: AsyncBytesPartialDecoderTraits + ?Sized>(
+    task: Task<'a>,
+    input: &H,
+    options: &CodecOptions,
+    resources: &Resources,
+) -> Result<TaskValue<'a>, CodecIoError> {
+    let mut state = DriveState::new(input.read_hints());
+    async_drive_root_with_state(task, input, options, resources, &mut state).await
+}
+
 /// Drive a sans-I/O write [`Task`] to completion against an asynchronous byte partial encoder.
 ///
 /// # Errors
@@ -2350,6 +3197,7 @@ pub async fn async_drive_write<'a, H: AsyncBytesPartialEncoderTraits + ?Sized>(
     resources: &Resources,
 ) -> Result<TaskValue<'a>, CodecIoError> {
     let ctx = ComputeCtx::new(resources.compute().clone());
+    let state = DriveState::default();
     loop {
         let outcome = match task.into_step() {
             TaskStep::Ready(outcome) => outcome,
@@ -2358,7 +3206,7 @@ pub async fn async_drive_write<'a, H: AsyncBytesPartialEncoderTraits + ?Sized>(
                     &step,
                     effective_read_coalescing(resources, handle.read_hints().coalescing),
                 )?;
-                let reads = async_fetch(prepared, handle, options, resources).await?;
+                let reads = async_fetch_plain(prepared, handle, options, resources).await?;
                 step.run(reads, &ctx)?
             }
         };
@@ -2370,7 +3218,8 @@ pub async fn async_drive_write<'a, H: AsyncBytesPartialEncoderTraits + ?Sized>(
                     drop(children);
                     apply_join(join, Some(Vec::new()), &ctx)?
                 } else {
-                    drive_fork_async_boxed(children, join, handle, options, resources).await?
+                    drive_fork_async_boxed(children, join, handle, options, resources, &state)
+                        .await?
                 };
                 match outcome_step(next_outcome)? {
                     ControlFlow::Break(value) => return Ok(value),

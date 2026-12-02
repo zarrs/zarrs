@@ -748,43 +748,7 @@ impl PreparedDecoder for ShardDecoder {
             );
         }
 
-        // Whole-shard request over an external source: read the whole shard in one I/O and decode
-        // all subchunks in parallel from memory.
         let options = *options;
-        if self.source.is_external() && request.indexer.is_whole(&self.shape) {
-            let hint = whole_chunk_hint(&*self.codec, &self.shape);
-            return Ok(Task::read(
-                self.source.clone(),
-                [ByteRange::FromStart(0, None)],
-                move |reads, _ctx| match reads {
-                    Reads::Missing => {
-                        place_fill_value(self.codec.data_type(), &self.codec.fill_value, request)
-                    }
-                    Reads::Present { mut slices, .. } => {
-                        let shard = slices.pop().ok_or_else(|| {
-                            CodecError::Other(
-                                "driver supplied empty reads for whole shard".to_string(),
-                            )
-                        })?;
-                        let codec = self.codec.clone();
-                        let shape = self.shape.clone();
-                        let index_encoded_size = self.index_encoded_size;
-                        let subchunk_grid = self.subchunk_grid.clone();
-                        codec.plan_subchunks(
-                            ByteSource::memory(shard),
-                            &shape,
-                            ShardIndex::Prepared(self),
-                            index_encoded_size,
-                            &subchunk_grid,
-                            request,
-                            &options,
-                        )
-                    }
-                },
-            )
-            .with_hint(hint));
-        }
-
         let codec = self.codec.clone();
         let source = self.source.clone();
         let shape = self.shape.clone();

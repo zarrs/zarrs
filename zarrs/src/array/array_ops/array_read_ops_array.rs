@@ -7,16 +7,14 @@ use futures::{StreamExt, TryStreamExt};
 use inherent::inherent;
 #[cfg(not(target_arch = "wasm32"))]
 use rayon::iter::ParallelIterator;
-#[cfg(feature = "async")]
-use zarrs_codec::ArrayToBytesCodecTraits;
 use zarrs_codec::plan::{ByteSource, TaskValue, plan_retrieve_encoded_subchunk};
 #[cfg(feature = "async")]
 use zarrs_codec::plan::{OwnedFixedTarget, OwnedOutput, PlanIndexer};
 use zarrs_codec::{
-    ArrayBytesTarget, CodecError, EncodedSubchunk, InvalidNumberOfElementsError,
-    copy_fill_value_into,
+    ArrayBytesTarget, ArrayToBytesCodecTraits, CodecError, CowBytes, EncodedSubchunk,
+    InvalidNumberOfElementsError, copy_fill_value_into,
 };
-use zarrs_storage::Bytes;
+use zarrs_storage::{Bytes, ReadHints, StorageError};
 
 use super::super::ArrayIndices;
 use super::super::array_bytes_internal::{FixedDecodeBuffers, merge_chunks};
@@ -35,16 +33,39 @@ use crate::IntoConcurrentLimitIterator;
 use crate::array::ElementOrder;
 #[cfg(feature = "async")]
 use crate::array::codec::AsyncArrayPartialDecoderTraits;
-use crate::array::codec::SyncArrayPartialDecoderTraits;
 use crate::array::codec::planned_partial_decoder::{
-    PlannedArrayPartialDecoder, plan_and_drive_decode_into_sync, plan_and_drive_decode_sync,
+    NoExternalHandle, PlannedArrayPartialDecoder, RangedWholeIfExists,
+    plan_and_drive_decode_into_sync, plan_and_drive_decode_sync,
+    plan_and_drive_ranged_whole_decode_if_exists_into_sync,
+    plan_and_drive_ranged_whole_decode_if_exists_sync,
+    plan_and_drive_ranged_whole_decode_into_sync, plan_and_drive_ranged_whole_decode_sync,
 };
 #[cfg(feature = "async")]
 use crate::array::codec::planned_partial_decoder::{
     plan_and_drive_decode_async, plan_and_drive_decode_into_async,
-    plan_and_drive_decode_owned_async,
+    plan_and_drive_decode_owned_async, plan_and_drive_ranged_whole_decode_async,
+    plan_and_drive_ranged_whole_decode_if_exists_async,
+    plan_and_drive_ranged_whole_decode_if_exists_into_async,
+    plan_and_drive_ranged_whole_decode_if_exists_owned_async,
+    plan_and_drive_ranged_whole_decode_into_async, plan_and_drive_ranged_whole_decode_owned_async,
 };
+use crate::array::codec::{CodecIoError, SyncArrayPartialDecoderTraits};
 use crate::array::{ArrayBytes, ArraySubset, ChunkShapeTraits, Resources};
+
+fn is_precondition_failed_codec_io(err: &CodecIoError) -> bool {
+    matches!(
+        err,
+        CodecIoError::Storage(StorageError::PreconditionFailed(_))
+    )
+}
+
+#[cfg(feature = "async")]
+fn is_precondition_failed_array(err: &ArrayError) -> bool {
+    matches!(
+        err,
+        ArrayError::StorageError(StorageError::PreconditionFailed(_))
+    )
+}
 
 #[ambisync(
     sync(fns("async_{}", "{}_async => {}_sync"), types("Async{} => Sync{}")),
@@ -79,18 +100,32 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits + 'static> AsyncArrayReadOps
                     )
                 }?
             {
-                self.async_retrieve_chunk_owned_with_shape(
-                    chunk_indices,
-                    &chunk_shape,
-                    target,
-                    options,
-                    resources,
-                )
-                .await?;
-                // SAFETY: retrieval wrote every element and valid 0/1 mask bytes, and `target`
-                // has been dropped inside `async_retrieve_chunk_owned_with_shape`.
-                let bytes = unsafe { owned.into_array_bytes() }?;
-                return T::from_array_bytes(bytes, shape_u64, self.data_type(), ElementOrder::F);
+                match self
+                    .async_retrieve_chunk_owned_with_shape(
+                        chunk_indices,
+                        &chunk_shape,
+                        target,
+                        options,
+                        resources,
+                    )
+                    .await
+                {
+                    Ok(()) => {
+                        // SAFETY: retrieval wrote every element and valid 0/1 mask bytes, and
+                        // `target` was dropped inside `async_retrieve_chunk_owned_with_shape`.
+                        let bytes = unsafe { owned.into_array_bytes() }?;
+                        return T::from_array_bytes(
+                            bytes,
+                            shape_u64,
+                            self.data_type(),
+                            ElementOrder::F,
+                        );
+                    }
+                    Err(err) if is_precondition_failed_array(&err) => {
+                        drop(owned);
+                    }
+                    Err(err) => return Err(err),
+                }
             }
         }
         super::async_retrieve_in_order(
@@ -171,24 +206,33 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits + 'static> AsyncArrayReadOps
                     )
                 }?
             {
-                self.async_retrieve_partial_chunk_owned_with_shape(
-                    chunk_indices,
-                    &chunk_shape,
-                    subset.to_array_subset(),
-                    target,
-                    options,
-                    resources,
-                )
-                .await?;
-                // SAFETY: retrieval wrote every element and valid 0/1 mask bytes, and `target`
-                // has been dropped inside `async_retrieve_partial_chunk_owned_with_shape`.
-                let bytes = unsafe { owned.into_array_bytes() }?;
-                return T::from_array_bytes(
-                    bytes,
-                    &output_shape,
-                    self.data_type(),
-                    ElementOrder::F,
-                );
+                match self
+                    .async_retrieve_partial_chunk_owned_with_shape(
+                        chunk_indices,
+                        &chunk_shape,
+                        subset.to_array_subset(),
+                        target,
+                        options,
+                        resources,
+                    )
+                    .await
+                {
+                    Ok(()) => {
+                        // SAFETY: retrieval wrote every element and valid 0/1 mask bytes, and
+                        // `target` was dropped inside `async_retrieve_partial_chunk_owned_with_shape`.
+                        let bytes = unsafe { owned.into_array_bytes() }?;
+                        return T::from_array_bytes(
+                            bytes,
+                            &output_shape,
+                            self.data_type(),
+                            ElementOrder::F,
+                        );
+                    }
+                    Err(err) if is_precondition_failed_array(&err) => {
+                        drop(owned);
+                    }
+                    Err(err) => return Err(err),
+                }
             }
         }
         super::async_retrieve_in_order(
@@ -263,23 +307,32 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits + 'static> AsyncArrayReadOps
                     )
                 }?
             {
-                self.async_retrieve_array_subset_into_owned(
-                    array_subset,
-                    &chunks,
-                    target,
-                    self.codec_options(),
-                    resources,
-                )
-                .await?;
-                // SAFETY: retrieval wrote every element and valid 0/1 mask bytes, and `target`
-                // has been dropped inside `async_retrieve_array_subset_into_owned`.
-                let bytes = unsafe { owned.into_array_bytes() }?;
-                return T::from_array_bytes(
-                    bytes,
-                    &array_subset_shape,
-                    self.data_type(),
-                    ElementOrder::F,
-                );
+                match self
+                    .async_retrieve_array_subset_into_owned(
+                        array_subset,
+                        &chunks,
+                        target,
+                        self.codec_options(),
+                        resources,
+                    )
+                    .await
+                {
+                    Ok(()) => {
+                        // SAFETY: retrieval wrote every element and valid 0/1 mask bytes, and
+                        // `target` was dropped inside `async_retrieve_array_subset_into_owned`.
+                        let bytes = unsafe { owned.into_array_bytes() }?;
+                        return T::from_array_bytes(
+                            bytes,
+                            &array_subset_shape,
+                            self.data_type(),
+                            ElementOrder::F,
+                        );
+                    }
+                    Err(err) if is_precondition_failed_array(&err) => {
+                        drop(owned);
+                    }
+                    Err(err) => return Err(err),
+                }
             }
         }
         super::async_retrieve_in_order(
@@ -401,10 +454,34 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits + 'static> AsyncArrayReadOps
             &element_indices,
             options,
         )?;
-        let value = ambisync::alt!(
-            sync => crate::array::codec::driver::drive(task, &handle, options, resources)?,
-            async => crate::array::codec::driver::async_drive_offload(task, &handle, options, resources).await?,
+        let drive_res = ambisync::alt!(
+            sync => crate::array::codec::driver::drive(task, &handle, options, resources),
+            async => crate::array::codec::driver::async_drive_offload(task, &handle, options, resources).await,
         );
+        let value = match drive_res {
+            Ok(value) => value,
+            Err(err) if is_precondition_failed_codec_io(&err) => {
+                // Concurrent overwrite invalidated the conditional range read; fall back to a
+                // single atomic full read and locate in memory.
+                let source = match handle.0.get(&handle.1).await? {
+                    Some(encoded) => ByteSource::memory(CowBytes::Shared(encoded)),
+                    None => ByteSource::missing(),
+                };
+                let task = plan_retrieve_encoded_subchunk(
+                    self.codecs_bound.clone(),
+                    source,
+                    &chunk_shape,
+                    level,
+                    &element_indices,
+                    options,
+                )?;
+                ambisync::alt!(
+                    sync => crate::array::codec::driver::drive(task, &NoExternalHandle, options, resources)?,
+                    async => crate::array::codec::driver::async_drive_offload(task, &NoExternalHandle, options, resources).await?,
+                )
+            }
+            Err(err) => return Err(err.into()),
+        };
         if let TaskValue::EncodedSubchunk(subchunk) = value {
             Ok(subchunk)
         } else {
@@ -470,11 +547,152 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits + 'static> AsyncArrayReadOps
         chunk_indices: &[u64],
         resources: &Resources,
     ) -> Result<Option<T>, ArrayError> {
-        let Some(chunk_encoded) = self.async_retrieve_encoded_chunk(chunk_indices).await? else {
-            return Ok(None);
-        };
         let options = self.codec_options();
         let chunk_shape = self.chunk_shape(chunk_indices)?;
+        let shape_u64 = bytemuck::must_cast_slice(&chunk_shape);
+        let chunk_key = self.chunk_key(chunk_indices)?;
+        let storage_transformer = self.async_readable_storage().await?;
+        if self.should_ranged_whole_decode(storage_transformer.read_hints(), &chunk_shape) {
+            let input_handle = (storage_transformer.clone(), chunk_key.clone());
+            if !self.element_order().is_reordered(shape_u64) {
+                match plan_and_drive_ranged_whole_decode_if_exists_async(
+                    self.codecs_bound().clone(),
+                    &input_handle,
+                    &chunk_shape,
+                    options,
+                    resources,
+                )
+                .await
+                {
+                    Ok(RangedWholeIfExists::Missing) => return Ok(None),
+                    Ok(RangedWholeIfExists::Present(bytes)) => {
+                        return T::from_array_bytes(
+                            bytes,
+                            shape_u64,
+                            self.data_type(),
+                            self.element_order(),
+                        )
+                        .map(Some);
+                    }
+                    Ok(RangedWholeIfExists::Unknown) => {}
+                    Err(err) if is_precondition_failed_codec_io(&err) => {}
+                    Err(err) => return Err(err.into()),
+                }
+            } else {
+                let fall_back_to_get = ambisync::alt!(
+                    sync => false,
+                    async => {
+                        if self.should_offload_fixed_work(
+                            chunk_shape.num_elements_u64(),
+                            &chunk_shape,
+                            resources,
+                        )
+                            // SAFETY: compact F-order strides map distinct indices to distinct elements.
+                            && let Some((owned, target)) = unsafe {
+                                OwnedOutput::new_strided(
+                                    self.data_type(),
+                                    shape_u64,
+                                    &ElementOrder::F.strides(shape_u64),
+                                )
+                            }?
+                        {
+                            match plan_and_drive_ranged_whole_decode_if_exists_owned_async(
+                                self.codecs_bound().clone(),
+                                &input_handle,
+                                &chunk_shape,
+                                target,
+                                options,
+                                resources,
+                            )
+                            .await
+                            {
+                                Ok(RangedWholeIfExists::Missing) => return Ok(None),
+                                Ok(RangedWholeIfExists::Present(())) => {
+                                    // SAFETY: retrieval wrote every element and valid 0/1 mask bytes,
+                                    // and `target` was dropped before returning.
+                                    let bytes = unsafe { owned.into_array_bytes() }?;
+                                    return T::from_array_bytes(
+                                        bytes,
+                                        shape_u64,
+                                        self.data_type(),
+                                        ElementOrder::F,
+                                    )
+                                    .map(Some);
+                                }
+                                Ok(RangedWholeIfExists::Unknown) => {
+                                    drop(owned);
+                                    true
+                                }
+                                Err(err) if is_precondition_failed_codec_io(&err) => {
+                                    drop(owned);
+                                    true
+                                }
+                                Err(err) => return Err(err.into()),
+                            }
+                        } else {
+                            false
+                        }
+                    },
+                );
+                if !fall_back_to_get {
+                    if let Some(mut buffers) = FixedDecodeBuffers::new(self.data_type(), shape_u64)
+                    {
+                        match plan_and_drive_ranged_whole_decode_if_exists_into_async(
+                            self.codecs_bound().clone(),
+                            &input_handle,
+                            &chunk_shape,
+                            &mut buffers.target_in_order(crate::array::ElementOrder::F)?,
+                            options,
+                            resources,
+                        )
+                        .await
+                        {
+                            Ok(RangedWholeIfExists::Missing) => return Ok(None),
+                            Ok(RangedWholeIfExists::Present(())) => {
+                                // SAFETY: ranged whole decode wrote every element and valid 0/1 mask bytes.
+                                return unsafe {
+                                    super::from_f_order_buffers(
+                                        buffers,
+                                        shape_u64,
+                                        self.data_type(),
+                                    )
+                                }
+                                .map(Some);
+                            }
+                            Ok(RangedWholeIfExists::Unknown) => {}
+                            Err(err) if is_precondition_failed_codec_io(&err) => {}
+                            Err(err) => return Err(err.into()),
+                        }
+                    } else {
+                        match plan_and_drive_ranged_whole_decode_if_exists_async(
+                            self.codecs_bound().clone(),
+                            &input_handle,
+                            &chunk_shape,
+                            options,
+                            resources,
+                        )
+                        .await
+                        {
+                            Ok(RangedWholeIfExists::Missing) => return Ok(None),
+                            Ok(RangedWholeIfExists::Present(bytes)) => {
+                                return super::from_c_order_in_f_order(
+                                    &bytes,
+                                    shape_u64,
+                                    self.data_type(),
+                                )
+                                .map(Some);
+                            }
+                            Ok(RangedWholeIfExists::Unknown) => {}
+                            Err(err) if is_precondition_failed_codec_io(&err) => {}
+                            Err(err) => return Err(err.into()),
+                        }
+                    }
+                }
+            }
+        }
+        let Some(chunk_encoded) = storage_transformer.get(&chunk_key).await? else {
+            return Ok(None);
+        };
         ambisync::alt!(
             sync => {
                 // One retrieval decodes the chunk, and takes it so that its bytes can be decoded in place if they are unique
@@ -483,7 +701,7 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits + 'static> AsyncArrayReadOps
                 super::retrieve_in_order(
                     self.data_type(),
                     self.element_order(),
-                    bytemuck::must_cast_slice(&chunk_shape),
+                    shape_u64,
                     |target| {
                         self.decode_chunk_into(take_encoded(), &chunk_shape, target, options, resources)
                     },
@@ -609,26 +827,41 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits + 'static> Array<TStorage> {
                         }
                     },
                     async => {
-                        if self.should_offload_fixed_work(
+                        let owned_result = if self.should_offload_fixed_work(
                             array_subset.num_elements(),
                             &chunk_shape,
                             &resources,
                         ) && let Some((owned, owned_target)) =
                             OwnedOutput::new(self.data_type(), array_subset_shape)?
                         {
-                            self.async_retrieve_multi_chunk_fixed_owned(
-                                array_subset,
-                                chunks,
-                                owned_target,
-                                chunk_concurrent_limit,
-                                options,
-                                &resources,
-                            )
-                            .await?;
-                            // SAFETY: chunks cover `array_subset`, every chunk wrote its disjoint
-                            // slice, and `owned_target` was dropped inside
-                            // `async_retrieve_multi_chunk_fixed_owned`.
-                            unsafe { owned.into_array_bytes() }?
+                            match self
+                                .async_retrieve_multi_chunk_fixed_owned(
+                                    array_subset,
+                                    chunks,
+                                    owned_target,
+                                    chunk_concurrent_limit,
+                                    options,
+                                    &resources,
+                                )
+                                .await
+                            {
+                                Ok(()) => {
+                                    // SAFETY: chunks cover `array_subset`, every chunk wrote its
+                                    // disjoint slice, and `owned_target` was dropped inside
+                                    // `async_retrieve_multi_chunk_fixed_owned`.
+                                    Some(unsafe { owned.into_array_bytes() }?)
+                                }
+                                Err(err) if is_precondition_failed_array(&err) => {
+                                    drop(owned);
+                                    None
+                                }
+                                Err(err) => return Err(err),
+                            }
+                        } else {
+                            None
+                        };
+                        if let Some(bytes) = owned_result {
+                            bytes
                         } else if let Some(buffers) =
                             FixedDecodeBuffers::new(self.data_type(), array_subset_shape)
                         {
@@ -684,7 +917,28 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits + 'static> Array<TStorage> {
         options: &CodecOptions,
         resources: &Resources,
     ) -> Result<ArrayBytes<'static>, ArrayError> {
-        if let Some(chunk_encoded) = self.async_retrieve_encoded_chunk(chunk_indices).await? {
+        let chunk_key = self.chunk_key(chunk_indices)?;
+        let storage_transformer = self.async_readable_storage().await?;
+        if self.should_ranged_whole_decode(storage_transformer.read_hints(), chunk_shape) {
+            let input_handle = (storage_transformer.clone(), chunk_key.clone());
+            match plan_and_drive_ranged_whole_decode_async(
+                self.codecs_bound().clone(),
+                &input_handle,
+                chunk_shape,
+                options,
+                resources,
+            )
+            .await
+            {
+                Ok(bytes) => return Ok(bytes),
+                Err(err) if is_precondition_failed_codec_io(&err) => {
+                    // Concurrent overwrite invalidated the conditional range read; fall back to a
+                    // single atomic full read.
+                }
+                Err(err) => return Err(err.into()),
+            }
+        }
+        if let Some(chunk_encoded) = storage_transformer.get(&chunk_key).await? {
             ambisync::alt!(
                 sync => self.decode_chunk(chunk_encoded, chunk_shape, options, resources),
                 async => self.async_decode_chunk(chunk_encoded, chunk_shape, options, resources).await,
@@ -715,7 +969,28 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits + 'static> Array<TStorage> {
                 .into(),
             ));
         }
-        if let Some(chunk_encoded) = self.async_retrieve_encoded_chunk(chunk_indices).await? {
+        let chunk_key = self.chunk_key(chunk_indices)?;
+        let storage_transformer = self.async_readable_storage().await?;
+        if self.should_ranged_whole_decode(storage_transformer.read_hints(), &chunk_shape) {
+            let input_handle = (storage_transformer.clone(), chunk_key.clone());
+            match plan_and_drive_ranged_whole_decode_into_async(
+                self.codecs_bound().clone(),
+                &input_handle,
+                &chunk_shape,
+                output_target,
+                options,
+                resources,
+            )
+            .await
+            {
+                Ok(()) => return Ok(()),
+                Err(err) if is_precondition_failed_codec_io(&err) => {
+                    // Fall back to a single atomic full read.
+                }
+                Err(err) => return Err(err.into()),
+            }
+        }
+        if let Some(chunk_encoded) = storage_transformer.get(&chunk_key).await? {
             self.decode_chunk_into(
                 chunk_encoded,
                 &chunk_shape,
@@ -769,7 +1044,7 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits + 'static> Array<TStorage> {
         let chunk_key = self.chunk_key(chunk_indices)?;
         let storage_transformer = self.async_readable_storage().await?;
         let input_handle = (storage_transformer, chunk_key);
-        let bytes = plan_and_drive_decode_async(
+        let bytes = match plan_and_drive_decode_async(
             self.codecs_bound().clone(),
             ByteSource::external(),
             &input_handle,
@@ -778,9 +1053,49 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits + 'static> Array<TStorage> {
             options,
             resources,
         )
-        .await?;
+        .await
+        {
+            Ok(bytes) => bytes,
+            Err(err) if is_precondition_failed_codec_io(&err) => {
+                self.async_retrieve_partial_chunk_full_fallback(
+                    &input_handle,
+                    chunk_shape,
+                    indexer,
+                    options,
+                    resources,
+                )
+                .await?
+            }
+            Err(err) => return Err(err.into()),
+        };
         bytes.validate(indexer.len(), self.data_type())?;
         Ok(bytes)
+    }
+
+    #[cold]
+    #[inline(never)]
+    async fn async_retrieve_partial_chunk_full_fallback(
+        &self,
+        input_handle: &(Arc<dyn AsyncReadableStorageTraits>, zarrs_storage::StoreKey),
+        chunk_shape: &[NonZeroU64],
+        indexer: &dyn Indexer,
+        options: &CodecOptions,
+        resources: &Resources,
+    ) -> Result<ArrayBytes<'static>, ArrayError> {
+        let source = match input_handle.0.get(&input_handle.1).await? {
+            Some(encoded) => ByteSource::memory(CowBytes::Shared(encoded)),
+            None => ByteSource::missing(),
+        };
+        Ok(plan_and_drive_decode_async(
+            self.codecs_bound().clone(),
+            source,
+            &NoExternalHandle,
+            chunk_shape,
+            indexer,
+            options,
+            resources,
+        )
+        .await?)
     }
 
     pub(in crate::array) async fn async_retrieve_partial_chunk_into_with_options(
@@ -830,10 +1145,53 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits + 'static> Array<TStorage> {
         let chunk_key = self.chunk_key(chunk_indices)?;
         let storage_transformer = self.async_readable_storage().await?;
         let input_handle = (storage_transformer, chunk_key);
-        plan_and_drive_decode_into_async(
+        match plan_and_drive_decode_into_async(
             self.codecs_bound().clone(),
             ByteSource::external(),
             &input_handle,
+            chunk_shape,
+            indexer,
+            output_target,
+            options,
+            resources,
+        )
+        .await
+        {
+            Ok(()) => Ok(()),
+            Err(err) if is_precondition_failed_codec_io(&err) => {
+                self.async_retrieve_partial_chunk_into_full_fallback(
+                    &input_handle,
+                    chunk_shape,
+                    indexer,
+                    output_target,
+                    options,
+                    resources,
+                )
+                .await
+            }
+            Err(err) => Err(err.into()),
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    async fn async_retrieve_partial_chunk_into_full_fallback(
+        &self,
+        input_handle: &(Arc<dyn AsyncReadableStorageTraits>, zarrs_storage::StoreKey),
+        chunk_shape: &[NonZeroU64],
+        indexer: &dyn Indexer,
+        output_target: &mut ArrayBytesTarget<'_>,
+        options: &CodecOptions,
+        resources: &Resources,
+    ) -> Result<(), ArrayError> {
+        let source = match input_handle.0.get(&input_handle.1).await? {
+            Some(encoded) => ByteSource::memory(CowBytes::Shared(encoded)),
+            None => ByteSource::missing(),
+        };
+        plan_and_drive_decode_into_async(
+            self.codecs_bound().clone(),
+            source,
+            &NoExternalHandle,
             chunk_shape,
             indexer,
             output_target,
@@ -851,10 +1209,30 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits + 'static> Array<TStorage> {
         options: &CodecOptions,
         resources: &Resources,
     ) -> Result<Option<ArrayBytes<'static>>, ArrayError> {
-        let Some(chunk_encoded) = self.async_retrieve_encoded_chunk(chunk_indices).await? else {
+        let chunk_shape = self.chunk_shape(chunk_indices)?;
+        let chunk_key = self.chunk_key(chunk_indices)?;
+        let storage_transformer = self.async_readable_storage().await?;
+        if self.should_ranged_whole_decode(storage_transformer.read_hints(), &chunk_shape) {
+            let input_handle = (storage_transformer.clone(), chunk_key.clone());
+            match plan_and_drive_ranged_whole_decode_if_exists_async(
+                self.codecs_bound().clone(),
+                &input_handle,
+                &chunk_shape,
+                options,
+                resources,
+            )
+            .await
+            {
+                Ok(RangedWholeIfExists::Missing) => return Ok(None),
+                Ok(RangedWholeIfExists::Present(bytes)) => return Ok(Some(bytes)),
+                Ok(RangedWholeIfExists::Unknown) => {}
+                Err(err) if is_precondition_failed_codec_io(&err) => {}
+                Err(err) => return Err(err.into()),
+            }
+        }
+        let Some(chunk_encoded) = storage_transformer.get(&chunk_key).await? else {
             return Ok(None);
         };
-        let chunk_shape = self.chunk_shape(chunk_indices)?;
         ambisync::alt!(
             sync => self.decode_chunk(chunk_encoded, &chunk_shape, options, resources).map(Some),
             async => self.async_decode_chunk(chunk_encoded, &chunk_shape, options, resources).await.map(Some),
@@ -971,6 +1349,25 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits + 'static> Array<TStorage> {
         .await?;
         // SAFETY: decoding covers the array subset and satisfies the target's output requirements
         Ok(unsafe { buffers.into_array_bytes() })
+    }
+}
+
+impl<TStorage: ?Sized> Array<TStorage> {
+    /// Returns `true` if a whole chunk of `chunk_shape` should be read via ranged planned decode
+    /// rather than a single full-object read, given the store's `read_hints`.
+    fn should_ranged_whole_decode(
+        &self,
+        read_hints: ReadHints,
+        chunk_shape: &[NonZeroU64],
+    ) -> bool {
+        let Some(min_bytes) = read_hints.ranged_read_min_bytes else {
+            return false;
+        };
+        if !self.codecs_bound().supports_ranged_whole_decode() {
+            return false;
+        }
+        zarrs_codec::plan::whole_chunk_hint(self.codecs_bound().as_ref(), chunk_shape).compute_bytes
+            >= min_bytes
     }
 }
 
@@ -1097,7 +1494,21 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits + 'static> Array<TStorage> {
                 .into(),
             ));
         }
-        if let Some(chunk_encoded) = self.async_retrieve_encoded_chunk(chunk_indices).await? {
+        let chunk_key = self.chunk_key(chunk_indices)?;
+        let storage_transformer = self.async_readable_storage().await?;
+        if self.should_ranged_whole_decode(storage_transformer.read_hints(), chunk_shape) {
+            let input_handle = (storage_transformer, chunk_key);
+            return Ok(plan_and_drive_ranged_whole_decode_owned_async(
+                self.codecs_bound().clone(),
+                &input_handle,
+                chunk_shape,
+                output_target,
+                options,
+                resources,
+            )
+            .await?);
+        }
+        if let Some(chunk_encoded) = storage_transformer.get(&chunk_key).await? {
             self.async_decode_chunk_owned(
                 chunk_encoded,
                 chunk_shape,

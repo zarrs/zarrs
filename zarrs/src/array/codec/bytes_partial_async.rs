@@ -363,16 +363,18 @@ impl<TStorage: AsyncReadableStorageTraits + 'static> AsyncBytesPartialDecoderTra
             .0
             .get_partial_many_with_meta(&self.1, decoded_regions, read_options)
             .await?;
-        Ok(if let Some((mut bytes, meta)) = result {
+        if let Some((mut bytes, meta)) = result {
             use futures::StreamExt;
             let mut outputs = Vec::with_capacity(bytes.size_hint().0);
             while let Some(bytes) = bytes.next().await {
                 outputs.push(CowBytes::from(bytes?));
             }
-            Some((outputs, meta))
+            Ok(Some((outputs, meta)))
+        } else if read_options.if_match.is_some() {
+            Err(StorageError::PreconditionFailed(self.1.clone()))
         } else {
-            None
-        })
+            Ok(None)
+        }
     }
 
     fn supports_partial_decode(&self) -> bool {

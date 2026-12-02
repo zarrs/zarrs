@@ -491,6 +491,8 @@ impl<TStorage: SyncReadableStorageTraits + 'static> SyncBytesPartialDecoderTrait
                 outputs.push(CowBytes::from(bytes?));
             }
             Ok(Some((outputs, meta)))
+        } else if read_options.if_match.is_some() {
+            Err(StorageError::PreconditionFailed(self.1.clone()))
         } else {
             Ok(None)
         }

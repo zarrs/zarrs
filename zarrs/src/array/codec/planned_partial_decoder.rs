@@ -1,14 +1,16 @@
 //! Planned partial array decoder facade backed by [`driver::drive`] and [`driver::async_drive`].
 
 use std::num::NonZeroU64;
+use std::ops::ControlFlow;
 use std::sync::Arc;
 
 use crate::array::Resources;
-use zarrs_chunk_grid::{ChunkGrid, Indexer};
+use zarrs_chunk_grid::{ArraySubset, ChunkGrid, Indexer};
 #[cfg(feature = "async")]
 use zarrs_codec::plan::OwnedFixedTarget;
 use zarrs_codec::plan::{
-    ByteSource, DecodeRequest, PlanIndexer, PrepareDecode, PreparedDecoder, TaskTarget, TaskValue,
+    ByteSource, DecodeRequest, PlanIndexer, PrepareDecode, PreparedDecoder, Task, TaskTarget,
+    TaskValue,
 };
 use zarrs_codec::{
     ArrayBytes, ArrayBytesTarget, ArrayToBytesCodecTraits, CodecError, CodecOptions, CowBytes,
@@ -179,6 +181,403 @@ pub(crate) fn expect_array_value(value: TaskValue<'_>) -> Result<ArrayBytes<'sta
         Err(CodecError::Other(format!(
             "planned decode produced unexpected task value: {value:?}"
         )))
+    }
+}
+
+/// Plan a `'static` whole-chunk ranged decode as a single [`Task<'static>`] chaining
+/// `prepare_decode` and `prepared.plan_decode(whole_subset, target)`.
+///
+/// Keeping both phases in one task allows the driver to share its per-drive prefetch window and
+/// conditional `if_match` version token across the initial metadata/index fetch and subsequent
+/// subchunk range fetches.
+fn plan_ranged_whole_decode_static(
+    codec: Arc<dyn ArrayToBytesCodecTraits>,
+    shape: &[NonZeroU64],
+    target: TaskTarget<'static>,
+    options: &CodecOptions,
+) -> Result<Task<'static>, CodecError> {
+    let whole_subset = ArraySubset::new_with_shape(bytemuck::must_cast_slice(shape));
+    let request = DecodeRequest {
+        indexer: PlanIndexer::Subset(whole_subset),
+        target,
+    };
+    let options_owned = *options;
+    match codec.prepare_decode(ByteSource::external(), shape, options)? {
+        PrepareDecode::Ready(prepared) => prepared.plan_decode(request, options),
+        PrepareDecode::Plan(prepare_task) => Ok(prepare_task.then(move |val, _ctx| {
+            let prepared = expect_prepared_value(val)?;
+            Ok(prepared
+                .plan_decode(request, &options_owned)?
+                .into_outcome())
+        })),
+    }
+}
+
+/// Plan and drive a ranged synchronous whole-chunk decode.
+#[inline(never)]
+pub(crate) fn plan_and_drive_ranged_whole_decode_sync<H: SyncBytesPartialDecoderTraits + ?Sized>(
+    codec: Arc<dyn ArrayToBytesCodecTraits>,
+    handle: &H,
+    shape: &[NonZeroU64],
+    options: &CodecOptions,
+    resources: &Resources,
+) -> Result<ArrayBytes<'static>, CodecIoError> {
+    let task = plan_ranged_whole_decode_static(codec, shape, TaskTarget::Value, options)?;
+    Ok(expect_array_value(driver::drive(
+        task, handle, options, resources,
+    )?)?)
+}
+
+/// Plan and drive a ranged synchronous whole-chunk decode directly into `output_target`.
+#[inline(never)]
+pub(crate) fn plan_and_drive_ranged_whole_decode_into_sync<
+    H: SyncBytesPartialDecoderTraits + ?Sized,
+>(
+    codec: Arc<dyn ArrayToBytesCodecTraits>,
+    handle: &H,
+    shape: &[NonZeroU64],
+    output_target: &mut ArrayBytesTarget<'_>,
+    options: &CodecOptions,
+    resources: &Resources,
+) -> Result<(), CodecIoError> {
+    let whole_subset = ArraySubset::new_with_shape(bytemuck::must_cast_slice(shape));
+    let request = DecodeRequest {
+        indexer: PlanIndexer::Subset(whole_subset),
+        target: TaskTarget::Into(output_target.reborrow()),
+    };
+    match codec.prepare_decode(ByteSource::external(), shape, options)? {
+        PrepareDecode::Ready(prepared) => {
+            let task = prepared.plan_decode(request, options)?;
+            let _ = driver::drive(task, handle, options, resources)?;
+        }
+        PrepareDecode::Plan(prepare_task) => {
+            let _ = driver::drive_prepare_then::<(), _, _>(
+                prepare_task,
+                handle,
+                options,
+                resources,
+                |val| {
+                    Ok(ControlFlow::Continue(
+                        expect_prepared_value(val)?.plan_decode(request, options)?,
+                    ))
+                },
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// Plan and drive a ranged asynchronous whole-chunk decode, offloading eligible compute to Rayon.
+#[cfg(feature = "async")]
+#[inline(never)]
+pub(crate) async fn plan_and_drive_ranged_whole_decode_async<
+    H: AsyncBytesPartialDecoderTraits + ?Sized,
+>(
+    codec: Arc<dyn ArrayToBytesCodecTraits>,
+    handle: &H,
+    shape: &[NonZeroU64],
+    options: &CodecOptions,
+    resources: &Resources,
+) -> Result<ArrayBytes<'static>, CodecIoError> {
+    let task = plan_ranged_whole_decode_static(codec, shape, TaskTarget::Value, options)?;
+    Ok(expect_array_value(
+        driver::async_drive_offload(task, handle, options, resources).await?,
+    )?)
+}
+
+/// Plan and drive a ranged asynchronous whole-chunk decode directly into `output_target`.
+#[cfg(feature = "async")]
+#[inline(never)]
+pub(crate) async fn plan_and_drive_ranged_whole_decode_into_async<
+    H: AsyncBytesPartialDecoderTraits + ?Sized,
+>(
+    codec: Arc<dyn ArrayToBytesCodecTraits>,
+    handle: &H,
+    shape: &[NonZeroU64],
+    output_target: &mut ArrayBytesTarget<'_>,
+    options: &CodecOptions,
+    resources: &Resources,
+) -> Result<(), CodecIoError> {
+    let whole_subset = ArraySubset::new_with_shape(bytemuck::must_cast_slice(shape));
+    let request = DecodeRequest {
+        indexer: PlanIndexer::Subset(whole_subset),
+        target: TaskTarget::Into(output_target.reborrow()),
+    };
+    match codec.prepare_decode(ByteSource::external(), shape, options)? {
+        PrepareDecode::Ready(prepared) => {
+            let task = prepared.plan_decode(request, options)?;
+            let _ = driver::async_drive(task, handle, options, resources).await?;
+        }
+        PrepareDecode::Plan(prepare_task) => {
+            let _ = driver::async_drive_prepare_then::<(), _, _>(
+                prepare_task,
+                handle,
+                options,
+                resources,
+                |val| {
+                    Ok(ControlFlow::Continue(
+                        expect_prepared_value(val)?.plan_decode(request, options)?,
+                    ))
+                },
+            )
+            .await?;
+        }
+    }
+    Ok(())
+}
+
+/// Plan and drive a ranged asynchronous whole-chunk decode directly into an owned `'static`
+/// [`OwnedFixedTarget`], offloading eligible compute to Rayon.
+#[cfg(feature = "async")]
+#[inline(never)]
+pub(crate) async fn plan_and_drive_ranged_whole_decode_owned_async<
+    H: AsyncBytesPartialDecoderTraits + ?Sized,
+>(
+    codec: Arc<dyn ArrayToBytesCodecTraits>,
+    handle: &H,
+    shape: &[NonZeroU64],
+    output_target: OwnedFixedTarget,
+    options: &CodecOptions,
+    resources: &Resources,
+) -> Result<(), CodecIoError> {
+    let task =
+        plan_ranged_whole_decode_static(codec, shape, TaskTarget::Owned(output_target), options)?;
+    let _ = driver::async_drive_offload(task, handle, options, resources).await?;
+    Ok(())
+}
+
+/// Outcome of a ranged whole-chunk `retrieve_chunk_if_exists` attempt.
+pub(crate) enum RangedWholeIfExists<T> {
+    /// Preparation determined that the chunk does not exist in storage.
+    Missing,
+    /// The chunk existed and was decoded.
+    Present(T),
+    /// Preparation did not report existence; caller should fall back to a full `get`.
+    Unknown,
+}
+
+fn plan_if_exists_from_prepared<'a>(
+    prepared: Arc<dyn PreparedDecoder>,
+    shape: &[NonZeroU64],
+    target: TaskTarget<'a>,
+    options: &CodecOptions,
+) -> Result<ControlFlow<RangedWholeIfExists<()>, Task<'a>>, CodecError> {
+    match prepared.exists() {
+        Some(false) => Ok(ControlFlow::Break(RangedWholeIfExists::Missing)),
+        None => Ok(ControlFlow::Break(RangedWholeIfExists::Unknown)),
+        Some(true) => {
+            let whole_subset = ArraySubset::new_with_shape(bytemuck::must_cast_slice(shape));
+            let request = DecodeRequest {
+                indexer: PlanIndexer::Subset(whole_subset),
+                target,
+            };
+            Ok(ControlFlow::Continue(
+                prepared.plan_decode(request, options)?,
+            ))
+        }
+    }
+}
+
+/// Plan and drive a ranged synchronous whole-chunk `if_exists` decode.
+pub(crate) fn plan_and_drive_ranged_whole_decode_if_exists_sync<
+    H: SyncBytesPartialDecoderTraits + ?Sized,
+>(
+    codec: Arc<dyn ArrayToBytesCodecTraits>,
+    handle: &H,
+    shape: &[NonZeroU64],
+    options: &CodecOptions,
+    resources: &Resources,
+) -> Result<RangedWholeIfExists<ArrayBytes<'static>>, CodecIoError> {
+    let flow = match codec.prepare_decode(ByteSource::external(), shape, options)? {
+        PrepareDecode::Ready(prepared) => {
+            match plan_if_exists_from_prepared(prepared, shape, TaskTarget::Value, options)? {
+                ControlFlow::Break(early) => ControlFlow::Break(early),
+                ControlFlow::Continue(task) => {
+                    ControlFlow::Continue(driver::drive(task, handle, options, resources)?)
+                }
+            }
+        }
+        PrepareDecode::Plan(prepare_task) => {
+            driver::drive_prepare_then(prepare_task, handle, options, resources, |val| {
+                plan_if_exists_from_prepared(
+                    expect_prepared_value(val)?,
+                    shape,
+                    TaskTarget::Value,
+                    options,
+                )
+            })?
+        }
+    };
+    match flow {
+        ControlFlow::Break(RangedWholeIfExists::Missing) => Ok(RangedWholeIfExists::Missing),
+        ControlFlow::Break(RangedWholeIfExists::Unknown | RangedWholeIfExists::Present(())) => {
+            Ok(RangedWholeIfExists::Unknown)
+        }
+        ControlFlow::Continue(val) => Ok(RangedWholeIfExists::Present(expect_array_value(val)?)),
+    }
+}
+
+/// Plan and drive a ranged synchronous whole-chunk `if_exists` decode directly into `output_target`.
+pub(crate) fn plan_and_drive_ranged_whole_decode_if_exists_into_sync<
+    H: SyncBytesPartialDecoderTraits + ?Sized,
+>(
+    codec: Arc<dyn ArrayToBytesCodecTraits>,
+    handle: &H,
+    shape: &[NonZeroU64],
+    output_target: &mut ArrayBytesTarget<'_>,
+    options: &CodecOptions,
+    resources: &Resources,
+) -> Result<RangedWholeIfExists<()>, CodecIoError> {
+    let target = TaskTarget::Into(output_target.reborrow());
+    let flow = match codec.prepare_decode(ByteSource::external(), shape, options)? {
+        PrepareDecode::Ready(prepared) => {
+            match plan_if_exists_from_prepared(prepared, shape, target, options)? {
+                ControlFlow::Break(early) => ControlFlow::Break(early),
+                ControlFlow::Continue(task) => {
+                    ControlFlow::Continue(driver::drive(task, handle, options, resources)?)
+                }
+            }
+        }
+        PrepareDecode::Plan(prepare_task) => {
+            driver::drive_prepare_then(prepare_task, handle, options, resources, |val| {
+                plan_if_exists_from_prepared(expect_prepared_value(val)?, shape, target, options)
+            })?
+        }
+    };
+    match flow {
+        ControlFlow::Break(early) => Ok(early),
+        ControlFlow::Continue(_) => Ok(RangedWholeIfExists::Present(())),
+    }
+}
+
+/// Plan and drive a ranged asynchronous whole-chunk `if_exists` decode, offloading eligible
+/// compute to Rayon.
+#[cfg(feature = "async")]
+pub(crate) async fn plan_and_drive_ranged_whole_decode_if_exists_async<
+    H: AsyncBytesPartialDecoderTraits + ?Sized,
+>(
+    codec: Arc<dyn ArrayToBytesCodecTraits>,
+    handle: &H,
+    shape: &[NonZeroU64],
+    options: &CodecOptions,
+    resources: &Resources,
+) -> Result<RangedWholeIfExists<ArrayBytes<'static>>, CodecIoError> {
+    let flow = match codec.prepare_decode(ByteSource::external(), shape, options)? {
+        PrepareDecode::Ready(prepared) => {
+            match plan_if_exists_from_prepared(prepared, shape, TaskTarget::Value, options)? {
+                ControlFlow::Break(early) => ControlFlow::Break(early),
+                ControlFlow::Continue(task) => ControlFlow::Continue(
+                    driver::async_drive_offload(task, handle, options, resources).await?,
+                ),
+            }
+        }
+        PrepareDecode::Plan(prepare_task) => {
+            driver::async_drive_prepare_then_offload(
+                prepare_task,
+                handle,
+                options,
+                resources,
+                |val| {
+                    plan_if_exists_from_prepared(
+                        expect_prepared_value(val)?,
+                        shape,
+                        TaskTarget::Value,
+                        options,
+                    )
+                },
+            )
+            .await?
+        }
+    };
+    match flow {
+        ControlFlow::Break(RangedWholeIfExists::Missing) => Ok(RangedWholeIfExists::Missing),
+        ControlFlow::Break(RangedWholeIfExists::Unknown | RangedWholeIfExists::Present(())) => {
+            Ok(RangedWholeIfExists::Unknown)
+        }
+        ControlFlow::Continue(val) => Ok(RangedWholeIfExists::Present(expect_array_value(val)?)),
+    }
+}
+
+/// Plan and drive a ranged asynchronous whole-chunk `if_exists` decode directly into
+/// `output_target`.
+#[cfg(feature = "async")]
+pub(crate) async fn plan_and_drive_ranged_whole_decode_if_exists_into_async<
+    H: AsyncBytesPartialDecoderTraits + ?Sized,
+>(
+    codec: Arc<dyn ArrayToBytesCodecTraits>,
+    handle: &H,
+    shape: &[NonZeroU64],
+    output_target: &mut ArrayBytesTarget<'_>,
+    options: &CodecOptions,
+    resources: &Resources,
+) -> Result<RangedWholeIfExists<()>, CodecIoError> {
+    let target = TaskTarget::Into(output_target.reborrow());
+    let flow = match codec.prepare_decode(ByteSource::external(), shape, options)? {
+        PrepareDecode::Ready(prepared) => {
+            match plan_if_exists_from_prepared(prepared, shape, target, options)? {
+                ControlFlow::Break(early) => ControlFlow::Break(early),
+                ControlFlow::Continue(task) => ControlFlow::Continue(
+                    driver::async_drive(task, handle, options, resources).await?,
+                ),
+            }
+        }
+        PrepareDecode::Plan(prepare_task) => {
+            driver::async_drive_prepare_then(prepare_task, handle, options, resources, |val| {
+                plan_if_exists_from_prepared(expect_prepared_value(val)?, shape, target, options)
+            })
+            .await?
+        }
+    };
+    match flow {
+        ControlFlow::Break(early) => Ok(early),
+        ControlFlow::Continue(_) => Ok(RangedWholeIfExists::Present(())),
+    }
+}
+
+/// Plan and drive a ranged asynchronous whole-chunk `if_exists` decode directly into an owned
+/// `'static` [`OwnedFixedTarget`], offloading eligible compute to Rayon.
+#[cfg(feature = "async")]
+pub(crate) async fn plan_and_drive_ranged_whole_decode_if_exists_owned_async<
+    H: AsyncBytesPartialDecoderTraits + ?Sized,
+>(
+    codec: Arc<dyn ArrayToBytesCodecTraits>,
+    handle: &H,
+    shape: &[NonZeroU64],
+    output_target: OwnedFixedTarget,
+    options: &CodecOptions,
+    resources: &Resources,
+) -> Result<RangedWholeIfExists<()>, CodecIoError> {
+    let target = TaskTarget::Owned(output_target);
+    let flow = match codec.prepare_decode(ByteSource::external(), shape, options)? {
+        PrepareDecode::Ready(prepared) => {
+            match plan_if_exists_from_prepared(prepared, shape, target, options)? {
+                ControlFlow::Break(early) => ControlFlow::Break(early),
+                ControlFlow::Continue(task) => ControlFlow::Continue(
+                    driver::async_drive_offload(task, handle, options, resources).await?,
+                ),
+            }
+        }
+        PrepareDecode::Plan(prepare_task) => {
+            driver::async_drive_prepare_then_offload(
+                prepare_task,
+                handle,
+                options,
+                resources,
+                |val| {
+                    plan_if_exists_from_prepared(
+                        expect_prepared_value(val)?,
+                        shape,
+                        target,
+                        options,
+                    )
+                },
+            )
+            .await?
+        }
+    };
+    match flow {
+        ControlFlow::Break(early) => Ok(early),
+        ControlFlow::Continue(_) => Ok(RangedWholeIfExists::Present(())),
     }
 }
 
@@ -431,9 +830,12 @@ where
         let data_type = codec.data_type().clone();
         let prepared = match codec.prepare_decode(ByteSource::external(), shape, options)? {
             PrepareDecode::Ready(prepared) => prepared,
-            PrepareDecode::Plan(task) => {
-                expect_prepared_value(driver::drive(task, &*input_handle, options, resources)?)?
-            }
+            PrepareDecode::Plan(task) => expect_prepared_value(driver::drive_plain(
+                task,
+                &*input_handle,
+                options,
+                resources,
+            )?)?,
         };
         Ok(Self::from_prepared(prepared, input_handle, data_type))
     }
@@ -459,7 +861,7 @@ where
         let prepared = match codec.prepare_decode(ByteSource::external(), shape, options)? {
             PrepareDecode::Ready(prepared) => prepared,
             PrepareDecode::Plan(task) => expect_prepared_value(
-                driver::async_drive_offload(task, &*input_handle, options, resources).await?,
+                driver::async_drive_offload_plain(task, &*input_handle, options, resources).await?,
             )?,
         };
         Ok(Self::from_prepared(prepared, input_handle, data_type))
