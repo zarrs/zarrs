@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - Initial release
 - Split from the `zarrs::array::storage_transformer` module of `zarrs` 0.24.0-dev
+- Add the `sync` feature, gating `SyncStorageTransformerTraits`, `StorageTransformerTraits::into_sync` and the synchronous `StorageTransformerChain` methods
 
 ### Changed
 - **Breaking**: Split the storage creation methods of `StorageTransformerTraits` into `SyncStorageTransformerTraits` and `AsyncStorageTransformerTraits`

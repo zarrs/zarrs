@@ -13,6 +13,7 @@ keywords = ["zarr", "zarrs"]
 categories = ["encoding"]
 
 [features]
+sync = [] # Enable the synchronous API
 async = ["maybe_send_sync/async_trait", "zarrs_storage/async"] # Enable the experimental async API
 
 [lints]

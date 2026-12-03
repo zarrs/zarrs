@@ -1,25 +1,29 @@
 //! A sequence of storage transformers.
 
+#[cfg(any(feature = "sync", feature = "async"))]
 use std::sync::Arc;
 
 use derive_more::From;
 
 #[cfg(feature = "async")]
 use super::AsyncStorageTransformerTraits;
-use super::{
-    StorageTransformer, StorageTransformerCreateError, SyncStorageTransformerTraits,
-    try_create_storage_transformer,
-};
+#[cfg(feature = "sync")]
+use super::SyncStorageTransformerTraits;
+use super::{StorageTransformer, StorageTransformerCreateError, try_create_storage_transformer};
 use zarrs_metadata::v3::MetadataV3;
+use zarrs_storage::NodePath;
+#[cfg(any(feature = "sync", feature = "async"))]
+use zarrs_storage::StorageError;
 #[cfg(feature = "async")]
 use zarrs_storage::{
     AsyncListableStorage, AsyncReadableStorage, AsyncReadableWritableStorage, AsyncWritableStorage,
 };
+#[cfg(feature = "sync")]
 use zarrs_storage::{
-    NodePath, StorageError, SyncListableStorage, SyncReadableStorage, SyncReadableWritableStorage,
-    SyncWritableStorage,
+    SyncListableStorage, SyncReadableStorage, SyncReadableWritableStorage, SyncWritableStorage,
 };
 
+#[cfg(any(feature = "sync", feature = "async"))]
 fn unsupported(transformer: &StorageTransformer, variant: &str) -> StorageError {
     let name = transformer.name_v3().unwrap_or_default();
     StorageError::Unsupported(format!(
@@ -27,6 +31,7 @@ fn unsupported(transformer: &StorageTransformer, variant: &str) -> StorageError 
     ))
 }
 
+#[cfg(feature = "sync")]
 fn as_sync(
     transformer: &StorageTransformer,
 ) -> Result<Arc<dyn SyncStorageTransformerTraits>, StorageError> {
@@ -102,6 +107,7 @@ impl StorageTransformerChain {
 }
 
 impl StorageTransformerChain {
+    #[cfg(feature = "sync")]
     /// Create a readable storage transformer.
     ///
     /// # Errors
@@ -116,6 +122,7 @@ impl StorageTransformerChain {
         Ok(storage)
     }
 
+    #[cfg(feature = "sync")]
     /// Create a writable storage transformer.
     ///
     /// # Errors
@@ -130,6 +137,7 @@ impl StorageTransformerChain {
         Ok(storage)
     }
 
+    #[cfg(feature = "sync")]
     /// Create a readable and writable storage transformer.
     ///
     /// # Errors
@@ -144,6 +152,7 @@ impl StorageTransformerChain {
         Ok(storage)
     }
 
+    #[cfg(feature = "sync")]
     /// Create a listable storage transformer.
     ///
     /// # Errors

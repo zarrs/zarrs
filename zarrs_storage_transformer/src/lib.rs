@@ -7,12 +7,13 @@
 //! See <https://zarr-specs.readthedocs.io/en/latest/v3/core/index.html#storage-transformers>.
 //!
 //! ## Implementing a storage transformer
-//! Implement [`StorageTransformerTraits`], plus [`SyncStorageTransformerTraits`] and/or `AsyncStorageTransformerTraits` (`async` feature) for each supported variant, and return `Some(self)` from the matching [`into_sync`](StorageTransformerTraits::into_sync) / `into_async` method.
-//! A storage transformer chain fails with [`StorageError::Unsupported`] on storage of a variant that one of its transformers does not support.
+//! Implement [`StorageTransformerTraits`], plus `SyncStorageTransformerTraits` (`sync` feature) and/or `AsyncStorageTransformerTraits` (`async` feature) for each supported variant, and return `Some(self)` from the matching `into_sync` / `into_async` method.
+//! A storage transformer chain fails with [`zarrs_storage::StorageError::Unsupported`] on storage of a variant that one of its transformers does not support.
 //!
 //! Implement `AsyncStorageTransformerTraits` with `#[maybe_send_sync::async_trait]`.
 //! This requires a direct dependency on [`maybe_send_sync`](https://docs.rs/maybe_send_sync) with the `async_trait` feature.
-//! If async support is optional in your crate, gate that implementation and the `into_async` override behind a feature of your crate that enables `zarrs_storage_transformer/async`.
+//! If sync or async support is optional in your crate, gate that implementation and the `into_sync` / `into_async` override behind a feature of your crate that enables `zarrs_storage_transformer/sync` / `zarrs_storage_transformer/async`.
+//! These methods have default implementations returning [`None`] so that enabling either feature does not break implementations that do not support that variant; forgetting the override is only detected at runtime.
 //!
 //! ## Licence
 //! `zarrs_storage_transformer` is licensed under either of
@@ -31,13 +32,16 @@ use zarrs_metadata::v3::MetadataV3;
 use zarrs_plugin::{
     ExtensionAliases, ExtensionName, Plugin2, RuntimePlugin2, RuntimeRegistry, ZarrVersion3,
 };
+#[cfg(any(feature = "sync", feature = "async"))]
+use zarrs_storage::StorageError;
 #[cfg(feature = "async")]
 use zarrs_storage::{
     AsyncListableStorage, AsyncReadableStorage, AsyncReadableWritableStorage, AsyncWritableStorage,
 };
+use zarrs_storage::{MaybeSend, MaybeSync, NodePath};
+#[cfg(feature = "sync")]
 use zarrs_storage::{
-    MaybeSend, MaybeSync, NodePath, StorageError, SyncListableStorage, SyncReadableStorage,
-    SyncReadableWritableStorage, SyncWritableStorage,
+    SyncListableStorage, SyncReadableStorage, SyncReadableWritableStorage, SyncWritableStorage,
 };
 
 /// A storage transformer creation error.
@@ -169,8 +173,8 @@ pub fn try_create_storage_transformer(
 
 /// A storage transformer extension (Zarr V3 only).
 ///
-/// Synchronous and asynchronous support is implemented separately with [`SyncStorageTransformerTraits`] and `AsyncStorageTransformerTraits`.
-/// Implement [`into_sync`](StorageTransformerTraits::into_sync) / `into_async` to return `Some(self)` for each supported variant.
+/// Synchronous and asynchronous support is implemented separately with `SyncStorageTransformerTraits` (`sync` feature) and `AsyncStorageTransformerTraits` (`async` feature).
+/// Implement `into_sync` / `into_async` to return `Some(self)` for each supported variant.
 pub trait StorageTransformerTraits:
     ExtensionName + core::fmt::Debug + MaybeSend + MaybeSync
 {
@@ -191,6 +195,7 @@ pub trait StorageTransformerTraits:
     /// Return this storage transformer as a [`SyncStorageTransformerTraits`] if it supports synchronous storage.
     ///
     /// The default implementation returns [`None`].
+    #[cfg(feature = "sync")]
     fn into_sync(self: Arc<Self>) -> Option<Arc<dyn SyncStorageTransformerTraits>> {
         None
     }
@@ -205,6 +210,7 @@ pub trait StorageTransformerTraits:
 }
 
 /// Synchronous storage transformer methods.
+#[cfg(feature = "sync")]
 pub trait SyncStorageTransformerTraits: StorageTransformerTraits {
     /// Create a readable transformer.
     ///
