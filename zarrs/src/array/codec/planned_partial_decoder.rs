@@ -665,7 +665,6 @@ pub(crate) fn plan_and_drive_decode_into_sync<H: SyncBytesPartialDecoderTraits +
 
 /// Decoded fixed element size in bytes (including 1 byte per optional validity mask layer), or
 /// `None` for variable-length data types.
-#[cfg(feature = "async")]
 pub(crate) fn fixed_decoded_elem_size(mut data_type: &DataType) -> Option<u64> {
     let mut mask_bytes = 0u64;
     while let Some(inner) = data_type.optional_inner() {

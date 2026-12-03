@@ -4,6 +4,10 @@ mod budget;
 mod coalesce;
 #[cfg(not(target_arch = "wasm32"))]
 mod io_pool;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use io_pool::{ChunkIoProbe, ChunkIoSample, ChunkWork, drive_chunks_on_pool};
+#[cfg(target_arch = "wasm32")]
+pub(crate) use wasm_chunk_io::{ChunkIoProbe, ChunkIoSample, ChunkWork, drive_chunks_on_pool};
 #[cfg(feature = "async")]
 mod offload;
 mod prefetch;
@@ -3969,6 +3973,77 @@ pub async fn async_drive_write<'a, H: AsyncBytesPartialEncoderTraits + ?Sized>(
             }
             _ => return Err(CodecError::Other("unsupported task outcome".to_string()).into()),
         }
+    }
+}
+
+/// Inline equivalents of the synchronous chunk I/O pool API, which `wasm32` lacks.
+#[cfg(target_arch = "wasm32")]
+mod wasm_chunk_io {
+    use crate::array::Resources;
+
+    /// See the native `ChunkWork`.
+    #[expect(dead_code, reason = "chunks are not budgeted without an I/O pool")]
+    pub(crate) enum ChunkWork<F, P> {
+        Fetch { job: F, budget_bytes: usize },
+        Pool { job: P, budget_bytes: usize },
+    }
+
+    /// See the native `ChunkIoProbe`: there is no I/O pool to help.
+    pub(crate) struct ChunkIoProbe;
+
+    impl ChunkIoProbe {
+        pub(crate) fn new(
+            _num_chunks: usize,
+            _io_outer: usize,
+            _compute_outer: usize,
+            _resources: &Resources,
+        ) -> Option<Self> {
+            None
+        }
+
+        pub(crate) fn begin(&self) -> Option<ChunkIoSample> {
+            Some(ChunkIoSample)
+        }
+
+        pub(crate) fn end_fetch(&self, _sample: ChunkIoSample) {}
+
+        pub(crate) fn end_run(&self, _sample: ChunkIoSample) {}
+    }
+
+    /// See the native `ChunkIoSample`.
+    #[derive(Copy, Clone)]
+    pub(crate) struct ChunkIoSample;
+
+    impl ChunkIoSample {
+        pub(crate) fn restart(self) -> Self {
+            self
+        }
+
+        pub(crate) fn is_timed(self) -> bool {
+            false
+        }
+    }
+
+    /// Run the chunks `items` serially.
+    #[expect(clippy::too_many_arguments)]
+    pub(crate) fn drive_chunks_on_pool<Item, F, P, Fetched, Out, E>(
+        items: Vec<Item>,
+        _io_outer: usize,
+        _compute_outer: usize,
+        _resources: &Resources,
+        mut prepare: impl FnMut(Item) -> Result<ChunkWork<F, P>, E>,
+        fetch: &impl Fn(F) -> Result<Fetched, E>,
+        compute: &impl Fn(Fetched) -> Result<Out, E>,
+        run: &impl Fn(P) -> Result<Out, E>,
+        mut on_output: impl FnMut(Out),
+    ) -> Result<(), E> {
+        for item in items {
+            on_output(match prepare(item)? {
+                ChunkWork::Fetch { job, .. } => compute(fetch(job)?)?,
+                ChunkWork::Pool { job, .. } => run(job)?,
+            });
+        }
+        Ok(())
     }
 }
 

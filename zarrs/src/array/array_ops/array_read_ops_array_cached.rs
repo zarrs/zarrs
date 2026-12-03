@@ -215,7 +215,7 @@ where
     async_retrieve_multi_chunk_fixed_into(
         array,
         array_subset,
-        chunks,
+        &chunks.indices(),
         chunk_concurrent_limit,
         &buffers.target()?,
         |chunk_indices, chunk_subset, overlap, mut target| async move {

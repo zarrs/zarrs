@@ -6,6 +6,10 @@
 //! dispatched onto a lazily spawned background I/O pool while compute runs on the calling/Rayon
 //! threads. Fast stores (below [`Resources::sync_io_pool_threshold`]) remain inline with zero
 //! background threads spawned.
+//!
+//! Synchronous multi-chunk array reads use the same pool: their chunks run inline under a
+//! [`ChunkIoProbe`] until a chunk fetch is found to be slow, and the rest run with
+//! [`drive_chunks_on_pool`].
 
 use std::any::Any;
 use std::cell::Cell;
@@ -13,7 +17,7 @@ use std::collections::VecDeque;
 use std::marker::PhantomData;
 use std::ops::ControlFlow;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
@@ -338,13 +342,14 @@ pub(super) enum SyncIoDispatch {
 }
 
 /// Decide whether a synchronous fork with `io_outer` concurrent I/O slots and `compute_outer`
-/// compute slots should offload blocking reads to [`IoPool::global`].
+/// compute slots should offload blocking reads to [`IoPool::global`], given the storage request
+/// latency measured so far.
 #[inline]
 pub(super) fn classify_sync_io_dispatch(
     io_outer: usize,
     compute_outer: usize,
     resources: &Resources,
-    state: &DriveState,
+    measured_io_ns: Option<u64>,
 ) -> SyncIoDispatch {
     if io_outer <= 1 {
         return SyncIoDispatch::Inline;
@@ -363,7 +368,7 @@ pub(super) fn classify_sync_io_dispatch(
     if threshold_ns == 0 {
         return SyncIoDispatch::IoPool;
     }
-    match state.measured_io_ns() {
+    match measured_io_ns {
         Some(ns) if ns >= threshold_ns => SyncIoDispatch::IoPool,
         Some(_) => SyncIoDispatch::Inline,
         None => SyncIoDispatch::ProbeFirst { threshold_ns },
@@ -405,7 +410,7 @@ pub(super) fn drive_fork_adaptive<'a, T, H: SyncBytesPartialDecoderTraits + ?Siz
         io_outer,
         fork.compute_outer,
         fork.base_resources,
-        fork.state,
+        fork.state.measured_io_ns(),
     ) {
         SyncIoDispatch::Inline => Ok(ControlFlow::Continue(Vec::new())),
         SyncIoDispatch::IoPool => drive_fork_offloaded(fork, None, items, into_unit),
@@ -491,6 +496,199 @@ fn drive_units_on_pool<'a, H: SyncBytesPartialDecoderTraits + ?Sized>(
     )
 }
 
+/// A chunk of a multi-chunk array read, prepared on the calling thread for
+/// [`drive_chunks_on_pool`].
+pub(crate) enum ChunkWork<F, P> {
+    /// A blocking storage fetch, whose result is computed on the calling/Rayon threads.
+    Fetch { job: F, budget_bytes: usize },
+    /// A retrieval run entirely on an I/O pool worker (fetch and decode).
+    Pool { job: P, budget_bytes: usize },
+}
+
+const PROBE_UNSAMPLED: u8 = 0;
+const PROBE_FAST: u8 = 1;
+const PROBE_SLOW: u8 = 2;
+
+/// Samples the storage latency of the chunks of a synchronous multi-chunk read as they run inline,
+/// and stops them once the store is found to be slow, so the rest can run with
+/// [`drive_chunks_on_pool`].
+pub(crate) struct ChunkIoProbe {
+    state: AtomicU8,
+    threshold_ns: u64,
+}
+
+impl ChunkIoProbe {
+    /// Create a probe for a read of `num_chunks` chunks, or `None` if the I/O pool cannot help it
+    /// (`io_outer <= compute_outer`, no [`Resources::sync_io_pool_threshold`], or already on a pool
+    /// worker).
+    pub(crate) fn new(
+        num_chunks: usize,
+        io_outer: usize,
+        compute_outer: usize,
+        resources: &Resources,
+    ) -> Option<Self> {
+        if num_chunks < 2 {
+            return None;
+        }
+        match classify_sync_io_dispatch(io_outer.min(num_chunks), compute_outer, resources, None) {
+            SyncIoDispatch::Inline => None,
+            SyncIoDispatch::IoPool => Some(Self {
+                state: AtomicU8::new(PROBE_SLOW),
+                threshold_ns: 0,
+            }),
+            SyncIoDispatch::ProbeFirst { threshold_ns } => Some(Self {
+                state: AtomicU8::new(PROBE_UNSAMPLED),
+                threshold_ns,
+            }),
+        }
+    }
+
+    /// Start running a chunk inline, or return `None` if the store has been found to be slow and
+    /// the chunk should be deferred.
+    ///
+    /// Until the store has been sampled, the returned sample is timed: finish it with
+    /// [`ChunkIoProbe::end_fetch`] or [`ChunkIoProbe::end_run`].
+    #[inline]
+    pub(crate) fn begin(&self) -> Option<ChunkIoSample> {
+        match self.state.load(Ordering::Relaxed) {
+            PROBE_FAST => Some(ChunkIoSample(None)),
+            PROBE_SLOW => None,
+            _ => Some(ChunkIoSample(Some(std::time::Instant::now()))),
+        }
+    }
+
+    /// Finish a sample that timed a single storage request.
+    #[inline]
+    pub(crate) fn end_fetch(&self, sample: ChunkIoSample) {
+        if let ChunkIoSample(Some(start)) = sample {
+            self.record(start, true);
+        }
+    }
+
+    /// Finish a sample that timed a whole chunk retrieval.
+    ///
+    /// Its time bounds the chunk's request latency from above, so it can show the store is fast but
+    /// not that it is slow, since decoding may have taken the time.
+    #[inline]
+    pub(crate) fn end_run(&self, sample: ChunkIoSample) {
+        if let ChunkIoSample(Some(start)) = sample {
+            self.record(start, false);
+        }
+    }
+
+    #[cold]
+    fn record(&self, start: std::time::Instant, may_be_slow: bool) {
+        let elapsed_ns = u64::try_from(start.elapsed().as_nanos()).unwrap_or(u64::MAX);
+        let state = if elapsed_ns < self.threshold_ns {
+            PROBE_FAST
+        } else if may_be_slow {
+            PROBE_SLOW
+        } else {
+            return;
+        };
+        let _ = self.state.compare_exchange(
+            PROBE_UNSAMPLED,
+            state,
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+        );
+    }
+}
+
+/// A chunk started with [`ChunkIoProbe::begin`], timed if the store is yet to be sampled.
+#[derive(Copy, Clone)]
+pub(crate) struct ChunkIoSample(Option<std::time::Instant>);
+
+impl ChunkIoSample {
+    /// Restart the timer of a timed sample, to time only what follows.
+    #[inline]
+    pub(crate) fn restart(self) -> Self {
+        Self(self.0.map(|_| std::time::Instant::now()))
+    }
+
+    /// Returns `true` if the chunk is being timed.
+    #[inline]
+    pub(crate) fn is_timed(self) -> bool {
+        self.0.is_some()
+    }
+}
+
+/// A chunk job run on an [`IoPool`] worker.
+enum ChunkJob<F, P> {
+    Fetch(F),
+    Run(P),
+}
+
+/// A chunk whose pool job has finished.
+enum ChunkReady<Fetched, Out> {
+    Fetched(Fetched),
+    Done(Out),
+}
+
+/// Run the chunks `items` of a synchronous multi-chunk read with up to `io_outer` blocking requests
+/// in flight on [`IoPool::global`], pipelined with up to `compute_outer` concurrent computes.
+///
+/// Each chunk is prepared on the calling thread. A [`ChunkWork::Fetch`] runs `fetch` on the pool and
+/// `compute` on the calling/Rayon threads, and a [`ChunkWork::Pool`] runs `run` on the pool. Fetched
+/// chunks are held under a [`Resources::fetched_bytes_limit`] budget.
+#[expect(clippy::too_many_arguments)]
+pub(crate) fn drive_chunks_on_pool<Item, F, P, Fetched, Out, E>(
+    items: Vec<Item>,
+    io_outer: usize,
+    compute_outer: usize,
+    resources: &Resources,
+    mut prepare: impl FnMut(Item) -> Result<ChunkWork<F, P>, E>,
+    fetch: &(impl Fn(F) -> Result<Fetched, E> + Sync),
+    compute: &(impl Fn(Fetched) -> Result<Out, E> + Sync),
+    run: &(impl Fn(P) -> Result<Out, E> + Sync),
+    on_output: impl FnMut(Out),
+) -> Result<(), E>
+where
+    F: Send,
+    P: Send,
+    Fetched: Send,
+    Out: Send,
+    E: Send,
+{
+    let io_outer = io_outer.min(items.len()).max(1);
+    let local_budget = resources
+        .fetched_bytes_limit()
+        .map(|limit| ByteBudget::new(limit, items.len(), None));
+    run_pipelined_on_pool(
+        IoPool::global(),
+        items.into_iter(),
+        io_outer,
+        compute_outer,
+        local_budget.as_ref(),
+        BudgetContext::None,
+        |item| {
+            Ok(match prepare(item)? {
+                ChunkWork::Fetch { job, budget_bytes } => PoolWorkItem::Fetch {
+                    budget_bytes,
+                    job: ChunkJob::Fetch(job),
+                },
+                ChunkWork::Pool { job, budget_bytes } => PoolWorkItem::Fetch {
+                    budget_bytes,
+                    job: ChunkJob::Run(job),
+                },
+            })
+        },
+        &|job| match job {
+            ChunkJob::Fetch(job) => fetch(job).map(ChunkReady::Fetched),
+            ChunkJob::Run(job) => run(job).map(ChunkReady::Done),
+        },
+        &|ready, permit, _budget| {
+            let out = match ready {
+                ChunkReady::Fetched(fetched) => compute(fetched),
+                ChunkReady::Done(out) => Ok(out),
+            };
+            drop(permit);
+            out
+        },
+        on_output,
+    )
+}
+
 /// Result of preparing one work item prior to deciding whether it needs blocking I/O.
 enum PoolWorkItem<Job, Ready> {
     /// Item requires no external storage read (skip or in-memory/prefetched hit).
@@ -499,9 +697,9 @@ enum PoolWorkItem<Job, Ready> {
     Fetch { budget_bytes: usize, job: Job },
 }
 
-struct CompletedFetch<'b, Ready> {
+struct CompletedFetch<'b, Ready, E> {
     work_idx: usize,
-    result: Option<Result<Ready, CodecIoError>>,
+    result: Option<Result<Ready, E>>,
     permit: BudgetPermit<'b>,
 }
 
@@ -509,36 +707,35 @@ struct CompletedFetch<'b, Ready> {
 /// to `compute_outer` concurrent compute steps (inline when `compute_outer <= 1`, or on Rayon when
 /// `compute_outer > 1`), respecting `local_budget` / `parent_budget` without deadlocking.
 #[expect(clippy::too_many_arguments, clippy::too_many_lines)]
-fn run_pipelined_on_pool<'env, Item, Job, Ready, Out>(
+fn run_pipelined_on_pool<'env, Item, Job, Ready, Out, E>(
     pool: &IoPool,
     items: impl ExactSizeIterator<Item = Item>,
     io_outer: usize,
     compute_outer: usize,
     local_budget: Option<&'env ByteBudget<'env>>,
     parent_budget: BudgetContext<'env>,
-    mut prepare: impl FnMut(Item) -> Result<PoolWorkItem<Job, Ready>, CodecIoError>,
-    fetch: &(impl Fn(Job) -> Result<Ready, CodecIoError> + Sync),
-    compute: &(
-         impl Fn(Ready, BudgetPermit<'env>, BudgetContext<'env>) -> Result<Out, CodecIoError> + Sync
-     ),
+    mut prepare: impl FnMut(Item) -> Result<PoolWorkItem<Job, Ready>, E>,
+    fetch: &(impl Fn(Job) -> Result<Ready, E> + Sync),
+    compute: &(impl Fn(Ready, BudgetPermit<'env>, BudgetContext<'env>) -> Result<Out, E> + Sync),
     mut on_output: impl FnMut(Out),
-) -> Result<(), CodecIoError>
+) -> Result<(), E>
 where
     Job: Send + 'env,
     Ready: Send + 'env,
     Out: Send,
+    E: Send + 'env,
 {
     let mut items = items.enumerate();
     let nested_budget =
         local_budget.map_or_else(|| parent_budget.into_nested(), BudgetContext::Nested);
-    let events: (Mutex<VecDeque<CompletedFetch<'env, Ready>>>, Condvar) =
+    let events: (Mutex<VecDeque<CompletedFetch<'env, Ready, E>>>, Condvar) =
         (Mutex::new(VecDeque::new()), Condvar::new());
     let cancelled = AtomicBool::new(false);
 
     let first_err = pool.scope(|io_scope| {
         let mut pending_fetch: Option<(usize, usize, Job)> = None;
         let mut io_in_flight: usize = 0;
-        let mut first_err: Option<CodecIoError> = None;
+        let mut first_err: Option<E> = None;
 
         macro_rules! refill_io {
             ($allow_idle_block:expr) => {
@@ -617,20 +814,19 @@ where
             };
         }
 
-        let run_completed =
-            |done: CompletedFetch<'env, Ready>| -> Result<Option<Out>, CodecIoError> {
-                let _finish = ChildFinishGuard::new(local_budget, done.work_idx);
-                match done.result {
-                    None => Ok(None),
-                    Some(Err(err)) => {
-                        cancelled.store(true, Ordering::Relaxed);
-                        Err(err)
-                    }
-                    Some(Ok(ready)) => compute(ready, done.permit, nested_budget)
-                        .map(Some)
-                        .inspect_err(|_| cancelled.store(true, Ordering::Relaxed)),
+        let run_completed = |done: CompletedFetch<'env, Ready, E>| -> Result<Option<Out>, E> {
+            let _finish = ChildFinishGuard::new(local_budget, done.work_idx);
+            match done.result {
+                None => Ok(None),
+                Some(Err(err)) => {
+                    cancelled.store(true, Ordering::Relaxed);
+                    Err(err)
                 }
-            };
+                Some(Ok(ready)) => compute(ready, done.permit, nested_budget)
+                    .map(Some)
+                    .inspect_err(|_| cancelled.store(true, Ordering::Relaxed)),
+            }
+        };
 
         loop {
             refill_io!(true);
@@ -654,7 +850,7 @@ where
                 compute_outer
             };
 
-            let mut ready_batch: SmallVec<[CompletedFetch<'env, Ready>; 4]> = SmallVec::new();
+            let mut ready_batch: SmallVec<[CompletedFetch<'env, Ready, E>; 4]> = SmallVec::new();
             {
                 let mut q = lock(&events.0);
                 while q.is_empty() {
@@ -689,7 +885,7 @@ where
                     }
                 }
             } else {
-                let results: Vec<Result<Option<Out>, CodecIoError>> = ready_batch
+                let results: Vec<Result<Option<Out>, E>> = ready_batch
                     .into_vec()
                     .concurrent_limit(compute_outer)
                     .map(run_completed)
@@ -1098,6 +1294,47 @@ mod tests {
         assert!(result.is_err());
         // The sibling job borrowing `completed` MUST have finished before `scope` unwound.
         assert_eq!(completed.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn chunk_io_probe_defers_chunks_once_slow() {
+        let resources = Resources::default()
+            .with_compute_target(1)
+            .with_io_target(8)
+            .with_sync_io_pool_threshold(Some(Duration::from_secs(3600)));
+
+        // The pool cannot help
+        assert!(ChunkIoProbe::new(1, 8, 1, &resources).is_none());
+        assert!(ChunkIoProbe::new(8, 1, 1, &resources).is_none());
+        let disabled = resources.clone().with_sync_io_pool_threshold(None);
+        assert!(ChunkIoProbe::new(8, 8, 1, &disabled).is_none());
+
+        // A fast first chunk keeps every chunk inline
+        let fast = ChunkIoProbe::new(8, 8, 1, &resources).unwrap();
+        let sample = fast.begin().unwrap();
+        assert!(sample.is_timed());
+        fast.end_run(sample);
+        let sample = fast.begin().unwrap();
+        assert!(!sample.is_timed());
+
+        // A slow whole retrieval is inconclusive, but a slow fetch defers the chunks after it
+        let threshold = resources
+            .clone()
+            .with_sync_io_pool_threshold(Some(Duration::from_micros(1)));
+        let slow = ChunkIoProbe::new(8, 8, 1, &threshold).unwrap();
+        let sample = slow.begin().unwrap();
+        std::thread::sleep(Duration::from_millis(1));
+        slow.end_run(sample);
+        let sample = slow.begin().unwrap();
+        assert!(sample.is_timed());
+        std::thread::sleep(Duration::from_millis(1));
+        slow.end_fetch(sample);
+        assert!(slow.begin().is_none());
+
+        // A zero threshold defers every chunk
+        let forced = resources.with_sync_io_pool_threshold(Some(Duration::ZERO));
+        let forced = ChunkIoProbe::new(8, 8, 1, &forced).unwrap();
+        assert!(forced.begin().is_none());
     }
 
     #[test]

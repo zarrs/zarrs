@@ -17,6 +17,7 @@ use super::super::array_bytes_internal::{FixedDecodeBuffers, optional_innermost_
 use super::super::concurrency::concurrency_chunks_and_codec;
 use super::recommended_codec_concurrency;
 use crate::IntoConcurrentLimitIterator;
+use crate::array::iterators::Indices;
 use crate::array::{
     Array, ArrayBytes, ArrayError, ArrayIndices, ArrayOps, ArraySubset, ArraySubsetTraits,
     DataType, Indexer, Resources,
@@ -71,7 +72,7 @@ where
     async_retrieve_multi_chunk_fixed_into(
         array,
         array_subset,
-        chunks,
+        &chunks.indices(),
         chunk_concurrent_limit,
         target,
         |chunk_indices, chunk_subset, overlap, mut target| async move {
@@ -219,7 +220,7 @@ where
 pub(super) async fn async_retrieve_multi_chunk_fixed_into<'a, A, F, #[async_only] Fut>(
     array: &A,
     array_subset: &dyn ArraySubsetTraits,
-    chunks: &dyn ArraySubsetTraits,
+    chunk_indices: &Indices,
     chunk_concurrent_limit: usize,
     output_target: &ArrayBytesTarget<'a>,
     retrieve_chunk_overlap_into: F,
@@ -248,13 +249,12 @@ where
     };
 
     ambisync::sync_only! {
-        chunks
-            .indices()
+        chunk_indices
             .concurrent_limit(chunk_concurrent_limit)
             .try_for_each(retrieve_chunk)?;
     }
     ambisync::async_only! {
-        futures::stream::iter(&chunks.indices())
+        futures::stream::iter(chunk_indices)
             .map(Ok)
             .try_for_each_concurrent(Some(chunk_concurrent_limit), retrieve_chunk)
             .await?;

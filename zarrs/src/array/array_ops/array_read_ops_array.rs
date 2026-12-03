@@ -1,5 +1,5 @@
 use std::num::NonZeroU64;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use ambisync::ambisync;
 #[cfg(feature = "async")]
@@ -14,13 +14,11 @@ use zarrs_codec::{
     ArrayBytesTarget, ArrayToBytesCodecTraits, CodecError, CowBytes, EncodedSubchunk,
     InvalidNumberOfElementsError, copy_fill_value_into,
 };
-use zarrs_storage::{Bytes, ReadHints, StorageError};
+use zarrs_storage::{Bytes, MaybeSend, MaybeSync, ReadHints, StorageError, StoreKey};
 
 use super::super::ArrayIndices;
 use super::super::array_bytes_internal::{FixedDecodeBuffers, merge_chunks};
-#[cfg(feature = "async")]
-use super::super::concurrency::chunk_io_outer;
-use super::super::concurrency::concurrency_chunks_and_codec;
+use super::super::concurrency::ChunkConcurrency;
 #[cfg(feature = "async")]
 use super::array_read_ops_common::{AsyncRetrieveInto, async_retrieve_multi_chunk_fixed_into};
 use super::array_read_ops_common::{RetrieveInto, retrieve_multi_chunk_fixed_into};
@@ -35,6 +33,7 @@ use crate::IntoConcurrentLimitIterator;
 use crate::array::ElementOrder;
 #[cfg(feature = "async")]
 use crate::array::codec::AsyncArrayPartialDecoderTraits;
+use crate::array::codec::driver::{ChunkIoProbe, ChunkIoSample, ChunkWork, drive_chunks_on_pool};
 use crate::array::codec::planned_partial_decoder::{
     NoExternalHandle, PlannedArrayPartialDecoder, RangedWholeIfExists,
     plan_and_drive_decode_into_sync, plan_and_drive_decode_sync,
@@ -52,7 +51,7 @@ use crate::array::codec::planned_partial_decoder::{
     plan_and_drive_ranged_whole_decode_into_async, plan_and_drive_ranged_whole_decode_owned_async,
 };
 use crate::array::codec::{CodecIoError, SyncArrayPartialDecoderTraits};
-use crate::array::{ArrayBytes, ArraySubset, ChunkShapeTraits, Resources};
+use crate::array::{ArrayBytes, ArraySubset, ChunkShape, ChunkShapeTraits, Resources};
 
 fn is_precondition_failed_codec_io(err: &CodecIoError) -> bool {
     matches!(
@@ -796,7 +795,7 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits + 'static> Array<TStorage> {
 
                 // Calculate chunk/codec concurrency
                 let codec_concurrency = recommended_codec_concurrency(self, &chunk_shape)?;
-                let (chunk_concurrent_limit, chunk_resources) = concurrency_chunks_and_codec(
+                let concurrency = ChunkConcurrency::new(
                     num_chunks,
                     self.chunk_concurrent_minimum,
                     resources,
@@ -813,34 +812,24 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits + 'static> Array<TStorage> {
                                 array_subset,
                                 chunks,
                                 buffers,
-                                chunk_concurrent_limit,
+                                &concurrency,
                                 options,
-                                &chunk_resources,
                             )?
                         } else {
                             self.retrieve_multi_chunk_variable(
                                 array_subset,
                                 chunks,
                                 array_subset_shape,
-                                chunk_concurrent_limit,
+                                &concurrency,
                                 options,
-                                &chunk_resources,
                             )?
                         }
                     },
                     async => {
-                        // Async chunk futures poll on one task and offload heavy decodes, so their
-                        // concurrency follows the I/O target rather than compute.
-                        let (chunk_concurrent_limit, resources) = chunk_io_outer(
-                            num_chunks,
-                            chunk_concurrent_limit,
-                            resources,
-                            &chunk_resources,
-                        );
                         let owned_result = if self.should_offload_fixed_work(
                             array_subset.num_elements(),
                             &chunk_shape,
-                            &resources,
+                            &concurrency.io_resources,
                         ) && let Some((owned, owned_target)) =
                             OwnedOutput::new(self.data_type(), array_subset_shape)?
                         {
@@ -849,9 +838,9 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits + 'static> Array<TStorage> {
                                     array_subset,
                                     chunks,
                                     owned_target,
-                                    chunk_concurrent_limit,
+                                    concurrency.io_outer,
                                     options,
-                                    &resources,
+                                    &concurrency.io_resources,
                                 )
                                 .await
                             {
@@ -879,9 +868,8 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits + 'static> Array<TStorage> {
                                 array_subset,
                                 chunks,
                                 buffers,
-                                chunk_concurrent_limit,
+                                &concurrency,
                                 options,
-                                &resources,
                             )
                             .await?
                         } else {
@@ -889,9 +877,8 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits + 'static> Array<TStorage> {
                                 array_subset,
                                 chunks,
                                 array_subset_shape,
-                                chunk_concurrent_limit,
+                                &concurrency,
                                 options,
-                                &resources,
                             )
                             .await?
                         }
@@ -1277,11 +1264,14 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits + 'static> Array<TStorage> {
         array_subset: &dyn ArraySubsetTraits,
         chunks: &dyn ArraySubsetTraits,
         array_subset_shape: &[u64],
-        chunk_concurrent_limit: usize,
+        concurrency: &ChunkConcurrency,
         options: &CodecOptions,
-        resources: &Resources,
     ) -> Result<ArrayBytes<'_>, ArrayError> {
         let array_subset_start = array_subset.start();
+        let resources = ambisync::alt!(
+            sync => &concurrency.compute_resources,
+            async => &concurrency.io_resources,
+        );
         let retrieve_chunk = |chunk_indices: ArrayIndices| {
             let array_subset_start = &array_subset_start;
             async move {
@@ -1301,11 +1291,55 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits + 'static> Array<TStorage> {
         };
         let chunk_bytes_and_subsets = ambisync::alt!(
             sync => {
-                chunks
+                let probe = ChunkIoProbe::new(
+                    chunks.num_elements_usize(),
+                    concurrency.io_outer,
+                    concurrency.compute_outer,
+                    &concurrency.io_resources,
+                );
+                let deferred = Mutex::new(Vec::new());
+                let values = chunks
                     .indices()
-                    .concurrent_limit(chunk_concurrent_limit)
-                    .map(retrieve_chunk)
-                    .collect::<Result<Vec<_>, _>>()?
+                    .concurrent_limit(concurrency.compute_outer)
+                    .map(|chunk_indices| {
+                        let sample = match probe.as_ref().map(ChunkIoProbe::begin) {
+                            None => None,
+                            Some(Some(sample)) => Some(sample),
+                            Some(None) => {
+                                lock_deferred(&deferred).push(chunk_indices);
+                                return Ok(None);
+                            }
+                        };
+                        if let (Some(probe), Some(sample)) = (&probe, sample)
+                            && sample.is_timed()
+                        {
+                            return self
+                                .retrieve_sampled_chunk(
+                                    probe,
+                                    sample,
+                                    chunk_indices,
+                                    array_subset,
+                                    &array_subset_start,
+                                    options,
+                                    resources,
+                                )
+                                .map(Some);
+                        }
+                        retrieve_chunk(chunk_indices).map(Some)
+                    })
+                    .collect::<Result<Vec<_>, ArrayError>>()?;
+                let mut values: Vec<_> = values.into_iter().flatten().collect();
+                let deferred = deferred.into_inner().unwrap_or_else(PoisonError::into_inner);
+                if !deferred.is_empty() {
+                    self.retrieve_multi_chunk_variable_on_io_pool(
+                        array_subset,
+                        deferred,
+                        concurrency,
+                        options,
+                        &mut values,
+                    )?;
+                }
+                values
             },
             async => {
                 let indices = chunks.indices();
@@ -1313,7 +1347,7 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits + 'static> Array<TStorage> {
                 let mut values = Vec::with_capacity(indices.size_hint().0);
                 let mut results = futures::stream::iter(indices)
                     .map(retrieve_chunk)
-                    .buffered(chunk_concurrent_limit);
+                    .buffered(concurrency.io_outer);
 
                 while let Some(value) = results.try_next().await? {
                     values.push(value);
@@ -1335,30 +1369,383 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits + 'static> Array<TStorage> {
         array_subset: &dyn ArraySubsetTraits,
         chunks: &dyn ArraySubsetTraits,
         mut buffers: FixedDecodeBuffers,
-        chunk_concurrent_limit: usize,
+        concurrency: &ChunkConcurrency,
         options: &CodecOptions,
-        resources: &Resources,
     ) -> Result<ArrayBytes<'_>, ArrayError> {
-        async_retrieve_multi_chunk_fixed_into(
+        let target = buffers.target()?;
+        ambisync::alt!(
+            sync => self.retrieve_multi_chunk_fixed_into_target(
+                array_subset,
+                chunks,
+                &target,
+                concurrency,
+                options,
+            )?,
+            async => async_retrieve_multi_chunk_fixed_into(
+                self,
+                array_subset,
+                &chunks.indices(),
+                concurrency.io_outer,
+                &target,
+                |chunk_indices, chunk_subset, overlap, mut target| async move {
+                    self.async_retrieve_partial_chunk_into_with_options(
+                        &chunk_indices,
+                        &overlap.relative_to(chunk_subset.start())?,
+                        &mut target,
+                        options,
+                        &concurrency.io_resources,
+                    )
+                    .await
+                },
+            )
+            .await?,
+        );
+        drop(target);
+        // SAFETY: decoding covers the array subset and satisfies the target's output requirements
+        Ok(unsafe { buffers.into_array_bytes() })
+    }
+}
+
+/// A whole chunk of a multi-chunk read, fetched on the I/O pool and decoded on the caller.
+struct WholeChunkFetch {
+    key: StoreKey,
+    chunk_shape: ChunkShape,
+    /// The chunk subset relative to the array subset.
+    in_view: ArraySubset,
+}
+
+/// A partial chunk of a multi-chunk read, retrieved on the I/O pool.
+struct PartialChunkRun {
+    chunk_indices: ArrayIndices,
+    /// The overlap of the chunk and the array subset, relative to the chunk.
+    in_chunk: ArraySubset,
+    /// The overlap of the chunk and the array subset, relative to the array subset.
+    in_view: ArraySubset,
+}
+
+fn lock_deferred(deferred: &Mutex<Vec<ArrayIndices>>) -> MutexGuard<'_, Vec<ArrayIndices>> {
+    deferred.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl<TStorage: ?Sized + SyncReadableStorageTraits + 'static> Array<TStorage> {
+    /// Retrieve `array_subset`, which spans `chunks`, into `output_target` with fixed-length data.
+    ///
+    /// Chunks run inline under a [`ChunkIoProbe`], and any it defers because a chunk fetch was slow
+    /// run on the I/O pool.
+    fn retrieve_multi_chunk_fixed_into_target(
+        &self,
+        array_subset: &dyn ArraySubsetTraits,
+        chunks: &dyn ArraySubsetTraits,
+        output_target: &ArrayBytesTarget<'_>,
+        concurrency: &ChunkConcurrency,
+        options: &CodecOptions,
+    ) -> Result<(), ArrayError> {
+        let probe = ChunkIoProbe::new(
+            chunks.num_elements_usize(),
+            concurrency.io_outer,
+            concurrency.compute_outer,
+            &concurrency.io_resources,
+        );
+        let deferred = Mutex::new(Vec::new());
+        retrieve_multi_chunk_fixed_into(
             self,
             array_subset,
-            chunks,
-            chunk_concurrent_limit,
-            &buffers.target()?,
-            |chunk_indices, chunk_subset, overlap, mut target| async move {
-                self.async_retrieve_partial_chunk_into_with_options(
+            &chunks.indices(),
+            concurrency.compute_outer,
+            output_target,
+            |chunk_indices, chunk_subset, overlap, mut target| {
+                let sample = match probe.as_ref().map(ChunkIoProbe::begin) {
+                    None => None,
+                    Some(Some(sample)) => Some(sample),
+                    Some(None) => {
+                        lock_deferred(&deferred).push(chunk_indices);
+                        return Ok(());
+                    }
+                };
+                if let (Some(probe), Some(sample)) = (&probe, sample)
+                    && sample.is_timed()
+                {
+                    return self.retrieve_sampled_chunk_into(
+                        probe,
+                        sample,
+                        &chunk_indices,
+                        &chunk_subset,
+                        &overlap,
+                        &mut target,
+                        options,
+                        &concurrency.compute_resources,
+                    );
+                }
+                self.retrieve_partial_chunk_into_with_options(
                     &chunk_indices,
                     &overlap.relative_to(chunk_subset.start())?,
                     &mut target,
                     options,
-                    resources,
+                    &concurrency.compute_resources,
                 )
-                .await
             },
+        )?;
+        let deferred = deferred
+            .into_inner()
+            .unwrap_or_else(PoisonError::into_inner);
+        if deferred.is_empty() {
+            return Ok(());
+        }
+
+        let storage = self.readable_storage()?;
+        self.drive_multi_chunk_on_io_pool(
+            array_subset,
+            deferred,
+            storage.read_hints(),
+            concurrency,
+            &|job: WholeChunkFetch| Ok((storage.get(&job.key)?, job)),
+            &|(bytes, job): (Option<Bytes>, WholeChunkFetch)| {
+                // SAFETY: chunks represent disjoint array subsets
+                let mut target = unsafe { output_target.subdivide(job.in_view) }?;
+                if let Some(bytes) = bytes {
+                    self.decode_chunk_into(
+                        bytes,
+                        &job.chunk_shape,
+                        &mut target,
+                        options,
+                        &concurrency.compute_resources,
+                    )
+                } else {
+                    copy_fill_value_into(self.data_type(), self.fill_value(), &mut target)
+                        .map_err(ArrayError::CodecError)
+                }
+            },
+            &|job: PartialChunkRun| {
+                // SAFETY: chunks represent disjoint array subsets
+                let mut target = unsafe { output_target.subdivide(job.in_view) }?;
+                self.retrieve_partial_chunk_into_with_options(
+                    &job.chunk_indices,
+                    &job.in_chunk,
+                    &mut target,
+                    options,
+                    &concurrency.io_resources,
+                )
+            },
+            |()| {},
         )
-        .await?;
-        // SAFETY: decoding covers the array subset and satisfies the target's output requirements
-        Ok(unsafe { buffers.into_array_bytes() })
+    }
+
+    /// Fetch the chunk at `chunk_indices` for a timed probe `sample`, timing only its storage
+    /// request, if `overlap` covers the chunk and it is read with a single request.
+    ///
+    /// Otherwise returns `None` without fetching, and the caller retrieves the chunk and finishes
+    /// `sample` with [`ChunkIoProbe::end_run`].
+    fn sampled_whole_chunk_fetch(
+        &self,
+        probe: &ChunkIoProbe,
+        sample: ChunkIoSample,
+        chunk_indices: &[u64],
+        chunk_subset: &ArraySubset,
+        overlap: &ArraySubset,
+    ) -> Result<Option<(Option<Bytes>, ChunkShape)>, ArrayError> {
+        if overlap != chunk_subset {
+            return Ok(None);
+        }
+        let chunk_shape = self.chunk_shape(chunk_indices)?;
+        let storage = self.readable_storage()?;
+        if self.should_ranged_whole_decode(storage.read_hints(), &chunk_shape) {
+            return Ok(None);
+        }
+        let key = self.chunk_key(chunk_indices)?;
+        let sample = sample.restart();
+        let bytes = storage.get(&key);
+        probe.end_fetch(sample);
+        Ok(Some((bytes?, chunk_shape)))
+    }
+
+    /// Retrieve the `overlap` of the chunk at `chunk_indices` into `output_target` for a timed
+    /// probe `sample`.
+    #[cold]
+    #[inline(never)]
+    #[expect(clippy::too_many_arguments)]
+    fn retrieve_sampled_chunk_into(
+        &self,
+        probe: &ChunkIoProbe,
+        sample: ChunkIoSample,
+        chunk_indices: &[u64],
+        chunk_subset: &ArraySubset,
+        overlap: &ArraySubset,
+        output_target: &mut ArrayBytesTarget<'_>,
+        options: &CodecOptions,
+        resources: &Resources,
+    ) -> Result<(), ArrayError> {
+        if let Some((bytes, chunk_shape)) =
+            self.sampled_whole_chunk_fetch(probe, sample, chunk_indices, chunk_subset, overlap)?
+        {
+            return if let Some(bytes) = bytes {
+                self.decode_chunk_into(bytes, &chunk_shape, output_target, options, resources)
+            } else {
+                copy_fill_value_into(self.data_type(), self.fill_value(), output_target)
+                    .map_err(ArrayError::CodecError)
+            };
+        }
+        let result = self.retrieve_partial_chunk_into_with_options(
+            chunk_indices,
+            &overlap.relative_to(chunk_subset.start())?,
+            output_target,
+            options,
+            resources,
+        );
+        probe.end_run(sample);
+        result
+    }
+
+    /// Retrieve the overlap of `array_subset` and the chunk at `chunk_indices` for a timed probe
+    /// `sample`, with the overlap relative to `array_subset_start`.
+    #[cold]
+    #[inline(never)]
+    #[expect(clippy::too_many_arguments)]
+    fn retrieve_sampled_chunk(
+        &self,
+        probe: &ChunkIoProbe,
+        sample: ChunkIoSample,
+        chunk_indices: ArrayIndices,
+        array_subset: &dyn ArraySubsetTraits,
+        array_subset_start: &[u64],
+        options: &CodecOptions,
+        resources: &Resources,
+    ) -> Result<(ArrayBytes<'static>, ArraySubset), ArrayError> {
+        let chunk_subset = self.chunk_subset(&chunk_indices)?;
+        let overlap = chunk_subset.overlap(array_subset)?;
+        let in_view = overlap.relative_to(array_subset_start)?;
+        if let Some((bytes, chunk_shape)) =
+            self.sampled_whole_chunk_fetch(probe, sample, &chunk_indices, &chunk_subset, &overlap)?
+        {
+            let bytes = if let Some(bytes) = bytes {
+                self.decode_chunk(bytes, &chunk_shape, options, resources)?
+            } else {
+                super::fill_value_bytes(
+                    self.data_type(),
+                    self.fill_value(),
+                    chunk_shape.num_elements_u64(),
+                )?
+            };
+            return Ok((bytes, in_view));
+        }
+        let bytes = self.retrieve_partial_chunk_with_options(
+            &chunk_indices,
+            &overlap.relative_to(chunk_subset.start())?,
+            options,
+            resources,
+        );
+        probe.end_run(sample);
+        Ok((bytes?, in_view))
+    }
+
+    /// Retrieve the overlap of `array_subset` and the chunks `deferred` from a [`ChunkIoProbe`] on
+    /// the I/O pool, appending variable-length bytes and their subsets to `values`.
+    fn retrieve_multi_chunk_variable_on_io_pool(
+        &self,
+        array_subset: &dyn ArraySubsetTraits,
+        deferred: Vec<ArrayIndices>,
+        concurrency: &ChunkConcurrency,
+        options: &CodecOptions,
+        values: &mut Vec<(ArrayBytes<'static>, ArraySubset)>,
+    ) -> Result<(), ArrayError> {
+        let storage = self.readable_storage()?;
+        self.drive_multi_chunk_on_io_pool(
+            array_subset,
+            deferred,
+            storage.read_hints(),
+            concurrency,
+            &|job: WholeChunkFetch| Ok((storage.get(&job.key)?, job)),
+            &|(bytes, job): (Option<Bytes>, WholeChunkFetch)| {
+                let bytes = if let Some(bytes) = bytes {
+                    self.decode_chunk(
+                        bytes,
+                        &job.chunk_shape,
+                        options,
+                        &concurrency.compute_resources,
+                    )?
+                } else {
+                    super::fill_value_bytes(
+                        self.data_type(),
+                        self.fill_value(),
+                        job.chunk_shape.num_elements_u64(),
+                    )?
+                };
+                Ok((bytes, job.in_view))
+            },
+            &|job: PartialChunkRun| {
+                let bytes = self.retrieve_partial_chunk_with_options(
+                    &job.chunk_indices,
+                    &job.in_chunk,
+                    options,
+                    &concurrency.io_resources,
+                )?;
+                Ok((bytes, job.in_view))
+            },
+            |value| values.push(value),
+        )
+    }
+
+    /// Retrieve the overlap of `array_subset` and the chunks at `chunk_indices` with
+    /// [`drive_chunks_on_pool`].
+    ///
+    /// Whole chunks are fetched with `fetch` on the I/O pool and decoded with `compute`, and other
+    /// chunks (partial, or read with ranged whole decode) are retrieved with `run` on the I/O pool.
+    #[expect(clippy::too_many_arguments)]
+    fn drive_multi_chunk_on_io_pool<Fetched: MaybeSend, Out: MaybeSend>(
+        &self,
+        array_subset: &dyn ArraySubsetTraits,
+        chunk_indices: Vec<ArrayIndices>,
+        read_hints: ReadHints,
+        concurrency: &ChunkConcurrency,
+        fetch: &(impl Fn(WholeChunkFetch) -> Result<Fetched, ArrayError> + MaybeSync),
+        compute: &(impl Fn(Fetched) -> Result<Out, ArrayError> + MaybeSync),
+        run: &(impl Fn(PartialChunkRun) -> Result<Out, ArrayError> + MaybeSync),
+        on_output: impl FnMut(Out),
+    ) -> Result<(), ArrayError> {
+        let array_subset_start = array_subset.start();
+        let elem_size =
+            crate::array::codec::planned_partial_decoder::fixed_decoded_elem_size(self.data_type())
+                .unwrap_or(1);
+        let prepare = |chunk_indices: ArrayIndices| {
+            let chunk_subset = self.chunk_subset(&chunk_indices)?;
+            let overlap = chunk_subset.overlap(array_subset)?;
+            let in_view = overlap.relative_to(&array_subset_start)?;
+            // Estimate the bytes held by a chunk as its decoded size
+            let budget_bytes =
+                usize::try_from(chunk_subset.num_elements().saturating_mul(elem_size))
+                    .unwrap_or(usize::MAX);
+            if overlap == chunk_subset {
+                let chunk_shape = self.chunk_shape(&chunk_indices)?;
+                if !self.should_ranged_whole_decode(read_hints, &chunk_shape) {
+                    return Ok(ChunkWork::Fetch {
+                        job: WholeChunkFetch {
+                            key: self.chunk_key(&chunk_indices)?,
+                            chunk_shape,
+                            in_view,
+                        },
+                        budget_bytes,
+                    });
+                }
+            }
+            Ok(ChunkWork::Pool {
+                job: PartialChunkRun {
+                    in_chunk: overlap.relative_to(chunk_subset.start())?,
+                    chunk_indices,
+                    in_view,
+                },
+                budget_bytes,
+            })
+        };
+        drive_chunks_on_pool(
+            chunk_indices,
+            concurrency.io_outer,
+            concurrency.compute_outer,
+            &concurrency.io_resources,
+            prepare,
+            fetch,
+            compute,
+            run,
+            on_output,
+        )
     }
 }
 
@@ -1611,25 +1998,19 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits + 'static> Array<TStorage> {
             _ => {
                 let chunk_shape = self.chunk_shape(chunks.start())?;
                 let codec_concurrency = recommended_codec_concurrency(self, &chunk_shape)?;
-                let (chunk_concurrent_limit, chunk_resources) = concurrency_chunks_and_codec(
+                let concurrency = ChunkConcurrency::new(
                     num_chunks,
                     self.chunk_concurrent_minimum,
                     resources,
                     &codec_concurrency,
                 );
-                let (chunk_concurrent_limit, resources) = chunk_io_outer(
-                    num_chunks,
-                    chunk_concurrent_limit,
-                    resources,
-                    &chunk_resources,
-                );
                 self.async_retrieve_multi_chunk_fixed_owned(
                     array_subset,
                     chunks,
                     output_target,
-                    chunk_concurrent_limit,
+                    concurrency.io_outer,
                     options,
-                    &resources,
+                    &concurrency.io_resources,
                 )
                 .await
             }

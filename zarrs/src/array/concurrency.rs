@@ -119,7 +119,6 @@ pub fn concurrency_chunks_and_codec(
 ///
 /// `compute_outer` and `chunk_resources` are from [`concurrency_chunks_and_codec`] with `resources`.
 /// Return is (I/O chunk concurrency, `chunk_resources` with `resources.io_target()` split across it).
-#[cfg(feature = "async")]
 #[must_use]
 pub(crate) fn chunk_io_outer(
     num_chunks: usize,
@@ -135,6 +134,48 @@ pub(crate) fn chunk_io_outer(
         }
     };
     (io_outer, chunk_resources.clone().with_io_target(inner_io))
+}
+
+/// Chunk concurrency of a multi-chunk read.
+///
+/// Async reads poll `io_outer` chunk futures on one task, offloading heavy decodes to Rayon. Sync
+/// reads run `compute_outer` chunks on Rayon, moving chunks to the I/O pool with up to `io_outer`
+/// requests in flight if the store is slow.
+#[derive(Debug, Clone)]
+pub(crate) struct ChunkConcurrency {
+    /// Chunks run concurrently on compute threads.
+    pub(crate) compute_outer: usize,
+    /// The resources of each chunk with `compute_outer` chunks running.
+    pub(crate) compute_resources: Resources,
+    /// Chunks with storage requests in flight concurrently (see [`chunk_io_outer`]).
+    pub(crate) io_outer: usize,
+    /// The resources of each chunk with `io_outer` chunks in flight.
+    pub(crate) io_resources: Resources,
+}
+
+impl ChunkConcurrency {
+    /// Calculate the chunk concurrency of a read of `num_chunks` chunks.
+    pub(crate) fn new(
+        num_chunks: usize,
+        chunk_concurrent_minimum: usize,
+        resources: &Resources,
+        codec_concurrency: &RecommendedConcurrency,
+    ) -> Self {
+        let (compute_outer, compute_resources) = concurrency_chunks_and_codec(
+            num_chunks,
+            chunk_concurrent_minimum,
+            resources,
+            codec_concurrency,
+        );
+        let (io_outer, io_resources) =
+            chunk_io_outer(num_chunks, compute_outer, resources, &compute_resources);
+        Self {
+            compute_outer,
+            compute_resources,
+            io_outer,
+            io_resources,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -164,7 +205,6 @@ mod tests {
         assert_eq!(inner.io_target(), 0);
     }
 
-    #[cfg(feature = "async")]
     #[test]
     fn chunk_io_outer_splits_the_io_target() {
         let resources = Resources::default()

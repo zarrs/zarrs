@@ -645,4 +645,169 @@ mod sharded {
         assert_eq!(actual, expected);
         assert!(outer_store.reentrant_fired.load(Ordering::SeqCst));
     }
+
+    fn build_unsharded_store(
+        shape: [u64; 2],
+        chunk_shape: [u64; 2],
+    ) -> (Arc<MemoryStore>, Vec<u16>) {
+        let inner = Arc::new(MemoryStore::new());
+        let array = ArrayBuilder::new(
+            shape.to_vec(),
+            chunk_shape.to_vec(),
+            data_type::uint16(),
+            0u16,
+        )
+        .build(Arc::clone(&inner), "/")
+        .unwrap();
+        let data: Vec<u16> = (0..(shape[0] * shape[1]))
+            .map(|i| (i % 65531) as u16)
+            .collect();
+        array
+            .store_array_subset(&array.subset_all(), &data, &Resources::default())
+            .unwrap();
+        (inner, data)
+    }
+
+    fn open_unsharded(
+        store: Arc<InstrumentedStore>,
+        shape: [u64; 2],
+        chunk_shape: [u64; 2],
+    ) -> Array<InstrumentedStore> {
+        ArrayBuilder::new(
+            shape.to_vec(),
+            chunk_shape.to_vec(),
+            data_type::uint16(),
+            0u16,
+        )
+        .build(store, "/")
+        .unwrap()
+    }
+
+    #[test]
+    fn sync_io_pool_overlaps_slow_unsharded_multi_chunk_reads() {
+        let (inner, full) = build_unsharded_store([64, 64], [8, 8]);
+        let store = Arc::new(InstrumentedStore::new(
+            Arc::clone(&inner),
+            Duration::from_millis(2),
+            None,
+        ));
+        let array = open_unsharded(Arc::clone(&store), [64, 64], [8, 8]);
+        let resources = Resources::default()
+            .with_compute_target(4)
+            .with_io_target(16);
+
+        // The whole array (whole chunks), and a region with partial edge chunks.
+        for (subset, expected) in [
+            (array.subset_all(), full.clone()),
+            (
+                ArraySubset::new_with_ranges(&[4..60, 4..60]),
+                slice_rect(&full, 64, 4..60, 4..60),
+            ),
+        ] {
+            store.reset();
+            let inline: Vec<u16> = array
+                .retrieve_array_subset(
+                    &subset,
+                    &resources.clone().with_sync_io_pool_threshold(None),
+                )
+                .unwrap();
+            assert_eq!(inline, expected);
+            assert!(store.peak_in_flight() <= 4);
+
+            store.reset();
+            let actual: Vec<u16> = array.retrieve_array_subset(&subset, &resources).unwrap();
+            assert_eq!(actual, expected);
+            assert!(
+                store.peak_in_flight() > 4,
+                "expected the I/O pool to overlap chunk reads beyond compute_target=4, got peak={}",
+                store.peak_in_flight()
+            );
+        }
+    }
+
+    #[test]
+    fn sync_io_pool_overlaps_slow_unsharded_variable_length_reads() {
+        let inner = Arc::new(MemoryStore::new());
+        let builder = || ArrayBuilder::new(vec![32, 32], vec![8, 8], data_type::string(), "");
+        let array = builder().build(Arc::clone(&inner), "/").unwrap();
+        let full: Vec<String> = (0..32 * 32).map(|i| format!("e{i}")).collect();
+        array
+            .store_array_subset(&array.subset_all(), full.clone(), &Resources::default())
+            .unwrap();
+        let store = Arc::new(InstrumentedStore::new(
+            Arc::clone(&inner),
+            Duration::from_millis(2),
+            None,
+        ));
+        let array = builder().build(Arc::clone(&store), "/").unwrap();
+        let resources = Resources::default()
+            .with_compute_target(4)
+            .with_io_target(16);
+        let subset = ArraySubset::new_with_ranges(&[4..28, 4..28]);
+        let expected: Vec<String> = (4..28)
+            .flat_map(|r| (4..28).map(move |c| format!("e{}", r * 32 + c)))
+            .collect();
+        store.reset();
+        let actual: Vec<String> = array.retrieve_array_subset(&subset, &resources).unwrap();
+        assert_eq!(actual, expected);
+        assert!(
+            store.peak_in_flight() > 4,
+            "expected the I/O pool to overlap chunk reads beyond compute_target=4, got peak={}",
+            store.peak_in_flight()
+        );
+    }
+
+    #[test]
+    fn sync_io_pool_unsharded_multi_chunk_reads_stay_inline_below_threshold() {
+        let (inner, full) = build_unsharded_store([64, 64], [8, 8]);
+        let store = Arc::new(InstrumentedStore::new(
+            Arc::clone(&inner),
+            Duration::from_millis(2),
+            None,
+        ));
+        let array = open_unsharded(Arc::clone(&store), [64, 64], [8, 8]);
+        let resources = Resources::default()
+            .with_compute_target(4)
+            .with_io_target(16)
+            .with_sync_io_pool_threshold(Some(Duration::from_secs(1)));
+        let subset = ArraySubset::new_with_ranges(&[4..60, 4..60]);
+        store.reset();
+        let actual: Vec<u16> = array.retrieve_array_subset(&subset, &resources).unwrap();
+        assert_eq!(actual, slice_rect(&full, 64, 4..60, 4..60));
+        assert!(
+            store.peak_in_flight() <= 4,
+            "expected reads below the threshold to stay within compute_target=4, got peak={}",
+            store.peak_in_flight()
+        );
+    }
+
+    #[test]
+    fn sync_io_pool_unsharded_multi_chunk_reads_one_byte_budget_no_deadlock() {
+        let (inner, full) = build_unsharded_store([64, 64], [8, 8]);
+        let store = Arc::new(InstrumentedStore::new(
+            Arc::clone(&inner),
+            Duration::from_millis(1),
+            None,
+        ));
+        let array = open_unsharded(Arc::clone(&store), [64, 64], [8, 8]);
+        let resources = Resources::default()
+            .with_compute_target(4)
+            .with_io_target(16)
+            .with_fetched_bytes_limit(Some(1));
+        for subset in [
+            array.subset_all(),
+            ArraySubset::new_with_ranges(&[4..60, 4..60]),
+        ] {
+            store.reset();
+            let actual: Vec<u16> = array.retrieve_array_subset(&subset, &resources).unwrap();
+            let ranges = subset.to_ranges();
+            let expected = slice_rect(
+                &full,
+                64,
+                ranges[0].start as usize..ranges[0].end as usize,
+                ranges[1].start as usize..ranges[1].end as usize,
+            );
+            assert_eq!(actual, expected);
+        }
+    }
 }
