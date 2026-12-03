@@ -186,11 +186,15 @@ pub trait SyncWritableStorageTraits: MaybeSend + MaybeSync {
 
     /// Erase a [`StoreKey`].
     ///
+    /// Succeeds if the key does not exist.
+    ///
     /// # Errors
     /// Returns a [`StorageError`] if there is an underlying storage error.
     fn erase(&self, key: &StoreKey) -> Result<(), StorageError>;
 
     /// Erase a list of [`StoreKey`].
+    ///
+    /// Succeeds for keys that do not exist.
     ///
     /// # Errors
     /// Returns a [`StorageError`] if there is an underlying storage error.
@@ -201,8 +205,10 @@ pub trait SyncWritableStorageTraits: MaybeSend + MaybeSync {
 
     /// Erase all [`StoreKey`] under [`StorePrefix`].
     ///
+    /// Succeeds if no keys are under the prefix.
+    ///
     /// # Errors
-    /// Returns a [`StorageError`] is the prefix is not in the store, or the erase otherwise fails.
+    /// Returns a [`StorageError`] if there is an underlying storage error.
     fn erase_prefix(&self, prefix: &StorePrefix) -> Result<(), StorageError>;
 
     /// Returns whether this store supports partial writes.

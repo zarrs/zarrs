@@ -199,6 +199,8 @@ pub trait AsyncWritableStorageTraits: MaybeSend + MaybeSync {
 
     /// Erase a list of [`StoreKey`].
     ///
+    /// Succeeds for keys that do not exist.
+    ///
     /// # Errors
     /// Returns a [`StorageError`] if there is an underlying storage error.
     async fn erase_many(&self, keys: &[StoreKey]) -> Result<(), StorageError> {
@@ -211,6 +213,8 @@ pub trait AsyncWritableStorageTraits: MaybeSend + MaybeSync {
     }
 
     /// Erase all [`StoreKey`] under [`StorePrefix`].
+    ///
+    /// Succeeds if no keys are under the prefix.
     ///
     /// # Errors
     /// Returns a [`StorageError`] if there is an underlying storage error.

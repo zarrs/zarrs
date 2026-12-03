@@ -28,6 +28,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Add the `cowbytes` dependency, re-exported as `zarrs_storage::CowBytes`
   - `{Sync,Async}WritableStorageTraits::set_partial_many` names the iterator lifetime, `fn set_partial_many<'a>(&'a self, ..., offset_values: OffsetBytesIterator<'a>)`
 - **Breaking**: Bump MSRV to 1.92 (11 December, 2025)
+- Document that `{Sync,Async}WritableStorageTraits::{erase,erase_many,erase_prefix}` succeed when the key or prefix does not exist
+  - `erase_prefix` previously documented an error for a prefix not in the store, which no in-tree store returned
 - Improve `MemoryStore` performance
   - Use `std::sync::RwLock` to allow concurrent reads
   - Convert values and drop replaced or erased values outside the lock in `MemoryStore::{set,erase}`
