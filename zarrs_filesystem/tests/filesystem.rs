@@ -27,15 +27,20 @@ fn try_open_direct_io(path: &str) -> std::io::Result<std::fs::File> {
     }
 }
 
-#[cfg(target_os = "linux")]
-fn create_direct_io_fs() -> Result<SyncFilesystemStore, Box<dyn Error>> {
-    use zarrs_filesystem::FilesystemStoreOptions;
-
+/// A sorted store in a new temporary directory, with options set by `configure`.
+fn store_with(
+    configure: impl FnOnce(&mut FilesystemStoreOptions) -> &mut FilesystemStoreOptions,
+) -> Result<(tempfile::TempDir, SyncFilesystemStore), Box<dyn Error>> {
     let path = tempfile::TempDir::new()?;
-    let mut opts = FilesystemStoreOptions::default();
-    opts.direct_io(true);
+    let mut options = FilesystemStoreOptions::default();
+    configure(&mut options);
+    let store = SyncFilesystemStore::new_with_options(path.path(), options)?.sorted();
+    Ok((path, store))
+}
 
-    Ok(SyncFilesystemStore::new_with_options(path.path(), opts)?.sorted())
+#[cfg(target_os = "linux")]
+fn create_direct_io_fs() -> Result<(tempfile::TempDir, SyncFilesystemStore), Box<dyn Error>> {
+    store_with(|o| o.direct_io(true))
 }
 
 #[test]
@@ -65,10 +70,7 @@ fn filesystem_durable_erase_syncs_directory() -> Result<(), Box<dyn Error>> {
     // A write-only directory permits unlinking entries but not opening it to synchronise it, so
     // an erase fails only if it synchronises the directory.
     let check = |durability: WriteDurability| -> Result<bool, Box<dyn Error>> {
-        let path = tempfile::TempDir::new()?;
-        let mut options = FilesystemStoreOptions::default();
-        options.write_durability(durability);
-        let store = SyncFilesystemStore::new_with_options(path.path(), options)?;
+        let (path, store) = store_with(|o| o.write_durability(durability))?;
         let key: StoreKey = "a/b".try_into()?;
         let prefix: StorePrefix = "a/c/".try_into()?;
         store.set(&key, Bytes::from_static(b"b").into())?;
@@ -115,13 +117,11 @@ fn filesystem_sync_errors() -> Result<(), Box<dyn Error>> {
 
     for cache_size in [0, 16] {
         for durability in [WriteDurability::Durable, WriteDurability::Ordered] {
-            let path = tempfile::TempDir::new()?;
-            let mut options = FilesystemStoreOptions::default();
-            options
-                .write_atomicity(WriteAtomicity::None)
-                .file_handle_cache_size(cache_size)
-                .write_durability(durability);
-            let store = SyncFilesystemStore::new_with_options(path.path(), options)?;
+            let (path, store) = store_with(|o| {
+                o.write_atomicity(WriteAtomicity::None)
+                    .file_handle_cache_size(cache_size)
+                    .write_durability(durability)
+            })?;
             let key: StoreKey = "null".try_into()?;
             symlink("/dev/null", store.key_to_fspath(&key))?;
 
@@ -147,13 +147,11 @@ fn filesystem_sync_errors() -> Result<(), Box<dyn Error>> {
         }
 
         // WriteDurability::None skips fsync/fdatasync, so writing to /dev/null succeeds.
-        let path = tempfile::TempDir::new()?;
-        let mut options = FilesystemStoreOptions::default();
-        options
-            .write_atomicity(WriteAtomicity::None)
-            .file_handle_cache_size(cache_size)
-            .write_durability(WriteDurability::None);
-        let store = SyncFilesystemStore::new_with_options(path.path(), options)?;
+        let (_path, store) = store_with(|o| {
+            o.write_atomicity(WriteAtomicity::None)
+                .file_handle_cache_size(cache_size)
+                .write_durability(WriteDurability::None)
+        })?;
         let key: StoreKey = "null".try_into()?;
         symlink("/dev/null", store.key_to_fspath(&key))?;
         store.set(&key, Bytes::from_static(b"value").into())?;
@@ -172,7 +170,7 @@ fn direct_io_store_test() -> Result<(), Box<dyn Error>> {
         return Ok(());
     }
 
-    let store: SyncFilesystemStore = create_direct_io_fs()?;
+    let (_path, store) = create_direct_io_fs()?;
     zarrs_storage::store_test::store_write(&store)?;
     zarrs_storage::store_test::store_read(&store)?;
     zarrs_storage::store_test::store_list(&store)?;
@@ -226,7 +224,7 @@ fn direct_io_get_partial_out_of_range() -> Result<(), Box<dyn Error>> {
         // Skip this test if direct I/O is not supported
         return Ok(());
     }
-    get_partial_out_of_range(&create_direct_io_fs()?)
+    get_partial_out_of_range(&create_direct_io_fs()?.1)
 }
 
 #[test]
@@ -235,10 +233,7 @@ fn filesystem_set_partial_in_place() -> Result<(), Box<dyn Error>> {
     // A partial write updates the file in place: the rest is kept, a gap past the end is
     // zero-filled, and a missing key is created. With a handle cache, a later read sees it.
     for cache_size in [0, 16] {
-        let path = tempfile::TempDir::new()?;
-        let mut opts = FilesystemStoreOptions::default();
-        opts.file_handle_cache_size(cache_size);
-        let store = SyncFilesystemStore::new_with_options(path.path(), opts)?;
+        let (_path, store) = store_with(|o| o.file_handle_cache_size(cache_size))?;
 
         let key: StoreKey = "a/b".try_into()?;
         store.set(&key, vec![9u8; 8].into())?;
@@ -294,7 +289,7 @@ fn direct_io_set_partial_keeps_the_file_length() -> Result<(), Box<dyn Error>> {
 
     // The direct I/O path of `set` truncates to the written length; a partial write at offset
     // 0 must not take it.
-    let store: SyncFilesystemStore = create_direct_io_fs()?;
+    let (_path, store) = create_direct_io_fs()?;
     let key: StoreKey = "a".try_into()?;
     store.set(&key, vec![5u8; 8192].into())?;
     store.set_partial(&key, 0, vec![1, 2].into())?;
@@ -308,12 +303,7 @@ fn direct_io_set_partial_keeps_the_file_length() -> Result<(), Box<dyn Error>> {
 #[test]
 #[cfg_attr(miri, ignore)]
 fn filesystem_handle_cache() -> Result<(), Box<dyn Error>> {
-    use zarrs_filesystem::FilesystemStoreOptions;
-
-    let path = tempfile::TempDir::new()?;
-    let mut opts = FilesystemStoreOptions::default();
-    opts.file_handle_cache_size(16);
-    let store = SyncFilesystemStore::new_with_options(path.path(), opts)?.sorted();
+    let (_path, store) = store_with(|o| o.file_handle_cache_size(16))?;
     zarrs_storage::store_test::store_write(&store)?;
     zarrs_storage::store_test::store_read(&store)?;
     zarrs_storage::store_test::store_list(&store)?;
@@ -324,13 +314,9 @@ fn filesystem_handle_cache() -> Result<(), Box<dyn Error>> {
 #[test]
 #[cfg_attr(miri, ignore)]
 fn filesystem_handle_cache_invalidation() -> Result<(), Box<dyn Error>> {
-    use zarrs_filesystem::FilesystemStoreOptions;
     use zarrs_storage::{StoreKey, SyncReadableStorageTraits, SyncWritableStorageTraits};
 
-    let path = tempfile::TempDir::new()?;
-    let mut opts = FilesystemStoreOptions::default();
-    opts.file_handle_cache_size(16);
-    let store = SyncFilesystemStore::new_with_options(path.path(), opts)?;
+    let (_path, store) = store_with(|o| o.file_handle_cache_size(16))?;
 
     let key: StoreKey = "a/b".try_into()?;
     store.set(&key, vec![0u8; 4].into())?;
@@ -376,13 +362,9 @@ fn filesystem_handle_cache_invalidation() -> Result<(), Box<dyn Error>> {
 #[test]
 #[cfg_attr(miri, ignore)]
 fn filesystem_handle_cache_reuse() -> Result<(), Box<dyn Error>> {
-    use zarrs_filesystem::FilesystemStoreOptions;
     use zarrs_storage::{StoreKey, SyncReadableStorageTraits, SyncWritableStorageTraits};
 
-    let path = tempfile::TempDir::new()?;
-    let mut opts = FilesystemStoreOptions::default();
-    opts.file_handle_cache_size(16);
-    let store = SyncFilesystemStore::new_with_options(path.path(), opts)?;
+    let (_path, store) = store_with(|o| o.file_handle_cache_size(16))?;
 
     let key: StoreKey = "a/b".try_into()?;
     store.set(&key, vec![1u8; 4].into())?;
@@ -410,7 +392,7 @@ fn direct_io_coalescing_test() -> Result<(), Box<dyn Error>> {
         return Ok(());
     }
 
-    let store: SyncFilesystemStore = create_direct_io_fs()?;
+    let (_path, store) = create_direct_io_fs()?;
 
     let ps = page_size::get();
     let base_vec: Bytes = (0..(ps * 10) + 15)
@@ -521,10 +503,7 @@ fn files_on_disk(dir: &std::path::Path) -> Vec<String> {
 #[test]
 #[cfg_attr(miri, ignore)]
 fn filesystem_atomic_write_and_set_payload() -> Result<(), Box<dyn Error>> {
-    let path = tempfile::TempDir::new()?;
-    let mut opts = FilesystemStoreOptions::default();
-    opts.file_handle_cache_size(4);
-    let store = SyncFilesystemStore::new_with_options(path.path(), opts)?.sorted();
+    let (path, store) = store_with(|o| o.file_handle_cache_size(4))?;
     assert!(store.write_hints().atomic_replace);
     assert!(store.write_hints().supports_set_partial);
 
@@ -589,12 +568,10 @@ fn filesystem_atomic_write_and_set_payload() -> Result<(), Box<dyn Error>> {
 #[test]
 #[cfg_attr(miri, ignore)]
 fn filesystem_atomic_partial_writes() -> Result<(), Box<dyn Error>> {
-    let path = tempfile::TempDir::new()?;
-    let mut options = FilesystemStoreOptions::default();
-    options
-        .write_atomicity(WriteAtomicity::All)
-        .file_handle_cache_size(16);
-    let store = SyncFilesystemStore::new_with_options(path.path(), options)?.sorted();
+    let (path, store) = store_with(|o| {
+        o.write_atomicity(WriteAtomicity::All)
+            .file_handle_cache_size(16)
+    })?;
     zarrs_storage::store_test::store_write(&store)?;
     zarrs_storage::store_test::store_read(&store)?;
     zarrs_storage::store_test::store_list(&store)?;
@@ -689,10 +666,7 @@ fn filesystem_multipart() -> Result<(), Box<dyn Error>> {
 #[test]
 #[cfg_attr(miri, ignore)]
 fn filesystem_multipart_staging_file_and_patch_interleaved() -> Result<(), Box<dyn Error>> {
-    let path = tempfile::TempDir::new()?;
-    let mut options = FilesystemStoreOptions::default();
-    options.file_handle_cache_size(4);
-    let store = SyncFilesystemStore::new_with_options(path.path(), options)?.sorted();
+    let (path, store) = store_with(|o| o.file_handle_cache_size(4))?;
     let key: StoreKey = "a/b".try_into()?;
     store.set(&key, Bytes::from_static(b"old").into())?;
     assert_eq!(store.get(&key)?, Some(Bytes::from_static(b"old")));
@@ -755,7 +729,7 @@ fn filesystem_multipart_finish_failure_removes_staging_file() -> Result<(), Box<
 #[test]
 #[cfg_attr(miri, ignore)]
 fn direct_io_multipart_unsupported() -> Result<(), Box<dyn Error>> {
-    let store = create_direct_io_fs()?;
+    let (_path, store) = create_direct_io_fs()?;
     assert!(!store.write_hints().multipart.supported);
     zarrs_storage::store_test::store_multipart(&store)?;
     Ok(())
