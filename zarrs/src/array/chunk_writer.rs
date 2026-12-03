@@ -31,7 +31,7 @@ use crate::IntoConcurrentLimitIterator;
 
 static ZERO_PAD: [u8; 64] = [0u8; 64];
 
-fn zero_padding(pad_len: usize) -> CowBytes<'static> {
+pub(super) fn zero_padding(pad_len: usize) -> CowBytes<'static> {
     if pad_len <= ZERO_PAD.len() {
         CowBytes::from(&ZERO_PAD[..pad_len])
     } else {
@@ -39,7 +39,7 @@ fn zero_padding(pad_len: usize) -> CowBytes<'static> {
     }
 }
 
-fn alignment_padding(offset: u64, align: u64) -> u64 {
+pub(super) fn alignment_padding(offset: u64, align: u64) -> u64 {
     if align <= 1 {
         return 0;
     }
@@ -47,7 +47,7 @@ fn alignment_padding(offset: u64, align: u64) -> u64 {
     if rem == 0 { 0 } else { align - rem }
 }
 
-const fn multipart_patch_to_codec(patch: MultipartPatch) -> PatchSupport {
+pub(super) const fn multipart_patch_to_codec(patch: MultipartPatch) -> PatchSupport {
     match patch {
         MultipartPatch::Unsupported => PatchSupport::Unsupported,
         MultipartPatch::Prefix(max_prefix) => PatchSupport::Prefix(max_prefix),
@@ -62,7 +62,7 @@ fn byte_payload_to_write_payload<'a>(payload: BytePayload<'a>) -> WritePayload<'
     }
 }
 
-fn push_byte_payload(parts: &mut Vec<CowBytes<'static>>, payload: BytePayload<'static>) {
+pub(super) fn push_byte_payload(parts: &mut Vec<CowBytes<'static>>, payload: BytePayload<'static>) {
     match payload {
         BytePayload::Single(bytes) => {
             if !bytes.is_empty() {
@@ -75,7 +75,7 @@ fn push_byte_payload(parts: &mut Vec<CowBytes<'static>>, payload: BytePayload<'s
     }
 }
 
-fn parts_to_write_payload(mut parts: Vec<CowBytes<'static>>) -> WritePayload<'static> {
+pub(super) fn parts_to_write_payload(mut parts: Vec<CowBytes<'static>>) -> WritePayload<'static> {
     match parts.len() {
         0 => WritePayload::default(),
         1 => WritePayload::Single(parts.pop().unwrap_or_default()),
@@ -85,7 +85,7 @@ fn parts_to_write_payload(mut parts: Vec<CowBytes<'static>>) -> WritePayload<'st
 
 /// Assemble buffered parts, optional unopened prefix, optional suffix, and patches into a
 /// [`WritePayload`].
-fn assemble_buffered_finish(
+pub(super) fn assemble_buffered_finish(
     unopened_prefix: Option<BytePayload<'static>>,
     mut parts: Vec<CowBytes<'static>>,
     mut end: StreamEnd<'static>,

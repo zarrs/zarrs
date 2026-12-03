@@ -800,3 +800,165 @@ fn collection_async_partial_decode() {
         assert!(stats.allocations <= 7, "{stats:?}");
     }
 }
+
+#[test]
+fn store_chunk_sharded_streamed_bounded_memory() {
+    use zarrs::array::codec::array_to_bytes::sharding::{
+        ShardingCodecBuilder, ShardingIndexLocation,
+    };
+    use zarrs::storage::byte_range::ByteRangeIterator;
+    use zarrs::storage::{
+        MultipartCapabilities, MultipartPatch, OffsetBytesIterator, StorageError, StoreKey,
+        StorePrefix, SyncMaybeBytesIterator, SyncMultipartWriter, SyncReadableStorageTraits,
+        SyncWritableStorageTraits, WriteHints, WritePayload,
+    };
+
+    /// A discarding multipart store advertising 16 KiB preferred parts so streamed whole-chunk
+    /// encoding flushes incrementally without holding the full encoded shard in memory.
+    struct SinkMultipartStore {
+        hints: WriteHints,
+    }
+
+    struct SinkMultipartWriter;
+
+    impl SyncMultipartWriter for SinkMultipartWriter {
+        fn write(&mut self, _part: CowBytes<'_>) -> Result<(), StorageError> {
+            Ok(())
+        }
+
+        fn write_payload(&mut self, _payload: WritePayload<'_>) -> Result<(), StorageError> {
+            Ok(())
+        }
+
+        fn patch(&mut self, _offset: u64, _bytes: CowBytes<'_>) -> Result<(), StorageError> {
+            Ok(())
+        }
+
+        fn finish(self: Box<Self>) -> Result<(), StorageError> {
+            Ok(())
+        }
+
+        fn abort(self: Box<Self>) -> Result<(), StorageError> {
+            Ok(())
+        }
+    }
+
+    impl SyncReadableStorageTraits for SinkMultipartStore {
+        fn get_partial_many<'a>(
+            &'a self,
+            _key: &StoreKey,
+            _byte_ranges: ByteRangeIterator<'a>,
+        ) -> Result<SyncMaybeBytesIterator<'a>, StorageError> {
+            Ok(None)
+        }
+
+        fn size_key(&self, _key: &StoreKey) -> Result<Option<u64>, StorageError> {
+            Ok(None)
+        }
+
+        fn supports_get_partial(&self) -> bool {
+            false
+        }
+    }
+
+    impl SyncWritableStorageTraits for SinkMultipartStore {
+        fn set(&self, _key: &StoreKey, _value: CowBytes<'_>) -> Result<(), StorageError> {
+            Ok(())
+        }
+
+        fn set_payload(
+            &self,
+            _key: &StoreKey,
+            _value: WritePayload<'_>,
+        ) -> Result<(), StorageError> {
+            Ok(())
+        }
+
+        fn set_partial_many<'a>(
+            &'a self,
+            _key: &StoreKey,
+            _offset_values: OffsetBytesIterator<'a>,
+        ) -> Result<(), StorageError> {
+            Ok(())
+        }
+
+        fn erase(&self, _key: &StoreKey) -> Result<(), StorageError> {
+            Ok(())
+        }
+
+        fn erase_prefix(&self, _prefix: &StorePrefix) -> Result<(), StorageError> {
+            Ok(())
+        }
+
+        fn supports_set_partial(&self) -> bool {
+            false
+        }
+
+        fn write_hints(&self) -> WriteHints {
+            self.hints
+        }
+
+        fn set_multipart(
+            &self,
+            _key: &StoreKey,
+        ) -> Result<Box<dyn SyncMultipartWriter>, StorageError> {
+            Ok(Box::new(SinkMultipartWriter))
+        }
+
+        fn flush(&self) -> Result<(), StorageError> {
+            Ok(())
+        }
+    }
+
+    let hints = WriteHints::default().with_multipart(
+        MultipartCapabilities::default()
+            .with_supported(true)
+            .with_patch(MultipartPatch::Anywhere)
+            .with_preferred_part_size(16 * 1024),
+    );
+    let store = Arc::new(SinkMultipartStore { hints });
+    let data = data();
+
+    for location in [ShardingIndexLocation::End, ShardingIndexLocation::Start] {
+        let mut sharding =
+            ShardingCodecBuilder::new(vec![NonZeroU64::new(32).unwrap(); 2], &data_type::uint16());
+        sharding
+            .index_location(location)
+            .bytes_to_bytes_codecs(vec![Arc::new(ZstdCodec::new(1, false))]);
+        let array = ArrayBuilder::new(SHAPE.to_vec(), SHAPE.to_vec(), data_type::uint16(), 0u16)
+            .array_to_bytes_codec(Arc::new(sharding.build()))
+            .build(store.clone(), "/")
+            .unwrap();
+
+        let ((), buffered) = measure("store_chunk_sharded_buffered_sink", || {
+            array
+                .store_chunk(
+                    &[0, 0],
+                    data.as_slice(),
+                    &Resources::default()
+                        .with_compute_target(1)
+                        .with_stream_encode_min_bytes(None),
+                )
+                .unwrap();
+        });
+        let ((), streamed) = measure("store_chunk_sharded_streamed_sink", || {
+            array
+                .store_chunk(
+                    &[0, 0],
+                    data.as_slice(),
+                    &Resources::default()
+                        .with_compute_target(1)
+                        .with_stream_encode_min_bytes(Some(0)),
+                )
+                .unwrap();
+        });
+
+        // Streaming bounds peak live bytes well below the buffered shard allocation (~139 KiB).
+        assert!(
+            streamed.peak_bytes < buffered.peak_bytes / 2,
+            "{location:?}: streamed peak {} was not < half of buffered peak {}",
+            streamed.peak_bytes,
+            buffered.peak_bytes
+        );
+    }
+}

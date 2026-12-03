@@ -8,8 +8,8 @@ use zarrs_codec::stream::{
     BytePayload, IncrementalEncoder, PlannedSubchunk, StreamCapabilities, StreamEnd, SubchunkPlan,
 };
 use zarrs_codec::{
-    ArrayBytes, ArrayCodecTraits, CodecError, CodecOptions, ComputeResources, EncodedSubchunk,
-    RecommendedConcurrency,
+    ArrayBytes, ArrayCodecTraits, ArrayToBytesCodecTraits, CodecError, CodecOptions,
+    ComputeResources, EncodedSubchunk, RecommendedConcurrency,
 };
 use zarrs_metadata::ChunkShape;
 
@@ -224,10 +224,13 @@ impl IncrementalEncoder for ShardingIncrementalEncoder {
             &clipped_shape
         };
         bytes.validate(subchunk_shape.num_elements_u64(), self.codec.data_type())?;
-        let encoded =
-            self.codec
-                .encode_subchunk_bytes(bytes, subchunk_shape, &self.options, resources)?;
-        Ok(encoded.map(|bytes| BytePayload::Single(bytes.into_static())))
+        if bytes.is_fill_value(&self.codec.fill_value) {
+            return Ok(None);
+        }
+        self.codec
+            .inner_codecs
+            .encode_payload(bytes, subchunk_shape, &self.options, resources)
+            .map(|payload| Some(payload.into_static()))
     }
 
     fn validate_encoded_subchunk(
