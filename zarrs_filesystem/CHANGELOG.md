@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased](https://github.com/zarrs/zarrs/compare/zarrs_filesystem-v0.3.14...HEAD)
 
 ### Added
+- Add `FilesystemStoreOptions::write_atomicity`. Whole-value writes are atomic by default.
 - Add `FilesystemStoreOptions::write_sync` (default `WriteSync::Full`)
 
 ### Changed
@@ -20,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Bump `itertools` to 0.15.0 and `lru` to 0.19.0
 
 ### Fixed
+- Fix a panic in `size` when a file disappears during traversal
 - `SyncFilesystemStore::get_partial_many` returns an `InvalidByteRangeError` for a byte range beyond the end of the file, rather than allocating the requested length or reading from the start of the file (`Suffix`)
   - With direct I/O, such a byte range no longer panics or reads pages beyond the end of the file
 - `SyncFilesystemStore` recovers its file handle cache after a thread panics while holding the cache lock, rather than panicking on every later read and write

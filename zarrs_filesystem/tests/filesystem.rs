@@ -3,7 +3,7 @@
 use std::error::Error;
 use std::sync::Arc;
 
-use zarrs_filesystem::{FilesystemStoreOptions, SyncFilesystemStore, WriteSync};
+use zarrs_filesystem::{FilesystemStoreOptions, SyncFilesystemStore, WriteAtomicity, WriteSync};
 use zarrs_storage::storage_adapter::atomic_write::AtomicWriteStorageAdapter;
 use zarrs_storage::{
     Bytes, StoreKey, StorePrefix, SyncListableStorageTraits, SyncReadableStorageTraits,
@@ -117,8 +117,11 @@ fn filesystem_sync_errors() -> Result<(), Box<dyn Error>> {
 
     for cache_size in [0, 16] {
         for write_sync in [WriteSync::Full, WriteSync::Data] {
-            let (_path, store) =
-                store_with(|o| o.file_handle_cache_size(cache_size).write_sync(write_sync))?;
+            let (path, store) = store_with(|o| {
+                o.write_atomicity(WriteAtomicity::None)
+                    .file_handle_cache_size(cache_size)
+                    .write_sync(write_sync)
+            })?;
             let key: StoreKey = "null".try_into()?;
             symlink("/dev/null", store.key_to_fspath(&key))?;
 
@@ -126,21 +129,27 @@ fn filesystem_sync_errors() -> Result<(), Box<dyn Error>> {
             assert_sync_error(store.set(&key, Bytes::new().into()));
 
             // Partial writes go to the key in place (no read of it first), so they reach
-            // /dev/null directly and must surface its sync error too.
+            // /dev/null directly and must surface its sync error too (even with WriteAtomicity::WholeValues).
+            let mut atomic_options = FilesystemStoreOptions::default();
+            atomic_options
+                .file_handle_cache_size(cache_size)
+                .write_sync(write_sync);
+            let atomic_store = SyncFilesystemStore::new_with_options(path.path(), atomic_options)?;
             let partial_key: StoreKey = "partial".try_into()?;
-            symlink("/dev/null", store.key_to_fspath(&partial_key))?;
+            symlink("/dev/null", atomic_store.key_to_fspath(&partial_key))?;
             let offset_values = [
                 (0, Bytes::from_static(b"first").into()),
                 (8, Bytes::from_static(b"last").into()),
             ];
             assert_sync_error(
-                store.set_partial_many(&partial_key, Box::new(offset_values.into_iter())),
+                atomic_store.set_partial_many(&partial_key, Box::new(offset_values.into_iter())),
             );
         }
 
         // WriteSync::Deferred skips fsync/fdatasync, so writing to /dev/null succeeds.
         let (_path, store) = store_with(|o| {
-            o.file_handle_cache_size(cache_size)
+            o.write_atomicity(WriteAtomicity::None)
+                .file_handle_cache_size(cache_size)
                 .write_sync(WriteSync::Deferred)
         })?;
         let key: StoreKey = "null".try_into()?;
@@ -536,5 +545,93 @@ fn direct_io_coalescing_test() -> Result<(), Box<dyn Error>> {
             r.len()
         );
     });
+    Ok(())
+}
+
+fn files_on_disk(dir: &std::path::Path) -> Vec<String> {
+    let mut files: Vec<_> = walkdir::WalkDir::new(dir)
+        .into_iter()
+        .map(Result::unwrap)
+        .filter(|entry| !entry.file_type().is_dir())
+        .map(|entry| {
+            entry
+                .path()
+                .strip_prefix(dir)
+                .unwrap()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    files.sort();
+    files
+}
+
+#[test]
+#[cfg_attr(miri, ignore)]
+fn filesystem_atomic_write() -> Result<(), Box<dyn Error>> {
+    let (path, store) = store_with(|o| o.file_handle_cache_size(4))?;
+
+    let mut non_atomic_opts = FilesystemStoreOptions::default();
+    non_atomic_opts.write_atomicity(WriteAtomicity::None);
+    let non_atomic = SyncFilesystemStore::new_with_options(path.path(), non_atomic_opts)?;
+
+    // A replaced value is not served from a handle cached before the rename
+    let key: StoreKey = "a/b".try_into()?;
+    store.set(&key, Bytes::from_static(b"old").into())?;
+    assert_eq!(store.get(&key)?.unwrap(), Bytes::from_static(b"old"));
+    let expected = Bytes::from_static(b"new value");
+    store.set(&key, expected.clone().into())?;
+    assert_eq!(store.get(&key)?.unwrap(), expected);
+    assert_eq!(files_on_disk(path.path()), vec!["a/b".to_string()]);
+
+    // Failed rename (destination is a directory) unlinks the temporary file
+    let dir_key: StoreKey = "a/dir_target".try_into()?;
+    std::fs::create_dir_all(store.key_to_fspath(&dir_key).join("nested"))?;
+    assert!(store
+        .set(&dir_key, Bytes::from_static(b"fail").into())
+        .is_err());
+    assert_eq!(files_on_disk(path.path()), vec!["a/b".to_string()]);
+
+    // Root key is rejected cleanly
+    assert!(store
+        .set(&StoreKey::root(), Bytes::from_static(b"root").into())
+        .is_err());
+
+    // Stranded .zarrs.tmp files are listed and counted like any other file
+    let stranded_key: StoreKey = "a/.b.99999.0.zarrs.tmp".try_into()?;
+    let stranded_bytes = b"leftover temp bytes";
+    std::fs::write(store.key_to_fspath(&stranded_key), stranded_bytes)?;
+    let keys = vec![stranded_key.clone(), key.clone()];
+    assert_eq!(store.list()?, keys);
+    assert_eq!(store.list_prefix(&"a/".try_into()?)?, keys);
+    let mut dir_keys = store.list_dir(&"a/".try_into()?)?.keys().clone();
+    dir_keys.sort();
+    assert_eq!(dir_keys, keys);
+    let size = (expected.len() + stranded_bytes.len()) as u64;
+    assert_eq!(store.size()?, size);
+    assert_eq!(store.size_prefix(&"a/".try_into()?)?, size);
+    store.erase(&stranded_key)?;
+
+    // A non-atomic store writes in place
+    let non_atomic_key: StoreKey = "a/c".try_into()?;
+    non_atomic.set(&non_atomic_key, Bytes::from_static(b"hello world").into())?;
+    assert_eq!(
+        non_atomic.get(&non_atomic_key)?.unwrap().as_ref(),
+        b"hello world"
+    );
+
+    Ok(())
+}
+
+#[test]
+#[cfg_attr(miri, ignore)]
+fn filesystem_atomic_write_long_file_name() -> Result<(), Box<dyn Error>> {
+    // The staging file name must still fit in a 255-byte file name.
+    let path = tempfile::TempDir::new()?;
+    let store = SyncFilesystemStore::new(path.path())?;
+    let key = StoreKey::new(format!("c/{}", "é".repeat(120)))?;
+    store.set(&key, Bytes::from_static(b"value").into())?;
+    assert_eq!(store.get(&key)?.unwrap(), Bytes::from_static(b"value"));
+    assert_eq!(files_on_disk(path.path()).len(), 1);
     Ok(())
 }
