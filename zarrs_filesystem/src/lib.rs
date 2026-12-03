@@ -120,14 +120,6 @@ impl WriteDurability {
             Self::Ordered | Self::Durable => file.sync_data(),
         }
     }
-
-    /// Synchronise the directory holding `path` if [`Durable`](Self::Durable).
-    pub(crate) fn sync_parent_dir(self, path: &Path) -> std::io::Result<()> {
-        match (self, path.parent()) {
-            (Self::Durable, Some(parent)) => sync_dir(parent),
-            _ => Ok(()),
-        }
-    }
 }
 
 /// An empty path (the parent of a relative single-component path) is the current directory.
@@ -157,23 +149,21 @@ fn sync_dir(_dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Create the missing parent directories of `path`.
+/// Prepare `flush` for a write to `path`, and create the missing parent directories of `path`.
 ///
-/// If [`WriteDurability::Durable`], synchronise the parent of each directory created, so the new
-/// directories survive a power failure. The directory holding `path` is synchronised by the caller
-/// after it creates or renames the file.
-pub(crate) fn create_parent_dirs(
-    path: &Path,
-    durability: WriteDurability,
-    flush: &FlushState,
-) -> std::io::Result<()> {
+/// The parent of each directory created is recorded with [`FlushState::dir_changed`] (and so
+/// synchronised if [`WriteDurability::Durable`]). The caller records the directory holding `path`
+/// with [`FlushState::file_written`] after it creates or renames the file.
+pub(crate) fn create_parent_dirs(path: &Path, flush: &FlushState) -> std::io::Result<()> {
+    flush.prepare()?;
     let Some(parent) = path.parent() else {
         return Ok(());
     };
     if parent.exists() {
         return Ok(());
     }
-    let existing_ancestor = (durability == WriteDurability::Durable || flush.tracks_dirs())
+    let existing_ancestor = flush
+        .records_dirs()
         .then(|| {
             parent
                 .ancestors()
@@ -184,11 +174,7 @@ pub(crate) fn create_parent_dirs(
     std::fs::create_dir_all(parent)?;
     if let Some(existing_ancestor) = existing_ancestor {
         for dir in parent.ancestors().skip(1) {
-            if durability == WriteDurability::Durable {
-                sync_dir(dir)?;
-            } else {
-                flush.dir_changed(dir);
-            }
+            flush.dir_changed(dir)?;
             if dir == existing_ancestor {
                 break;
             }
@@ -509,28 +495,37 @@ impl SyncFilesystemStore {
             flags.custom_flags(O_DIRECT);
         }
 
-        self.flush.prepare()?;
         if self.options.write_atomicity != WriteAtomicity::None {
             let mut staging = StagingFile::create(self, key, &mut flags)?;
             Self::write_payload_to_file(staging.file_mut(), payload, enable_direct)?;
             staging.commit()
         } else {
-            self.invalidate_handle(key);
-
-            let durability = self.options.write_durability;
-            let key_path = self.key_to_fspath(key);
-            create_parent_dirs(&key_path, durability, &self.flush)?;
-
-            flags.write(true).create(true).truncate(true);
-            let mut file = flags.open(&key_path)?;
-            Self::write_payload_to_file(&mut file, payload, enable_direct)?;
-
-            // Surface write-back errors according to the configured durability mode.
-            durability.sync_file(&file)?;
-            durability.sync_parent_dir(&key_path)?;
-            self.flush.file_written(&key_path);
-            Ok(())
+            self.write_in_place(key, flags.truncate(true), |file| {
+                Self::write_payload_to_file(file, payload, enable_direct)
+            })
         }
+    }
+
+    /// Open the file for `key` with `flags`, creating it and its parent directories, then
+    /// `write` to it and apply the configured durability.
+    fn write_in_place(
+        &self,
+        key: &StoreKey,
+        flags: &mut OpenOptions,
+        write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
+    ) -> Result<(), StorageError> {
+        self.invalidate_handle(key);
+
+        let key_path = self.key_to_fspath(key);
+        create_parent_dirs(&key_path, &self.flush)?;
+
+        let mut file = flags.write(true).create(true).open(&key_path)?;
+        write(&mut file)?;
+
+        // Surface write-back errors according to the configured durability mode.
+        self.options.write_durability.sync_file(&file)?;
+        self.flush.file_written(&key_path)?;
+        Ok(())
     }
 
     /// Write each value at its offset, in place: the rest of the file is kept, and the file
@@ -549,28 +544,12 @@ impl SyncFilesystemStore {
             return self.set_partial_staged(key, offset_values);
         }
 
-        self.flush.prepare()?;
-        self.invalidate_handle(key);
-
-        let durability = self.options.write_durability;
-        let key_path = self.key_to_fspath(key);
-        create_parent_dirs(&key_path, durability, &self.flush)?;
-
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(&key_path)?;
-        for (offset, value) in offset_values {
-            file.write_all_at(offset, &value)?;
-        }
-
-        // Surface write-back errors according to the configured durability mode.
-        durability.sync_file(&file)?;
-        durability.sync_parent_dir(&key_path)?;
-        self.flush.file_written(&key_path);
-
-        Ok(())
+        self.write_in_place(key, OpenOptions::new().truncate(false), |file| {
+            for (offset, value) in offset_values {
+                file.write_all_at(offset, &value)?;
+            }
+            Ok(())
+        })
     }
 
     /// Copy the value to a staging file, write each value at its offset, and rename it into place.
@@ -796,10 +775,7 @@ impl SyncWritableStorageTraits for SyncFilesystemStore {
         self.flush.prepare()?;
         let key_path = self.key_to_fspath(key);
         match std::fs::remove_file(&key_path) {
-            Ok(()) => {
-                self.flush.removed(&key_path);
-                Ok(self.options.write_durability.sync_parent_dir(&key_path)?)
-            }
+            Ok(()) => Ok(self.flush.removed(&key_path)?),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(err) => Err(err.into()),
         }
@@ -811,13 +787,7 @@ impl SyncWritableStorageTraits for SyncFilesystemStore {
         self.flush.prepare()?;
         let prefix_path = self.prefix_to_fs_path(prefix);
         match std::fs::remove_dir_all(&prefix_path) {
-            Ok(()) => {
-                self.flush.removed(&prefix_path);
-                Ok(self
-                    .options
-                    .write_durability
-                    .sync_parent_dir(&prefix_path)?)
-            }
+            Ok(()) => Ok(self.flush.removed(&prefix_path)?),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(err) => Err(err.into()),
         }

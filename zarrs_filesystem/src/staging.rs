@@ -134,8 +134,7 @@ impl StagingFile {
         };
         let name = name.to_string_lossy();
         let name = &name[..name.floor_char_boundary(MAX_STAGING_NAME_PREFIX)];
-        store.flush.prepare()?;
-        create_parent_dirs(&key_path, store.options.write_durability, &store.flush)?;
+        create_parent_dirs(&key_path, &store.flush)?;
         let pid = std::process::id();
         loop {
             let counter = STAGING_COUNTER.fetch_add(1, Ordering::Relaxed);
@@ -192,8 +191,7 @@ impl StagingFile {
         if let Some((cache, key)) = &evict {
             evict_handle(cache, key);
         }
-        durability.sync_parent_dir(&key_path)?;
-        flush.file_written(&key_path);
+        flush.file_written(&key_path)?;
         Ok(())
     }
 

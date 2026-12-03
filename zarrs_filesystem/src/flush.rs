@@ -7,15 +7,16 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 #[cfg(target_os = "linux")]
 use std::sync::OnceLock;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use crate::{dir_or_current, ignore_not_found, sync_dir, WriteDurability};
 
 /// What a flush must synchronise, given the [`WriteDurability`].
 #[derive(Debug)]
 pub(crate) enum FlushState {
-    /// Every write is durable when it returns ([`WriteDurability::Durable`]).
-    Nothing,
+    /// Every write is durable when it returns ([`WriteDurability::Durable`]): each write
+    /// synchronises the directories it changes, and a flush does nothing.
+    Durable,
     /// Synchronise the whole filesystem holding the store with `syncfs`.
     ///
     /// The directory is opened before the first write, so `syncfs` reports every write-back
@@ -51,7 +52,7 @@ impl FlushState {
     #[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
     pub(crate) fn new(durability: WriteDurability, base_path: &Path) -> Self {
         match durability {
-            WriteDurability::Durable => Self::Nothing,
+            WriteDurability::Durable => Self::Durable,
             #[cfg(target_os = "linux")]
             WriteDurability::None | WriteDurability::Ordered => Self::Syncfs {
                 base_path: base_path.to_path_buf(),
@@ -91,50 +92,55 @@ impl FlushState {
         Ok(())
     }
 
-    /// Whether directories must be tracked with [`dir_changed`](Self::dir_changed).
-    pub(crate) fn tracks_dirs(&self) -> bool {
-        matches!(self, Self::Tracked { .. })
+    /// Whether [`dir_changed`](Self::dir_changed) does anything, so callers can skip finding the
+    /// directories that changed.
+    pub(crate) fn records_dirs(&self) -> bool {
+        matches!(self, Self::Durable | Self::Tracked { .. })
     }
 
-    fn dirty(&self) -> Option<(bool, std::sync::MutexGuard<'_, Dirty>)> {
+    /// Record that the directory `dir` changed, synchronising it if [`Durable`](Self::Durable).
+    pub(crate) fn dir_changed(&self, dir: &Path) -> std::io::Result<()> {
         match self {
-            Self::Tracked { track_files, dirty } => Some((
-                *track_files,
-                dirty.lock().unwrap_or_else(PoisonError::into_inner),
-            )),
-            _ => None,
-        }
-    }
-
-    /// Record that the directory `dir` changed.
-    pub(crate) fn dir_changed(&self, dir: &Path) {
-        if let Some((_, mut dirty)) = self.dirty() {
-            insert(&mut dirty.dirs, dir_or_current(dir));
-        }
-    }
-
-    /// Record that the file at `path` was written, created or renamed into place.
-    pub(crate) fn file_written(&self, path: &Path) {
-        if let Some((track_files, mut dirty)) = self.dirty() {
-            if track_files {
-                insert(&mut dirty.files, path);
-            }
-            if let Some(parent) = path.parent() {
-                insert(&mut dirty.dirs, dir_or_current(parent));
+            Self::Durable => sync_dir(dir),
+            #[cfg(target_os = "linux")]
+            Self::Syncfs { .. } => Ok(()),
+            Self::Tracked { dirty, .. } => {
+                insert(&mut lock(dirty).dirs, dir_or_current(dir));
+                Ok(())
             }
         }
     }
 
-    /// Record that the file or directory at `path` was removed.
-    pub(crate) fn removed(&self, path: &Path) {
-        if let Some(parent) = path.parent() {
-            self.dir_changed(parent);
+    /// Record that the file at `path` was written, created or renamed into place, synchronising the
+    /// directory holding it if [`Durable`](Self::Durable).
+    pub(crate) fn file_written(&self, path: &Path) -> std::io::Result<()> {
+        match self {
+            Self::Durable => path.parent().map_or(Ok(()), sync_dir),
+            #[cfg(target_os = "linux")]
+            Self::Syncfs { .. } => Ok(()),
+            Self::Tracked { track_files, dirty } => {
+                let mut dirty = lock(dirty);
+                if *track_files {
+                    insert(&mut dirty.files, path);
+                }
+                if let Some(parent) = path.parent() {
+                    insert(&mut dirty.dirs, dir_or_current(parent));
+                }
+                Ok(())
+            }
         }
+    }
+
+    /// Record that the file or directory at `path` was removed, synchronising the directory that
+    /// held it if [`Durable`](Self::Durable).
+    pub(crate) fn removed(&self, path: &Path) -> std::io::Result<()> {
+        path.parent()
+            .map_or(Ok(()), |parent| self.dir_changed(parent))
     }
 
     pub(crate) fn flush(&self) -> std::io::Result<()> {
         match self {
-            Self::Nothing => Ok(()),
+            Self::Durable => Ok(()),
             #[cfg(target_os = "linux")]
             Self::Syncfs { dir, .. } => {
                 use std::os::fd::AsRawFd;
@@ -151,8 +157,7 @@ impl FlushState {
             }
             Self::Tracked { dirty, .. } => {
                 // Clear the paths even if a sync fails: a failed sync is reported once.
-                let Dirty { files, dirs } =
-                    std::mem::take(&mut *dirty.lock().unwrap_or_else(PoisonError::into_inner));
+                let Dirty { files, dirs } = std::mem::take(&mut *lock(dirty));
                 let mut result = Ok(());
                 for file in &files {
                     keep_first_error(&mut result, sync_file_data(file));
@@ -164,6 +169,10 @@ impl FlushState {
             }
         }
     }
+}
+
+fn lock(dirty: &Mutex<Dirty>) -> MutexGuard<'_, Dirty> {
+    dirty.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 fn keep_first_error(result: &mut std::io::Result<()>, next: std::io::Result<()>) {
