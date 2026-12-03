@@ -1,5 +1,5 @@
-#![cfg(feature = "filesystem")]
 #![allow(missing_docs)]
+#![cfg(feature = "filesystem")]
 
 use std::sync::Arc;
 
