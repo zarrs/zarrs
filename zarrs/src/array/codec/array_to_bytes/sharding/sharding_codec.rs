@@ -548,73 +548,39 @@ impl ArrayToBytesCodecTraits for ShardingCodecBound {
         let shard_index =
             self.decode_index(&bytes, chunks_per_shard.as_slice(), options, resources)?;
 
-        // Get index metadata
-        let index_shape = sharding_index_shape(chunks_per_shard.as_slice());
-        let index_encoded_size =
-            compute_index_encoded_size(self.index_codecs.as_ref(), &index_shape)?;
-
-        // Check if compaction is needed (no-op optimization)
-        let mut needs_compaction = false;
-        let mut chunks_size = 0;
-        for &[offset, size] in shard_index.as_chunks::<2>().0 {
-            if offset != u64::MAX && size != u64::MAX {
-                chunks_size += size;
+        // Sum the sizes of the encoded subchunks
+        let mut data_size = 0usize;
+        for subchunk_index in 0..shard_index.len() / 2 {
+            if let Some(byte_range) = shard_index.subchunk_range(subchunk_index)? {
+                data_size = data_size.saturating_add(byte_range.len());
             }
         }
-        if chunks_size != bytes.len() as u64 - index_encoded_size {
-            needs_compaction = true;
+
+        // Skip compaction if it would not shrink the shard.
+        // Subchunks sharing bytes are copied separately, so their total size can exceed the data region.
+        let data_region_len = shard_index.data_region.len();
+        if data_size >= data_region_len {
+            return Ok(None);
         }
 
-        if !needs_compaction {
-            return Ok(None); // No compaction needed
+        // Build the compacted shard, which is smaller than `bytes`
+        // The data region is within `bytes`, so this does not underflow
+        let index_encoded_size = bytes.len() - data_region_len;
+        let mut compact_shard = Vec::with_capacity(index_encoded_size + data_size);
+        if self.index_location == ShardingIndexLocation::Start {
+            compact_shard.resize(index_encoded_size, 0u8);
         }
-
-        // Calculate compact size
-        let data_size: usize = shard_index
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .filter(|chunk| chunk[0] != u64::MAX)
-            .map(|chunk| usize::try_from(chunk[1]).unwrap())
-            .sum();
-
-        let compact_size = data_size + usize::try_from(index_encoded_size).unwrap();
-
-        // Build compacted shard
-        let mut compact_shard = vec![0u8; compact_size];
         let mut new_index = vec![u64::MAX; shard_index.len()];
-
-        let mut write_offset = match self.index_location {
-            ShardingIndexLocation::Start => usize::try_from(index_encoded_size).unwrap(),
-            ShardingIndexLocation::End => 0,
-        };
-
-        for (i, &[old_offset, size]) in shard_index.as_chunks::<2>().0.iter().enumerate() {
-            if old_offset != u64::MAX && size != u64::MAX {
-                let old_offset_usize = usize::try_from(old_offset).unwrap();
-                let size_usize = usize::try_from(size).unwrap();
-
-                // Validate bounds
-                if old_offset_usize + size_usize > bytes.len() {
-                    return Err(CodecError::Other(
-                        "The shard index references out-of-bounds bytes. The chunk may be corrupted."
-                            .to_string(),
-                    ));
-                }
-
-                // Copy chunk data
-                compact_shard[write_offset..write_offset + size_usize]
-                    .copy_from_slice(&bytes[old_offset_usize..old_offset_usize + size_usize]);
-
-                // Update index
-                new_index[i * 2] = u64::try_from(write_offset).unwrap();
-                new_index[i * 2 + 1] = size;
-
-                write_offset += size_usize;
+        for (subchunk_index, entry) in new_index.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+            if let Some(byte_range) = shard_index.subchunk_range(subchunk_index)? {
+                // usize -> u64 is lossless on all supported targets
+                *entry = [compact_shard.len() as u64, byte_range.len() as u64];
+                compact_shard.extend_from_slice(&bytes[byte_range]);
             }
         }
 
         // Encode and write index
+        let index_shape = sharding_index_shape(chunks_per_shard.as_slice());
         let index_bytes = transmute_to_bytes_vec(new_index);
         let encoded_index = self.index_codecs.encode(
             ArrayBytes::from(index_bytes),
@@ -627,10 +593,7 @@ impl ArrayToBytesCodecTraits for ShardingCodecBound {
             ShardingIndexLocation::Start => {
                 compact_shard[..encoded_index.len()].copy_from_slice(&encoded_index);
             }
-            ShardingIndexLocation::End => {
-                let index_start = compact_size - encoded_index.len();
-                compact_shard[index_start..].copy_from_slice(&encoded_index);
-            }
+            ShardingIndexLocation::End => compact_shard.extend_from_slice(&encoded_index),
         }
 
         Ok(Some(CowBytes::from(compact_shard)))

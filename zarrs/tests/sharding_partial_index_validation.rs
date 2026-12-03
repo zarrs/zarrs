@@ -240,6 +240,7 @@ fn decode_rejects_subchunk_in_shard_index_at_end() {
         );
         let subset = ArraySubset::new_with_ranges(&[0..4, 0..4]);
         assert!(retrieve_into_fails(&array, &subset), "{inner:?}");
+        assert!(array.compact_chunk(&[0, 0], &res).is_err(), "{inner:?}");
     }
 }
 
