@@ -125,8 +125,14 @@ struct CachedFile {
 /// that prefix.
 #[derive(Debug)]
 pub struct SyncFilesystemStore {
-    base_path: PathBuf,
+    inner: Arc<StoreInner>,
     sort: bool,
+}
+
+/// The state of a [`SyncFilesystemStore`].
+#[derive(Debug)]
+struct StoreInner {
+    base_path: PathBuf,
     options: FilesystemStoreOptions,
     handle_cache: Option<Mutex<LruCache<StoreKey, Arc<CachedFile>>>>,
 }
@@ -160,10 +166,12 @@ impl SyncFilesystemStore {
             .map(|capacity| Mutex::new(LruCache::new(capacity)));
 
         Ok(Self {
-            base_path,
+            inner: Arc::new(StoreInner {
+                base_path,
+                options,
+                handle_cache,
+            }),
             sort: false,
-            options,
-            handle_cache,
         })
     }
 
@@ -177,7 +185,7 @@ impl SyncFilesystemStore {
     /// Maps a [`StoreKey`] to a filesystem [`PathBuf`].
     #[must_use]
     pub fn key_to_fspath(&self, key: &StoreKey) -> PathBuf {
-        let mut path = self.base_path.clone();
+        let mut path = self.inner.base_path.clone();
         if !key.as_str().is_empty() {
             path.push(key.as_str().strip_prefix('/').unwrap_or(key.as_str()));
         }
@@ -186,7 +194,7 @@ impl SyncFilesystemStore {
 
     /// Maps a filesystem [`PathBuf`] to a [`StoreKey`].
     fn fspath_to_key(&self, path: &std::path::Path) -> Result<StoreKey, StoreKeyError> {
-        let path = pathdiff::diff_paths(path, &self.base_path)
+        let path = pathdiff::diff_paths(path, &self.inner.base_path)
             .ok_or_else(|| StoreKeyError::from(path.to_str().unwrap_or_default().to_string()))?;
         let path_str = path.to_string_lossy();
         #[cfg(target_os = "windows")]
@@ -202,7 +210,7 @@ impl SyncFilesystemStore {
     /// Maps a store [`StorePrefix`] to a filesystem [`PathBuf`].
     #[must_use]
     pub fn prefix_to_fs_path(&self, prefix: &StorePrefix) -> PathBuf {
-        let mut path = self.base_path.clone();
+        let mut path = self.inner.base_path.clone();
         path.push(prefix.as_str());
         path
     }
@@ -217,7 +225,7 @@ impl SyncFilesystemStore {
     /// write may cache a handle for the pre-write file, which is then served to subsequent reads
     /// until it is evicted.
     fn open_or_cached(&self, key: &StoreKey) -> Result<Option<Arc<CachedFile>>, StorageError> {
-        if let Some(cache) = &self.handle_cache {
+        if let Some(cache) = &self.inner.handle_cache {
             if let Some(handle) = cache.lock().unwrap().get(key) {
                 return Ok(Some(handle.clone()));
             }
@@ -236,7 +244,7 @@ impl SyncFilesystemStore {
             .ok_or_else(|| StorageError::Other("Could not determine file size".to_string()))?;
         let handle = Arc::new(CachedFile { file, size });
 
-        if let Some(cache) = &self.handle_cache {
+        if let Some(cache) = &self.inner.handle_cache {
             cache.lock().unwrap().put(key.clone(), handle.clone());
         }
         Ok(Some(handle))
@@ -246,14 +254,14 @@ impl SyncFilesystemStore {
     ///
     /// Must be called before mutating the file for `key`.
     fn invalidate_handle(&self, key: &StoreKey) {
-        if let Some(cache) = &self.handle_cache {
+        if let Some(cache) = &self.inner.handle_cache {
             cache.lock().unwrap().pop(key);
         }
     }
 
     /// Invalidate all cached file handles.
     fn invalidate_all_handles(&self) {
-        if let Some(cache) = &self.handle_cache {
+        if let Some(cache) = &self.inner.handle_cache {
             cache.lock().unwrap().clear();
         }
     }
@@ -279,8 +287,10 @@ impl SyncFilesystemStore {
         flags.write(true).create(true).truncate(truncate);
 
         // TODO: for now, only Linux support; also no support for `offset != 0`
-        let enable_direct =
-            cfg!(target_os = "linux") && self.options.direct_io && offset == 0 && !value.is_empty();
+        let enable_direct = cfg!(target_os = "linux")
+            && self.inner.options.direct_io
+            && offset == 0
+            && !value.is_empty();
 
         // If `value` is already page-size aligned, we don't need to copy.
         let need_copy = value.as_ptr().align_offset(page_size::get()) != 0
@@ -492,7 +502,7 @@ impl SyncReadableStorageTraits for SyncFilesystemStore {
         byte_ranges: ByteRangeIterator<'a>,
     ) -> Result<SyncMaybeBytesIterator<'a>, StorageError> {
         #[cfg(target_os = "linux")]
-        if self.options.direct_io {
+        if self.inner.options.direct_io {
             return self.get_partial_many_direct_io(key, byte_ranges);
         }
 
@@ -516,7 +526,7 @@ impl SyncReadableStorageTraits for SyncFilesystemStore {
         byte_range: ByteRange,
     ) -> Result<MaybeBytes, StorageError> {
         #[cfg(target_os = "linux")]
-        if self.options.direct_io {
+        if self.inner.options.direct_io {
             return self
                 .get_partial_many_direct_io(key, Box::new([byte_range].into_iter()))?
                 .map(|mut bytes| bytes.next().expect("one byte range"))
@@ -610,7 +620,7 @@ impl SyncAtomicRenameStorageTraits for SyncFilesystemStore {
 
 impl SyncListableStorageTraits for SyncFilesystemStore {
     fn list(&self) -> Result<StoreKeys, StorageError> {
-        Ok(WalkDir::new(&self.base_path)
+        Ok(WalkDir::new(&self.inner.base_path)
             .sort_by_file_name()
             .into_iter()
             .filter_map(std::result::Result::ok)
@@ -659,7 +669,7 @@ impl SyncListableStorageTraits for SyncFilesystemStore {
     }
 
     fn size(&self) -> Result<u64, StorageError> {
-        Ok(WalkDir::new(&self.base_path)
+        Ok(WalkDir::new(&self.inner.base_path)
             .into_iter()
             .filter_map(std::result::Result::ok)
             .filter_map(|v| {
