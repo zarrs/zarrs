@@ -10,9 +10,8 @@ use zarrs::array::cache::{
     SyncChunkCacheTraits, SyncChunkCacheType,
 };
 use zarrs::array::{
-    Array, ArrayBuilder, ArrayCached, ArrayError, ArrayIndices, ArraySubset,
-    Element, ElementError, ElementOrder, ElementOwned, FillValue, Indexer, IndexerError, Resources,
-    Tensor, data_type,
+    Array, ArrayBuilder, ArrayCached, ArrayError, ArrayIndices, ArraySubset, Element, ElementError,
+    ElementOrder, ElementOwned, FillValue, Indexer, IndexerError, Resources, Tensor, data_type,
 };
 use zarrs::storage::store::MemoryStore;
 use zarrs_chunk_grid::IndexerIterator;
@@ -52,6 +51,10 @@ fn build(builder: &ArrayBuilder) -> Array<MemoryStore> {
 
 /// Arrays of `u16` elements with various codecs, in C order.
 fn u16_arrays() -> Vec<(&'static str, Array<MemoryStore>)> {
+    #[cfg_attr(
+        not(feature = "transpose"),
+        allow(unused_mut, reason = "only optional codecs are pushed")
+    )]
     let mut arrays = vec![
         ("bytes", build(&builder(data_type::uint16(), 0u16))),
         (

@@ -523,6 +523,10 @@ fn test_codec_chain_sync_partial_encoding() {
     let store_perf = Arc::new(PerformanceMetricsStorageAdapter::new(store));
 
     let array_path = "/test_chain";
+    #[cfg_attr(
+        not(any(feature = "transpose", feature = "gzip")),
+        allow(unused_mut, reason = "only optional codecs are set")
+    )]
     let mut builder = ArrayBuilder::new(
         vec![8, 8], // array shape
         vec![4, 4], // chunk shape
