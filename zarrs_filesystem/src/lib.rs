@@ -762,6 +762,11 @@ impl SyncWritableStorageTraits for SyncFilesystemStore {
     fn supports_set_partial(&self) -> bool {
         true
     }
+
+    fn flush(&self) -> Result<(), StorageError> {
+        // Only writes with `WriteSync::Full` are durable when they return.
+        Ok(())
+    }
 }
 
 /// The total size of the files under `dir`.

@@ -30,6 +30,18 @@ impl core::fmt::Debug for DebugBytesWithOffsets<'_> {
     }
 }
 
+fn log_line(
+    handle: &Mutex<dyn WriteMaybeSendSync>,
+    prefix_func: fn() -> String,
+    line: std::fmt::Arguments<'_>,
+) -> Result<(), StorageError> {
+    let mut handle = handle
+        .lock()
+        .map_err(|_| StorageError::from("usage log lock is poisoned"))?;
+    writeln!(handle, "{}{line}", prefix_func())?;
+    Ok(())
+}
+
 /// The usage log storage transformer. Logs storage method calls.
 ///
 /// It is intended to aid in debugging and optimising performance by revealing storage access patterns.
@@ -289,6 +301,17 @@ impl<TStorage: ?Sized + SyncWritableStorageTraits> SyncWritableStorageTraits
     fn supports_set_partial(&self) -> bool {
         self.storage.supports_set_partial()
     }
+
+    fn flush(&self) -> Result<(), StorageError> {
+        let result = self.storage.flush();
+        let logged = log_line(
+            &self.handle,
+            self.prefix_func,
+            format_args!("flush() -> {result:?}"),
+        );
+        result?;
+        logged
+    }
 }
 
 #[cfg(feature = "async")]
@@ -500,6 +523,17 @@ impl<TStorage: ?Sized + AsyncWritableStorageTraits> AsyncWritableStorageTraits
     fn supports_set_partial(&self) -> bool {
         self.storage.supports_set_partial()
     }
+
+    async fn flush(&self) -> Result<(), StorageError> {
+        let result = self.storage.flush().await;
+        let logged = log_line(
+            &self.handle,
+            self.prefix_func,
+            format_args!("flush() -> {result:?}"),
+        );
+        result?;
+        logged
+    }
 }
 
 #[cfg(test)]
@@ -525,5 +559,64 @@ mod tests {
         store_test::store_read(&store).unwrap();
         store_test::store_list(&store).unwrap();
         store_test::store_list_size(&store).unwrap();
+    }
+
+    /// A [`MemoryStore`] whose `flush` fails.
+    struct FailingFlush(MemoryStore);
+
+    impl SyncWritableStorageTraits for FailingFlush {
+        fn set(&self, key: &StoreKey, value: CowBytes<'_>) -> Result<(), StorageError> {
+            SyncWritableStorageTraits::set(&self.0, key, value)
+        }
+        fn set_partial_many<'a>(
+            &'a self,
+            key: &StoreKey,
+            offset_values: OffsetBytesIterator<'a>,
+        ) -> Result<(), StorageError> {
+            SyncWritableStorageTraits::set_partial_many(&self.0, key, offset_values)
+        }
+        fn erase(&self, key: &StoreKey) -> Result<(), StorageError> {
+            SyncWritableStorageTraits::erase(&self.0, key)
+        }
+        fn erase_prefix(&self, prefix: &StorePrefix) -> Result<(), StorageError> {
+            SyncWritableStorageTraits::erase_prefix(&self.0, prefix)
+        }
+        fn supports_set_partial(&self) -> bool {
+            true
+        }
+        fn flush(&self) -> Result<(), StorageError> {
+            Err(StorageError::Other("store flush failed".to_string()))
+        }
+    }
+
+    /// A log writer that always fails.
+    struct FailingWriter;
+
+    impl Write for FailingWriter {
+        fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::other("log write failed"))
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn usage_log_flush_error_precedence() {
+        let failing_log = Arc::new(Mutex::new(FailingWriter));
+        let adapter = UsageLogStorageAdapter::new(
+            Arc::new(FailingFlush(MemoryStore::new())),
+            failing_log.clone(),
+            String::new,
+        );
+        // The store's error takes precedence over the logging error.
+        match SyncWritableStorageTraits::flush(&adapter) {
+            Err(StorageError::Other(message)) => assert_eq!(message, "store flush failed"),
+            result => panic!("expected the store flush error, got {result:?}"),
+        }
+
+        let adapter =
+            UsageLogStorageAdapter::new(Arc::new(MemoryStore::new()), failing_log, String::new);
+        assert!(SyncWritableStorageTraits::flush(&adapter).is_err());
     }
 }

@@ -6,6 +6,12 @@
 //!
 //! This crate includes an in-memory store implementation. See [`zarrs` storage support](https://docs.rs/zarrs/latest/zarrs/index.html#storage-support) for a list of stores that implement the `zarrs_storage` API.
 //!
+//! ## Durability
+//! A write that has returned is not necessarily durable (e.g. surviving a power failure).
+//! [`SyncWritableStorageTraits::flush`] and `AsyncWritableStorageTraits::flush` make the writes
+//! before them durable, so that writes can share the cost of synchronisation.
+//! See [implementing `flush`](SyncWritableStorageTraits#implementing-flush).
+//!
 //! ## Async stores
 //! With the `async` feature, implement the `Async*StorageTraits` with `#[maybe_send_sync::async_trait]`.
 //! This requires a direct dependency on [`maybe_send_sync`](https://docs.rs/maybe_send_sync) with the `async_trait` feature, under that name:

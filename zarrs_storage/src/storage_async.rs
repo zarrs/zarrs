@@ -156,6 +156,8 @@ pub async fn async_store_set_partial_many<T: AsyncReadableWritableStorageTraits>
 }
 
 /// Async writable storage traits.
+///
+/// See [implementing `flush`](crate::SyncWritableStorageTraits#implementing-flush).
 #[cfg_attr(feature = "async", maybe_send_sync::async_trait)]
 #[auto_impl(Arc)]
 pub trait AsyncWritableStorageTraits: MaybeSend + MaybeSync {
@@ -225,6 +227,18 @@ pub trait AsyncWritableStorageTraits: MaybeSend + MaybeSync {
     /// If this returns `true`, the store can efficiently handle `set_partial` and `set_partial_many` operations.
     /// If this returns `false`, partial sets will fall back to a full read and write operation.
     fn supports_set_partial(&self) -> bool;
+
+    /// Make the writes that have returned durable at the store's destination.
+    ///
+    /// The asynchronous counterpart of
+    /// [`SyncWritableStorageTraits::flush`](crate::SyncWritableStorageTraits::flush), with the same
+    /// contract.
+    /// See [implementing `flush`](crate::SyncWritableStorageTraits#implementing-flush).
+    ///
+    /// # Errors
+    /// Returns a [`StorageError`] if a write could not be made durable.
+    /// Writes since the last successful `flush` may then be lost.
+    async fn flush(&self) -> Result<(), StorageError>;
 }
 
 /// A supertrait of [`AsyncReadableStorageTraits`] and [`AsyncWritableStorageTraits`].
