@@ -163,6 +163,14 @@ doc-scrape-examples = true
 name = "sharded_array_write_read"
 required-features = ["filesystem", "ndarray"]
 
+[[example]]
+name = "data_type_optional"
+required-features = ["ndarray"]
+
+[[example]]
+name = "data_type_optional_nested"
+required-features = ["ndarray"]
+
 [[bench]]
 name = "array_subset"
 harness = false
@@ -174,6 +182,7 @@ harness = false
 [[bench]]
 name = "array_blosc"
 harness = false
+required-features = ["blosc"]
 
 [[bench]]
 name = "codecs"
@@ -213,3 +222,35 @@ required-features = ["zstd", "crc32c"]
 [[bench]]
 name = "sharded_partial_read_memory"
 harness = false
+
+[[test]]
+name = "array_ops"
+required-features = ["transpose"]
+
+[[test]]
+name = "array_subchunk_ops"
+required-features = ["transpose"]
+
+[[test]]
+name = "codec_encoded_element_indices"
+required-features = ["transpose"]
+
+[[test]]
+name = "codec_encoded_subset"
+required-features = ["transpose"]
+
+[[test]]
+name = "codec_subchunk_hierarchy"
+required-features = ["transpose"]
+
+[[test]]
+name = "local_subchunk_grid"
+required-features = ["transpose"]
+
+[[test]]
+name = "optional_codec"
+required-features = ["ndarray"]
+
+[[test]]
+name = "sharding_nondivisible"
+required-features = ["transpose"]
