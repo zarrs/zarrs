@@ -23,9 +23,13 @@ use zarrs::array::{
 };
 use zarrs::metadata::Configuration;
 use zarrs_codec::{
-    ArrayCodecTraits, ArrayToArrayCodecGeometryIdentityTraits, ArrayToArrayCodecGeometryTraits,
-    ChunkGridDecoded, ChunkGridDecodedRef, ChunkGridEncoded, ChunkGridEncodedRef, CodecError,
-    CodecSpecificOptions, PartialDecoderCapability, PartialEncoderCapability,
+    ArrayCodecTraits, ArrayToArrayCodecGeometryIdentityTraits, CodecError, CodecSpecificOptions,
+    PartialDecoderCapability, PartialEncoderCapability,
+};
+#[cfg(feature = "transpose")]
+use zarrs_codec::{
+    ArrayToArrayCodecGeometryTraits, ChunkGridDecoded, ChunkGridDecodedRef, ChunkGridEncoded,
+    ChunkGridEncodedRef,
 };
 use zarrs_plugin::ZarrVersion;
 
