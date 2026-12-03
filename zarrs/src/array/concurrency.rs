@@ -115,6 +115,28 @@ pub fn concurrency_chunks_and_codec(
     )
 }
 
+/// Calculate the chunk concurrency of a multi-chunk read whose chunks overlap I/O beyond compute.
+///
+/// `compute_outer` and `chunk_resources` are from [`concurrency_chunks_and_codec`] with `resources`.
+/// Return is (I/O chunk concurrency, `chunk_resources` with `resources.io_target()` split across it).
+#[cfg(feature = "async")]
+#[must_use]
+pub(crate) fn chunk_io_outer(
+    num_chunks: usize,
+    compute_outer: usize,
+    resources: &Resources,
+    chunk_resources: &Resources,
+) -> (usize, Resources) {
+    let (io_outer, inner_io) = match resources.io_target() {
+        0 => (num_chunks.max(1), 0),
+        target => {
+            let io_outer = compute_outer.max(num_chunks.min(target)).max(1);
+            (io_outer, (target / io_outer).max(1))
+        }
+    };
+    (io_outer, chunk_resources.clone().with_io_target(inner_io))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -140,6 +162,38 @@ mod tests {
         assert_eq!(outer, 9);
         assert_eq!(inner.compute_target(), 0);
         assert_eq!(inner.io_target(), 0);
+    }
+
+    #[cfg(feature = "async")]
+    #[test]
+    fn chunk_io_outer_splits_the_io_target() {
+        let resources = Resources::default()
+            .with_compute_target(4)
+            .with_io_target(32);
+        let codec = RecommendedConcurrency::new(1..4);
+        let (compute_outer, chunk) = concurrency_chunks_and_codec(256, 4, &resources, &codec);
+        assert_eq!(compute_outer, 4);
+        let (io_outer, io_chunk) = chunk_io_outer(256, compute_outer, &resources, &chunk);
+        assert_eq!(io_outer, 32);
+        assert_eq!(io_chunk.io_target(), 1);
+        assert_eq!(io_chunk.compute_target(), chunk.compute_target());
+
+        // Fewer chunks than the I/O target
+        let (io_outer, io_chunk) = chunk_io_outer(8, compute_outer, &resources, &chunk);
+        assert_eq!(io_outer, 8);
+        assert_eq!(io_chunk.io_target(), 4);
+
+        // An I/O target below the compute concurrency keeps the compute concurrency
+        let low_io = resources.clone().with_io_target(2);
+        let (io_outer, io_chunk) = chunk_io_outer(256, compute_outer, &low_io, &chunk);
+        assert_eq!(io_outer, compute_outer);
+        assert_eq!(io_chunk.io_target(), 1);
+
+        // An unconstrained I/O target runs every chunk concurrently
+        let unconstrained = resources.with_io_target(0);
+        let (io_outer, io_chunk) = chunk_io_outer(256, compute_outer, &unconstrained, &chunk);
+        assert_eq!(io_outer, 256);
+        assert_eq!(io_chunk.io_target(), 0);
     }
 
     #[test]

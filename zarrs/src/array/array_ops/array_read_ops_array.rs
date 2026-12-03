@@ -18,6 +18,8 @@ use zarrs_storage::{Bytes, ReadHints, StorageError};
 
 use super::super::ArrayIndices;
 use super::super::array_bytes_internal::{FixedDecodeBuffers, merge_chunks};
+#[cfg(feature = "async")]
+use super::super::concurrency::chunk_io_outer;
 use super::super::concurrency::concurrency_chunks_and_codec;
 #[cfg(feature = "async")]
 use super::array_read_ops_common::{AsyncRetrieveInto, async_retrieve_multi_chunk_fixed_into};
@@ -794,7 +796,7 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits + 'static> Array<TStorage> {
 
                 // Calculate chunk/codec concurrency
                 let codec_concurrency = recommended_codec_concurrency(self, &chunk_shape)?;
-                let (chunk_concurrent_limit, resources) = concurrency_chunks_and_codec(
+                let (chunk_concurrent_limit, chunk_resources) = concurrency_chunks_and_codec(
                     num_chunks,
                     self.chunk_concurrent_minimum,
                     resources,
@@ -813,7 +815,7 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits + 'static> Array<TStorage> {
                                 buffers,
                                 chunk_concurrent_limit,
                                 options,
-                                &resources,
+                                &chunk_resources,
                             )?
                         } else {
                             self.retrieve_multi_chunk_variable(
@@ -822,11 +824,19 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits + 'static> Array<TStorage> {
                                 array_subset_shape,
                                 chunk_concurrent_limit,
                                 options,
-                                &resources,
+                                &chunk_resources,
                             )?
                         }
                     },
                     async => {
+                        // Async chunk futures poll on one task and offload heavy decodes, so their
+                        // concurrency follows the I/O target rather than compute.
+                        let (chunk_concurrent_limit, resources) = chunk_io_outer(
+                            num_chunks,
+                            chunk_concurrent_limit,
+                            resources,
+                            &chunk_resources,
+                        );
                         let owned_result = if self.should_offload_fixed_work(
                             array_subset.num_elements(),
                             &chunk_shape,
@@ -1601,11 +1611,17 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits + 'static> Array<TStorage> {
             _ => {
                 let chunk_shape = self.chunk_shape(chunks.start())?;
                 let codec_concurrency = recommended_codec_concurrency(self, &chunk_shape)?;
-                let (chunk_concurrent_limit, resources) = concurrency_chunks_and_codec(
+                let (chunk_concurrent_limit, chunk_resources) = concurrency_chunks_and_codec(
                     num_chunks,
                     self.chunk_concurrent_minimum,
                     resources,
                     &codec_concurrency,
+                );
+                let (chunk_concurrent_limit, resources) = chunk_io_outer(
+                    num_chunks,
+                    chunk_concurrent_limit,
+                    resources,
+                    &chunk_resources,
                 );
                 self.async_retrieve_multi_chunk_fixed_owned(
                     array_subset,
