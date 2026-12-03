@@ -26,7 +26,7 @@ use std::fs::OpenOptions;
 use std::io::Write;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 #[cfg(target_os = "linux")]
 use direct_io::{MetadataExt, OpenOptionsExt, O_DIRECT};
@@ -109,6 +109,17 @@ struct CachedFile {
     size: u64,
 }
 
+/// A least-recently-used cache of open file handles.
+type HandleCache = Mutex<LruCache<StoreKey, Arc<CachedFile>>>;
+
+/// Lock the file handle cache, recovering it if a thread panicked while holding the lock.
+///
+/// Each cache operation is a single call on the locked cache, so the cache is consistent even if
+/// the lock is poisoned.
+fn lock_handle_cache(cache: &HandleCache) -> MutexGuard<'_, LruCache<StoreKey, Arc<CachedFile>>> {
+    cache.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// A synchronous file system store.
 ///
 /// See <https://zarr-specs.readthedocs.io/en/latest/v3/stores/filesystem/index.html>.
@@ -134,7 +145,7 @@ pub struct SyncFilesystemStore {
 struct StoreInner {
     base_path: PathBuf,
     options: FilesystemStoreOptions,
-    handle_cache: Option<Mutex<LruCache<StoreKey, Arc<CachedFile>>>>,
+    handle_cache: Option<HandleCache>,
 }
 
 /// Alias for [`SyncFilesystemStore`].
@@ -226,7 +237,7 @@ impl SyncFilesystemStore {
     /// until it is evicted.
     fn open_or_cached(&self, key: &StoreKey) -> Result<Option<Arc<CachedFile>>, StorageError> {
         if let Some(cache) = &self.inner.handle_cache {
-            if let Some(handle) = cache.lock().unwrap().get(key) {
+            if let Some(handle) = lock_handle_cache(cache).get(key) {
                 return Ok(Some(handle.clone()));
             }
         }
@@ -245,7 +256,7 @@ impl SyncFilesystemStore {
         let handle = Arc::new(CachedFile { file, size });
 
         if let Some(cache) = &self.inner.handle_cache {
-            cache.lock().unwrap().put(key.clone(), handle.clone());
+            lock_handle_cache(cache).put(key.clone(), handle.clone());
         }
         Ok(Some(handle))
     }
@@ -255,14 +266,14 @@ impl SyncFilesystemStore {
     /// Must be called before mutating the file for `key`.
     fn invalidate_handle(&self, key: &StoreKey) {
         if let Some(cache) = &self.inner.handle_cache {
-            cache.lock().unwrap().pop(key);
+            lock_handle_cache(cache).pop(key);
         }
     }
 
     /// Invalidate all cached file handles.
     fn invalidate_all_handles(&self) {
         if let Some(cache) = &self.inner.handle_cache {
-            cache.lock().unwrap().clear();
+            lock_handle_cache(cache).clear();
         }
     }
 
@@ -697,4 +708,43 @@ pub enum FilesystemStoreCreateError {
     /// The path is not valid on this system.
     #[error("base path {0} is not valid")]
     InvalidBasePath(PathBuf),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn poisoned_handle_cache_lock_is_recovered() {
+        let path = tempfile::TempDir::new().unwrap();
+        let mut options = FilesystemStoreOptions::default();
+        options.file_handle_cache_size(2);
+        let store = SyncFilesystemStore::new_with_options(path.path(), options).unwrap();
+        let key = StoreKey::new("a").unwrap();
+        store.set(&key, vec![1, 2].into()).unwrap();
+        store
+            .get_partial(&key, ByteRange::FromStart(0, None))
+            .unwrap();
+
+        let cache = store.inner.handle_cache.as_ref().unwrap();
+        std::thread::scope(|scope| {
+            let poisoner = scope.spawn(|| {
+                let _guard = cache.lock().unwrap();
+                panic!("poison the handle cache lock");
+            });
+            assert!(poisoner.join().is_err());
+        });
+        assert!(cache.is_poisoned());
+
+        store.set(&key, vec![3].into()).unwrap();
+        assert_eq!(store.get(&key).unwrap().unwrap(), vec![3]);
+        assert_eq!(
+            store
+                .get_partial(&key, ByteRange::FromStart(0, None))
+                .unwrap()
+                .unwrap(),
+            vec![3]
+        );
+        store.erase_prefix(&StorePrefix::root()).unwrap();
+    }
 }

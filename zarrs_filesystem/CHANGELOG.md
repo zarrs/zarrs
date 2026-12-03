@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - `SyncFilesystemStore::get_partial_many` returns an `InvalidByteRangeError` for a byte range beyond the end of the file, rather than allocating the requested length or reading from the start of the file (`Suffix`)
   - With direct I/O, such a byte range no longer panics or reads pages beyond the end of the file
+- `SyncFilesystemStore` recovers its file handle cache after a thread panics while holding the cache lock, rather than panicking on every later read and write
 
 ## [0.3.14](https://github.com/zarrs/zarrs/releases/tag/zarrs_filesystem-v0.3.14) - 2026-10-13
 
