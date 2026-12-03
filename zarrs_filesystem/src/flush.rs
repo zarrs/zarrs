@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
+#[cfg(target_os = "linux")]
+use crate::existing_ancestor;
 use crate::{dir_or_current, ignore_not_found, sync_dir, WriteDurability};
 
 /// What a flush must synchronise, given the [`WriteDurability`].
@@ -80,13 +82,8 @@ impl FlushState {
             if dir.get().is_none() {
                 // The base path may not exist yet; any existing ancestor is on the same filesystem
                 // unless the base path becomes a mount point.
-                let existing = base_path
-                    .ancestors()
-                    .map(dir_or_current)
-                    .find(|path| path.exists())
-                    .unwrap_or(Path::new("."));
                 // A concurrent write may have opened it first; either file will do.
-                let _ = dir.set(File::open(existing)?);
+                let _ = dir.set(File::open(existing_ancestor(base_path))?);
             }
         }
         Ok(())

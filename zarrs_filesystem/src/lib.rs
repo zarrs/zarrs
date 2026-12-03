@@ -138,6 +138,14 @@ pub(crate) fn ignore_not_found(result: std::io::Result<()>) -> std::io::Result<(
     }
 }
 
+/// The nearest existing ancestor of `path`, including `path` itself, or else the current directory.
+fn existing_ancestor(path: &Path) -> &Path {
+    path.ancestors()
+        .map(dir_or_current)
+        .find(|dir| dir.exists())
+        .unwrap_or(Path::new("."))
+}
+
 #[cfg(unix)]
 fn sync_dir(dir: &Path) -> std::io::Result<()> {
     std::fs::File::open(dir_or_current(dir))?.sync_all()
@@ -162,18 +170,10 @@ pub(crate) fn create_parent_dirs(path: &Path, flush: &FlushState) -> std::io::Re
     if parent.exists() {
         return Ok(());
     }
-    let existing_ancestor = flush
-        .records_dirs()
-        .then(|| {
-            parent
-                .ancestors()
-                .skip(1)
-                .find(|dir| dir_or_current(dir).exists())
-        })
-        .flatten();
+    let existing_ancestor = flush.records_dirs().then(|| existing_ancestor(parent));
     std::fs::create_dir_all(parent)?;
     if let Some(existing_ancestor) = existing_ancestor {
-        for dir in parent.ancestors().skip(1) {
+        for dir in parent.ancestors().skip(1).map(dir_or_current) {
             flush.dir_changed(dir)?;
             if dir == existing_ancestor {
                 break;
