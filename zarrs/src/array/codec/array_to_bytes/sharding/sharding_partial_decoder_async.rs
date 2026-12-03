@@ -313,6 +313,7 @@ async fn get_subchunk_partial_decoder<T: AsyncBytesPartialDecoderTraits + ?Sized
     byte_offset: ByteOffset,
     byte_length: ByteLength,
 ) -> Result<Arc<dyn AsyncArrayPartialDecoderTraits>, CodecError> {
+    super::validate_subchunk_encoded_size(inner_codecs, subchunk_shape, byte_length)?;
     inner_codecs
         .clone()
         .async_partial_decoder(
@@ -328,10 +329,7 @@ async fn get_subchunk_partial_decoder<T: AsyncBytesPartialDecoderTraits + ?Sized
         .await
         .map_err(|err| {
             if let CodecError::InvalidByteRangeError(_) = err {
-                CodecError::Other(
-                    "The shard index references out-of-bounds bytes. The chunk may be corrupted."
-                        .to_string(),
-                )
+                super::shard_index_out_of_bounds()
             } else {
                 err
             }

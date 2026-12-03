@@ -91,6 +91,7 @@ pub use sharding_partial_decoder_sync::ShardingPartialDecoder;
 use rayon::iter::{IntoParallelIterator, ParallelIterator};
 use std::collections::{BTreeMap, HashSet};
 use std::num::NonZeroU64;
+use std::ops::Range;
 use std::sync::Arc;
 use zarrs_chunk_grid::{ChunkGridTraits, IndexerIterator};
 use zarrs_codec::{ArrayBytesMask, ComputeResources, CowBytes};
@@ -222,10 +223,14 @@ fn compute_index_encoded_size(
     }
 }
 
+/// Decode and validate a shard index.
+///
+/// Returns an error if a subchunk span overflows or overlaps the shard index at the start of the shard.
 fn decode_shard_index(
     encoded_shard_index: &[u8],
     index_shape: &[NonZeroU64],
     index_codecs: &CodecChainBound,
+    index_location: ShardingIndexLocation,
     options: &CodecOptions,
     resources: &ComputeResources,
 ) -> Result<Vec<u64>, CodecError> {
@@ -237,12 +242,28 @@ fn decode_shard_index(
         resources,
     )?;
     let decoded_shard_index = decoded_shard_index.into_fixed()?;
-    Ok(decoded_shard_index
+    let shard_index: Vec<u64> = decoded_shard_index
         .as_chunks::<8>()
         .0
         .iter()
         .map(|v| u64::from_ne_bytes(*v))
-        .collect())
+        .collect();
+
+    // Validate the subchunk spans
+    let data_start = match index_location {
+        ShardingIndexLocation::Start => encoded_shard_index.len() as u64,
+        ShardingIndexLocation::End => 0,
+    };
+    // `end < u64::MAX` also rejects an entry with only one of its offset or size missing
+    let valid = |&[offset, size]: &[u64; 2]| {
+        (offset, size) == (u64::MAX, u64::MAX)
+            || (offset >= data_start && offset.checked_add(size).is_some_and(|end| end < u64::MAX))
+    };
+    if shard_index.as_chunks::<2>().0.iter().all(valid) {
+        Ok(shard_index)
+    } else {
+        Err(shard_index_out_of_bounds())
+    }
 }
 
 fn get_index_byte_range(
@@ -272,7 +293,7 @@ fn subchunk_byte_range(
         })?;
         let shard_index_idx = usize::try_from(shard_index_idx).unwrap();
         Ok(subchunk_offset_size(shard_index, shard_index_idx)
-            .map(|(offset, size)| ByteRange::new(offset..offset + size)))
+            .map(|(offset, size)| ByteRange::FromStart(offset, Some(size))))
     } else {
         Ok(None)
     }
@@ -281,6 +302,7 @@ fn subchunk_byte_range(
 /// Returns the byte offset and size of the subchunk at `subchunk_index` in a shard index.
 ///
 /// Returns [`None`] if the subchunk is empty.
+/// The span of a subchunk in a shard index from [`decode_shard_index`] does not overflow.
 fn subchunk_offset_size(shard_index: &[u64], subchunk_index: usize) -> Option<(u64, u64)> {
     let offset = shard_index[subchunk_index * 2];
     let size = shard_index[subchunk_index * 2 + 1];
@@ -289,6 +311,64 @@ fn subchunk_offset_size(shard_index: &[u64], subchunk_index: usize) -> Option<(u
     } else {
         Some((offset, size))
     }
+}
+
+/// A decoded shard index and the data region of its encoded shard.
+pub(crate) struct ShardIndex {
+    entries: Vec<u64>,
+    data_region: Range<usize>,
+}
+
+impl std::ops::Deref for ShardIndex {
+    type Target = [u64];
+
+    fn deref(&self) -> &[u64] {
+        &self.entries
+    }
+}
+
+impl ShardIndex {
+    /// Returns the byte range of the subchunk at `subchunk_index` in the encoded shard, or [`None`] if it is empty.
+    ///
+    /// # Errors
+    /// Returns an error if `subchunk_index` is out of bounds, or the subchunk is not within the shard data.
+    fn subchunk_range(&self, subchunk_index: usize) -> Result<Option<Range<usize>>, CodecError> {
+        let &[offset, size] = self
+            .entries
+            .as_chunks::<2>()
+            .0
+            .get(subchunk_index)
+            .ok_or_else(|| {
+                CodecError::from("subchunk index is out of bounds of the shard index")
+            })?;
+        if offset == u64::MAX && size == u64::MAX {
+            return Ok(None);
+        }
+        ByteRange::FromStart(offset, Some(size))
+            .checked_range_usize(self.data_region.end)
+            .filter(|range| range.start >= self.data_region.start)
+            .map(Some)
+            .ok_or_else(shard_index_out_of_bounds)
+    }
+}
+
+/// Check the encoded size of a subchunk in a shard index against the inner codecs.
+///
+/// Returns an error if the inner codecs have a fixed encoded size that differs from `size`.
+fn validate_subchunk_encoded_size(
+    inner_codecs: &CodecChainBound,
+    subchunk_shape: &[NonZeroU64],
+    size: u64,
+) -> Result<(), CodecError> {
+    if let BytesRepresentation::FixedSize(fixed_size) =
+        inner_codecs.encoded_representation(subchunk_shape)?
+        && fixed_size != size
+    {
+        return Err(CodecError::Other(format!(
+            "The shard index has an encoded subchunk of {size} bytes, but its encoded size is {fixed_size} bytes. The chunk may be corrupted."
+        )));
+    }
+    Ok(())
 }
 
 fn partial_decode_empty_shard<'a>(
@@ -605,7 +685,6 @@ fn subchunk_updates<'a>(
     }
 }
 
-/// An encoded subchunk in a corrupt shard index exceeds the maximum shard size.
 /// Return the indices and byte ranges of the stored subchunks of a shard that are not in `updated_subchunks`.
 fn retained_subchunks<T>(
     shard_index: &[u64],
@@ -626,8 +705,14 @@ fn missing_retained_subchunks() -> CodecError {
     CodecError::from("the shard is missing but its index references stored subchunks")
 }
 
+/// An encoded subchunk in a corrupt shard index exceeds the maximum shard size.
 fn invalid_shard_index() -> CodecError {
     CodecError::from("the shard index has an encoded subchunk beyond the maximum shard size")
+}
+
+/// The shard index references bytes outside of the encoded subchunks of a shard.
+fn shard_index_out_of_bounds() -> CodecError {
+    CodecError::from("The shard index references out-of-bounds bytes. The chunk may be corrupted.")
 }
 
 fn get_concurrent_target_and_resources(
@@ -675,6 +760,7 @@ fn decode_shard_index_partial_decoder(
             &encoded_shard_index,
             &index_shape,
             index_codecs,
+            index_location,
             options,
             resources.compute(),
         )?),
@@ -704,6 +790,7 @@ async fn decode_shard_index_async_partial_decoder(
             &encoded_shard_index,
             &index_shape,
             index_codecs,
+            index_location,
             options,
             resources.compute(),
         )?),
@@ -723,6 +810,89 @@ mod tests {
     use zarrs_codec::{
         BytesToBytesCodecTraits, CodecSpecificOptions, UnboundArrayToBytesCodecTraits,
     };
+
+    /// Decode a shard index with a single entry, without index codecs.
+    fn decode_single_entry_shard_index(
+        location: ShardingIndexLocation,
+        offset: u64,
+        size: u64,
+    ) -> Result<Vec<u64>, CodecError> {
+        let codec =
+            ShardingCodecBuilder::new(vec![NonZeroU64::new(1).unwrap()], &data_type::uint16())
+                .index_bytes_to_bytes_codecs(vec![])
+                .build();
+        let index_codecs = codec
+            .index_codecs
+            .with_context(
+                data_type::uint64(),
+                Some(FillValue::from(u64::MAX)),
+                &CodecSpecificOptions::default(),
+            )
+            .unwrap();
+        let encoded: Vec<u8> = [offset, size]
+            .into_iter()
+            .flat_map(u64::to_le_bytes)
+            .collect();
+        decode_shard_index(
+            &encoded,
+            &[NonZeroU64::new(1).unwrap(), NonZeroU64::new(2).unwrap()],
+            &index_codecs,
+            location,
+            &CodecOptions::default(),
+            &ComputeResources::default(),
+        )
+    }
+
+    #[test]
+    fn decode_shard_index_validates_spans() {
+        use ShardingIndexLocation::{End, Start};
+        const INDEX_SIZE: u64 = size_of::<[u64; 2]>() as u64;
+        for (location, offset, size, valid) in [
+            (Start, u64::MAX, u64::MAX, true),
+            (End, u64::MAX, u64::MAX, true),
+            (End, 0, 0, true),
+            (Start, INDEX_SIZE, 0, true),
+            // Partially empty
+            (Start, u64::MAX, 0, false),
+            (End, u64::MAX, 0, false),
+            (End, 0, u64::MAX, false),
+            // Overflowing
+            (End, u64::MAX - 1, 2, false),
+            // In a leading index
+            (Start, 0, 0, false),
+        ] {
+            assert_eq!(
+                decode_single_entry_shard_index(location, offset, size).is_ok(),
+                valid,
+                "{location:?} ({offset}, {size})"
+            );
+        }
+    }
+
+    #[test]
+    fn shard_index_subchunk_range_within_data_region() {
+        let range = |offset, size| {
+            let shard_index = ShardIndex {
+                entries: vec![offset, size],
+                data_region: 8..16,
+            };
+            shard_index.subchunk_range(0)
+        };
+        assert_eq!(range(u64::MAX, u64::MAX).unwrap(), None);
+        assert_eq!(range(8, 8).unwrap(), Some(8..16));
+        assert_eq!(range(10, 0).unwrap(), Some(10..10));
+        assert_eq!(range(16, 0).unwrap(), Some(16..16));
+        // Into the index
+        assert!(range(7, 1).is_err());
+        assert!(range(0, 0).is_err());
+        // Beyond the shard
+        assert!(range(16, 1).is_err());
+        assert!(range(17, 0).is_err());
+        // Half-missing or overflowing
+        assert!(range(u64::MAX, 0).is_err());
+        assert!(range(8, u64::MAX).is_err());
+        assert!(range(u64::MAX - 1, 2).is_err());
+    }
 
     fn get_concurrent_target(parallel: bool) -> usize {
         if parallel {
@@ -920,7 +1090,7 @@ mod tests {
                 assert_eq!(index.iter().filter(|e| **e != u64::MAX).count(), 6);
                 assert_subchunk_write_order(&index, subchunk_write_order, &grid_shape);
             }
-            FillValueAmount::All => assert_eq!(index, vec![u64::MAX; 8 * 8 * 8 * 2]),
+            FillValueAmount::All => assert_eq!(index[..], [u64::MAX; 8 * 8 * 8 * 2]),
         }
     }
 
