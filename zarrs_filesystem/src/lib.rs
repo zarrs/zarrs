@@ -13,9 +13,8 @@ use walkdir::WalkDir;
 use zarrs_storage::byte_range::{ByteRange, ByteRangeIterator, InvalidByteRangeError};
 use zarrs_storage::{
     Bytes, CowBytes, MaybeBytes, OffsetBytesIterator, StorageError, StoreKey, StoreKeyError,
-    StoreKeys, StoreKeysPrefixes, StorePrefix, StorePrefixes, SyncAtomicRenameStorageTraits,
-    SyncListableStorageTraits, SyncMaybeBytesIterator, SyncReadableStorageTraits,
-    SyncWritableStorageTraits,
+    StoreKeys, StoreKeysPrefixes, StorePrefix, StorePrefixes, SyncListableStorageTraits,
+    SyncMaybeBytesIterator, SyncReadableStorageTraits, SyncWritableStorageTraits,
 };
 
 #[cfg(target_os = "linux")]
@@ -765,27 +764,7 @@ impl SyncWritableStorageTraits for SyncFilesystemStore {
     }
 }
 
-impl SyncAtomicRenameStorageTraits for SyncFilesystemStore {
-    fn rename(&self, source: &StoreKey, destination: &StoreKey) -> Result<(), StorageError> {
-        if source == destination {
-            return Ok(());
-        }
-
-        // The filesystem rename supplies atomicity of the path replacement itself, including across
-        // processes. The handle cache is invalidated first so that a later read opens the renamed
-        // file; a read of either key already in flight may still cache the pre-rename file, which
-        // is why a read must not overlap a rename (see `open_or_cached`).
-        self.invalidate_handle(source);
-        self.invalidate_handle(destination);
-
-        let source_path = self.key_to_fspath(source);
-        let destination_path = self.key_to_fspath(destination);
-        std::fs::rename(source_path, destination_path)?;
-        Ok(())
-    }
-}
-
-/// The total size of the value files under `dir`, with one `stat` per file.
+/// The total size of the files under `dir`.
 fn size_of_files(dir: &Path) -> u64 {
     WalkDir::new(dir)
         .into_iter()

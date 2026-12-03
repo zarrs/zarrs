@@ -20,6 +20,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `SyncFilesystemStore` implements `get_partial` directly, rather than through `get_partial_many`
 - Bump `itertools` to 0.15.0 and `lru` to 0.19.0
 
+### Removed
+- **Breaking**: Remove the `AtomicRenameStorageTraits` implementation on `SyncFilesystemStore` (superseded by built-in atomic writes)
+
 ### Fixed
 - Fix a panic in `size` when a file disappears during traversal
 - `SyncFilesystemStore::get_partial_many` returns an `InvalidByteRangeError` for a byte range beyond the end of the file, rather than allocating the requested length or reading from the start of the file (`Suffix`)
