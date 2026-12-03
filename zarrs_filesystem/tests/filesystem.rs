@@ -625,6 +625,70 @@ fn filesystem_atomic_write() -> Result<(), Box<dyn Error>> {
 
 #[test]
 #[cfg_attr(miri, ignore)]
+fn filesystem_atomic_partial_writes() -> Result<(), Box<dyn Error>> {
+    let (path, store) = store_with(|o| {
+        o.write_atomicity(WriteAtomicity::All)
+            .file_handle_cache_size(16)
+    })?;
+    zarrs_storage::store_test::store_write(&store)?;
+    zarrs_storage::store_test::store_read(&store)?;
+    zarrs_storage::store_test::store_list(&store)?;
+    zarrs_storage::store_test::store_list_size(&store)?;
+
+    let key: StoreKey = "partial/key".try_into()?;
+    let offset_values = |values: [(u64, &'static [u8]); 2]| {
+        Box::new(
+            values
+                .map(|(offset, value)| (offset, Bytes::from_static(value).into()))
+                .into_iter(),
+        )
+    };
+
+    // A missing key is created, with a zero-filled gap
+    store.set_partial_many(&key, offset_values([(0, b"ab"), (4, b"ef")]))?;
+    assert_eq!(store.get(&key)?.unwrap(), Bytes::from_static(b"ab\0\0ef"));
+
+    // Existing bytes are kept, and the value can grow; the cached handle is not served after
+    assert_eq!(
+        store
+            .get_partial(
+                &key,
+                zarrs_storage::byte_range::ByteRange::FromStart(0, Some(2))
+            )?
+            .unwrap(),
+        Bytes::from_static(b"ab")
+    );
+    let inode = std::fs::metadata(store.key_to_fspath(&key))?;
+    store.set_partial_many(&key, offset_values([(2, b"cd"), (6, b"gh")]))?;
+    assert_eq!(store.get(&key)?.unwrap(), Bytes::from_static(b"abcdefgh"));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let renamed = std::fs::metadata(store.key_to_fspath(&key))?;
+        assert_ne!(
+            inode.ino(),
+            renamed.ino(),
+            "the value is replaced, not patched in place"
+        );
+    }
+    #[cfg(not(unix))]
+    let _ = inode;
+
+    // A failed write leaves the value and no staging file
+    let dir_key: StoreKey = "partial/dir".try_into()?;
+    std::fs::create_dir(store.key_to_fspath(&dir_key))?;
+    assert!(store
+        .set_partial_many(&dir_key, offset_values([(0, b"a"), (1, b"b")]))
+        .is_err());
+    assert_eq!(store.get(&key)?.unwrap(), Bytes::from_static(b"abcdefgh"));
+    assert!(files_on_disk(&path.path().join("partial"))
+        .iter()
+        .all(|name| !name.ends_with(".zarrs.tmp")));
+    Ok(())
+}
+
+#[test]
+#[cfg_attr(miri, ignore)]
 fn filesystem_atomic_write_long_file_name() -> Result<(), Box<dyn Error>> {
     // The staging file name must still fit in a 255-byte file name.
     let path = tempfile::TempDir::new()?;

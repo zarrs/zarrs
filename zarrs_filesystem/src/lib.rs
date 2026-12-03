@@ -176,6 +176,10 @@ pub enum WriteAtomicity {
     /// non-atomic, so they cost only the bytes written.
     #[default]
     WholeValues,
+    /// Replace whole values and partial writes atomically.
+    /// Each partial write stages a copy of the existing value and updates that copy before
+    /// replacing the original.
+    All,
 }
 
 /// Options for use with [`SyncFilesystemStore`]
@@ -492,6 +496,10 @@ impl SyncFilesystemStore {
         key: &StoreKey,
         offset_values: OffsetBytesIterator<'_>,
     ) -> Result<(), StorageError> {
+        if self.inner.options.write_atomicity == WriteAtomicity::All {
+            return self.set_partial_staged(key, offset_values);
+        }
+
         self.invalidate_handle(key);
 
         let write_sync = self.inner.options.write_sync;
@@ -512,6 +520,29 @@ impl SyncFilesystemStore {
         write_sync.sync_parent_dir(&key_path)?;
 
         Ok(())
+    }
+
+    /// Copy the value to a staging file, write each value at its offset, and rename it into place.
+    ///
+    /// `std::io::copy` between files uses `copy_file_range` on Linux.
+    fn set_partial_staged(
+        &self,
+        key: &StoreKey,
+        offset_values: OffsetBytesIterator<'_>,
+    ) -> Result<(), StorageError> {
+        let mut staging = StagingFile::create(self, key, &mut OpenOptions::new())?;
+        match std::fs::File::open(staging.key_path()) {
+            Ok(mut value) => {
+                std::io::copy(&mut value, staging.file_mut())?;
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(err.into()),
+        }
+        let file = staging.file_mut();
+        for (offset, value) in offset_values {
+            file.write_all_at(offset, &value)?;
+        }
+        staging.commit()
     }
 
     #[cfg(target_os = "linux")]
