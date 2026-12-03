@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Add `PerformanceMetricsStorageAdapter::size_queries`, the number of key size requests
 - Move `NodeName`, `NodeNameError`, `NodePath`, and `NodePathError` from `zarrs` into `zarrs_storage`
 - **Breaking**: Writable storage implementations must provide `flush`, a durability barrier for completed writes. See the [implementer contract](https://docs.rs/zarrs_storage/latest/zarrs_storage/trait.SyncWritableStorageTraits.html#implementing-flush).
+- Add `DeferredWriteStorageAdapter`. Reads see staged writes immediately, and `flush` applies them to the target store.
 
 ### Changed
 - **Breaking**: Re-export `MaybeSend` and `MaybeSync` from the `maybe_send_sync` crate

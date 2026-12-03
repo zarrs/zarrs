@@ -4,8 +4,8 @@ use auto_impl::auto_impl;
 
 use super::byte_range::{ByteRange, ByteRangeIterator};
 use super::{
-    MaybeBytes, MaybeSend, MaybeSync, OffsetBytesIterator, StorageError, StoreKey, StoreKeys,
-    StoreKeysPrefixes, StorePrefix, StorePrefixes, SyncMaybeBytesIterator,
+    Bytes, MaybeBytes, MaybeSend, MaybeSync, OffsetBytesIterator, StorageError, StoreKey,
+    StoreKeys, StoreKeysPrefixes, StorePrefix, StorePrefixes, SyncMaybeBytesIterator,
 };
 use crate::CowBytes;
 
@@ -122,21 +122,36 @@ pub fn store_set_partial_many<T: SyncReadableWritableStorageTraits>(
     key: &StoreKey,
     offset_values: OffsetBytesIterator,
 ) -> Result<(), StorageError> {
-    // Read the store key
-    let bytes_out = store.get(key)?.unwrap_or_default();
-    let mut bytes_out: bytes::BytesMut = bytes_out.into();
+    let value = store.get(key)?.unwrap_or_default();
+    store.set(key, apply_offset_values(value, offset_values)?.into())
+}
 
-    // Update the store key
-    for (offset, value) in offset_values {
-        let offset = usize::try_from(offset).unwrap();
-        if bytes_out.len() < offset + value.len() {
-            bytes_out.resize(offset + value.len(), 0);
+/// Write each value of `offset_values` at its offset in `value`, which grows (zero-filled) when a
+/// value ends beyond it.
+pub(crate) fn apply_offset_values(
+    value: Bytes,
+    offset_values: OffsetBytesIterator<'_>,
+) -> Result<Bytes, StorageError> {
+    let mut value = bytes::BytesMut::from(value);
+    for (offset, bytes) in offset_values {
+        let range = usize::try_from(offset)
+            .ok()
+            .and_then(|start| Some(start..start.checked_add(bytes.len())?))
+            .ok_or_else(|| {
+                StorageError::Other(format!(
+                    "a value of {} bytes at offset {offset} ends beyond the address space",
+                    bytes.len()
+                ))
+            })?;
+        if value.len() < range.end {
+            value.resize(range.end, 0);
         }
-        bytes_out[offset..offset + value.len()].copy_from_slice(&value);
+        value
+            .get_mut(range)
+            .expect("value was resized to hold the range")
+            .copy_from_slice(&bytes);
     }
-
-    // Write the store key
-    store.set(key, bytes_out.into())
+    Ok(value.freeze())
 }
 
 /// Writable storage traits.
@@ -149,7 +164,9 @@ pub fn store_set_partial_many<T: SyncReadableWritableStorageTraits>(
 /// **Make writes durable:**
 /// - Stores that acknowledge a write before it is durable, e.g. `zarrs_filesystem`'s
 ///   `FilesystemStore` with `WriteSync::Deferred` or `WriteSync::Data`.
-/// - Stores that buffer or defer writes, e.g. a write-back cache or a zip writer.
+/// - Stores that buffer or defer writes, e.g.
+///   [`DeferredWriteStorageAdapter`](crate::storage_adapter::deferred_write::DeferredWriteStorageAdapter),
+///   a write-back cache, or a zip writer.
 ///
 /// **Forward:**
 /// - Every adapter or storage transformer that wraps another store.

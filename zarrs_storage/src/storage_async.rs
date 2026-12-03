@@ -1,7 +1,6 @@
 use std::sync::Arc;
 
 use auto_impl::auto_impl;
-use bytes::BytesMut;
 use futures::StreamExt;
 
 use super::byte_range::ByteRangeIterator;
@@ -10,6 +9,7 @@ use super::{
     StorePrefixes,
 };
 use crate::byte_range::ByteRange;
+use crate::storage_sync::apply_offset_values;
 use crate::{AsyncMaybeBytesIterator, CowBytes, MaybeBytes, OffsetBytesIterator};
 
 /// Async readable storage traits.
@@ -138,21 +138,10 @@ pub async fn async_store_set_partial_many<T: AsyncReadableWritableStorageTraits>
     key: &StoreKey,
     offset_values: OffsetBytesIterator<'_>,
 ) -> Result<(), StorageError> {
-    // Read the store key
-    let bytes_out = store.get(key).await?.unwrap_or_default();
-    let mut bytes_out: BytesMut = bytes_out.into();
-
-    // Update the store key
-    for (offset, value) in offset_values {
-        let offset = usize::try_from(offset).unwrap();
-        if bytes_out.len() < offset + value.len() {
-            bytes_out.resize(offset + value.len(), 0);
-        }
-        bytes_out[offset..offset + value.len()].copy_from_slice(&value);
-    }
-
-    // Write the store key
-    store.set(key, bytes_out.into()).await
+    let value = store.get(key).await?.unwrap_or_default();
+    store
+        .set(key, apply_offset_values(value, offset_values)?.into())
+        .await
 }
 
 /// Async writable storage traits.
