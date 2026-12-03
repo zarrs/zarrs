@@ -3,10 +3,10 @@
 use std::error::Error;
 use std::sync::Arc;
 
-use zarrs_filesystem::{FilesystemStoreOptions, SyncFilesystemStore};
+use zarrs_filesystem::{FilesystemStoreOptions, SyncFilesystemStore, WriteSync};
 use zarrs_storage::storage_adapter::atomic_write::AtomicWriteStorageAdapter;
 use zarrs_storage::{
-    Bytes, StoreKey, SyncListableStorageTraits, SyncReadableStorageTraits,
+    Bytes, StoreKey, StorePrefix, SyncListableStorageTraits, SyncReadableStorageTraits,
     SyncWritableStorageTraits,
 };
 
@@ -56,6 +56,41 @@ fn filesystem() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+#[cfg(unix)]
+#[test]
+#[cfg_attr(miri, ignore)]
+fn filesystem_durable_erase_syncs_directory() -> Result<(), Box<dyn Error>> {
+    use std::os::unix::fs::PermissionsExt;
+
+    // SAFETY: geteuid has no preconditions.
+    if unsafe { libc::geteuid() } == 0 {
+        return Ok(()); // root ignores directory permissions
+    }
+
+    // A write-only directory permits unlinking entries but not opening it to synchronise it, so
+    // an erase fails only if it synchronises the directory.
+    let check = |write_sync: WriteSync| -> Result<bool, Box<dyn Error>> {
+        let (path, store) = store_with(|o| o.write_sync(write_sync))?;
+        let key: StoreKey = "a/b".try_into()?;
+        let prefix: StorePrefix = "a/c/".try_into()?;
+        store.set(&key, Bytes::from_static(b"b").into())?;
+        store.set(&"a/c/d".try_into()?, Bytes::from_static(b"d").into())?;
+        let dir = path.path().join("a");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o300))?;
+        let erase = store.erase(&key);
+        let erase_prefix = store.erase_prefix(&prefix);
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
+        assert_eq!(erase.is_err(), erase_prefix.is_err());
+        assert!(store.get(&key)?.is_none());
+        assert!(store.get(&"a/c/d".try_into()?)?.is_none());
+        Ok(erase.is_err())
+    };
+    assert!(check(WriteSync::Full)?);
+    assert!(!check(WriteSync::Data)?);
+    assert!(!check(WriteSync::Deferred)?);
+    Ok(())
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 #[cfg_attr(miri, ignore)]
@@ -81,24 +116,37 @@ fn filesystem_sync_errors() -> Result<(), Box<dyn Error>> {
     };
 
     for cache_size in [0, 16] {
-        let (_path, store) = store_with(|o| o.file_handle_cache_size(cache_size))?;
+        for write_sync in [WriteSync::Full, WriteSync::Data] {
+            let (_path, store) =
+                store_with(|o| o.file_handle_cache_size(cache_size).write_sync(write_sync))?;
+            let key: StoreKey = "null".try_into()?;
+            symlink("/dev/null", store.key_to_fspath(&key))?;
+
+            assert_sync_error(store.set(&key, Bytes::from_static(b"value").into()));
+            assert_sync_error(store.set(&key, Bytes::new().into()));
+
+            // Partial writes go to the key in place (no read of it first), so they reach
+            // /dev/null directly and must surface its sync error too.
+            let partial_key: StoreKey = "partial".try_into()?;
+            symlink("/dev/null", store.key_to_fspath(&partial_key))?;
+            let offset_values = [
+                (0, Bytes::from_static(b"first").into()),
+                (8, Bytes::from_static(b"last").into()),
+            ];
+            assert_sync_error(
+                store.set_partial_many(&partial_key, Box::new(offset_values.into_iter())),
+            );
+        }
+
+        // WriteSync::Deferred skips fsync/fdatasync, so writing to /dev/null succeeds.
+        let (_path, store) = store_with(|o| {
+            o.file_handle_cache_size(cache_size)
+                .write_sync(WriteSync::Deferred)
+        })?;
         let key: StoreKey = "null".try_into()?;
         symlink("/dev/null", store.key_to_fspath(&key))?;
-
-        assert_sync_error(store.set(&key, Bytes::from_static(b"value").into()));
-        assert_sync_error(store.set(&key, Bytes::new().into()));
-
-        // Partial writes go to the key in place (no read of it first), so they reach
-        // /dev/null directly and must surface its sync error too.
-        let partial_key: StoreKey = "partial".try_into()?;
-        symlink("/dev/null", store.key_to_fspath(&partial_key))?;
-        let offset_values = [
-            (0, Bytes::from_static(b"first").into()),
-            (8, Bytes::from_static(b"last").into()),
-        ];
-        assert_sync_error(
-            store.set_partial_many(&partial_key, Box::new(offset_values.into_iter())),
-        );
+        store.set(&key, Bytes::from_static(b"value").into())?;
+        store.set_partial(&key, 0, Bytes::from_static(b"part").into())?;
     }
     Ok(())
 }

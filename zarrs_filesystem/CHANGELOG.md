@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased](https://github.com/zarrs/zarrs/compare/zarrs_filesystem-v0.3.14...HEAD)
 
+### Added
+- Add `FilesystemStoreOptions::write_sync` (default `WriteSync::Full`)
+
 ### Changed
 - Rename `FilesystemStore` to `SyncFilesystemStore` and keep `FilesystemStore` as an alias
 - **Breaking**: Bump `zarrs_storage` to 0.5.0
