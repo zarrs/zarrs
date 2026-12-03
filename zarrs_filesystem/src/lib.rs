@@ -618,6 +618,17 @@ impl SyncAtomicRenameStorageTraits for SyncFilesystemStore {
     }
 }
 
+/// The total size of the files under `dir`, with one `stat` per file.
+fn size_of_files(dir: &Path) -> u64 {
+    WalkDir::new(dir)
+        .into_iter()
+        .filter_map(std::result::Result::ok)
+        .filter_map(|entry| std::fs::metadata(entry.path()).ok())
+        .filter(std::fs::Metadata::is_file)
+        .map(|metadata| metadata.len())
+        .sum()
+}
+
 impl SyncListableStorageTraits for SyncFilesystemStore {
     fn list(&self) -> Result<StoreKeys, StorageError> {
         Ok(WalkDir::new(&self.inner.base_path)
@@ -669,27 +680,11 @@ impl SyncListableStorageTraits for SyncFilesystemStore {
     }
 
     fn size(&self) -> Result<u64, StorageError> {
-        Ok(WalkDir::new(&self.inner.base_path)
-            .into_iter()
-            .filter_map(std::result::Result::ok)
-            .filter_map(|v| {
-                if v.path().is_file() {
-                    Some(std::fs::metadata(v.path()).unwrap().len())
-                } else {
-                    None
-                }
-            })
-            .sum())
+        Ok(size_of_files(&self.inner.base_path))
     }
 
     fn size_prefix(&self, prefix: &StorePrefix) -> Result<u64, StorageError> {
-        let mut size = 0;
-        for key in self.list_prefix(prefix)? {
-            if let Some(size_key) = self.size_key(&key)? {
-                size += size_key;
-            }
-        }
-        Ok(size)
+        Ok(size_of_files(&self.prefix_to_fs_path(prefix)))
     }
 }
 
