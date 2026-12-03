@@ -763,6 +763,48 @@ fn direct_io_multipart_unsupported() -> Result<(), Box<dyn Error>> {
 
 #[test]
 #[cfg_attr(miri, ignore)]
+fn deferred_write_multipart_staging() -> Result<(), Box<dyn Error>> {
+    use std::sync::Arc;
+    use zarrs_storage::storage_adapter::deferred_write::DeferredWriteStorageAdapter;
+    use zarrs_storage::store::MemoryStore;
+
+    let path = tempfile::TempDir::new()?;
+    let staging = Arc::new(SyncFilesystemStore::new(path.path())?.sorted());
+    let target = Arc::new(MemoryStore::new());
+    let adapter = DeferredWriteStorageAdapter::new(staging.clone(), target.clone());
+    zarrs_storage::store_test::store_multipart(&adapter)?;
+
+    let key: StoreKey = "k".try_into()?;
+    target.set(&key, Bytes::from_static(b"old").into())?;
+
+    // An unfinished or aborted multipart write leaves the existing value visible.
+    let mut writer = adapter.set_multipart(&key)?;
+    writer.write(Bytes::from_static(b"new").into())?;
+    assert_eq!(adapter.get(&key)?.unwrap().as_ref(), b"old");
+    writer.abort()?;
+    assert_eq!(adapter.get(&key)?.unwrap().as_ref(), b"old");
+
+    // An aborted multipart write after an erase leaves the key erased.
+    adapter.erase(&key)?;
+    let mut writer = adapter.set_multipart(&key)?;
+    writer.write(Bytes::from_static(b"new").into())?;
+    writer.abort()?;
+    assert!(adapter.get(&key)?.is_none());
+
+    let mut writer = adapter.set_multipart(&key)?;
+    writer.write(Bytes::from_static(b"new").into())?;
+    writer.finish()?;
+    assert_eq!(adapter.get(&key)?.unwrap().as_ref(), b"new");
+    assert_eq!(target.get(&key)?.unwrap().as_ref(), b"old");
+
+    adapter.flush()?;
+    assert_eq!(target.get(&key)?.unwrap().as_ref(), b"new");
+    assert!(staging.list()?.is_empty());
+    Ok(())
+}
+
+#[test]
+#[cfg_attr(miri, ignore)]
 fn filesystem_flush_all_modes() -> Result<(), Box<dyn Error>> {
     for durability in [
         WriteDurability::None,
