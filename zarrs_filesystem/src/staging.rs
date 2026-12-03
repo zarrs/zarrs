@@ -8,11 +8,7 @@ use std::sync::Arc;
 
 use zarrs_storage::{StorageError, StoreKey, WritePayload};
 
-use crate::flush::FlushState;
-use crate::{
-    create_parent_dirs, evict_handle, ignore_not_found, HandleCache, SyncFilesystemStore,
-    WriteDurability,
-};
+use crate::{create_parent_dirs, evict_handle, ignore_not_found, StoreInner, SyncFilesystemStore};
 
 /// The suffix of the temporary staging file used by atomic and multipart writes.
 pub(crate) const STAGING_SUFFIX: &str = ".zarrs.tmp";
@@ -81,10 +77,9 @@ pub(crate) struct StagingFile {
     file: File,
     path: StagingPath,
     key_path: PathBuf,
-    durability: WriteDurability,
-    /// The handle cache and key to evict on commit, if the cache is enabled.
-    evict: Option<(HandleCache, StoreKey)>,
-    flush: Arc<FlushState>,
+    store: Arc<StoreInner>,
+    /// The key to evict from the handle cache on commit, if the cache is enabled.
+    key: Option<StoreKey>,
 }
 
 /// The path of a staging file, unlinked on drop unless disarmed.
@@ -134,7 +129,7 @@ impl StagingFile {
         };
         let name = name.to_string_lossy();
         let name = &name[..name.floor_char_boundary(MAX_STAGING_NAME_PREFIX)];
-        create_parent_dirs(&key_path, &store.flush)?;
+        create_parent_dirs(&key_path, &store.inner.flush)?;
         let pid = std::process::id();
         loop {
             let counter = STAGING_COUNTER.fetch_add(1, Ordering::Relaxed);
@@ -145,12 +140,8 @@ impl StagingFile {
                         file,
                         path: StagingPath { path, armed: true },
                         key_path,
-                        durability: store.options.write_durability,
-                        evict: store
-                            .handle_cache
-                            .as_ref()
-                            .map(|cache| (Arc::clone(cache), key.clone())),
-                        flush: Arc::clone(&store.flush),
+                        store: Arc::clone(&store.inner),
+                        key: store.inner.handle_cache.as_ref().map(|_| key.clone()),
                     });
                 }
                 Err(err) if err.kind() == ErrorKind::AlreadyExists => {}
@@ -170,7 +161,7 @@ impl StagingFile {
     }
 
     /// Apply configured durability, atomically rename into place, invalidate any cached handle, and
-    /// synchronise the directory if [`WriteDurability::Durable`].
+    /// synchronise the directory if [`WriteDurability::Durable`](crate::WriteDurability::Durable).
     ///
     /// On failure, the staging file is unlinked.
     pub(crate) fn commit(self) -> Result<(), StorageError> {
@@ -178,20 +169,19 @@ impl StagingFile {
             file,
             path,
             key_path,
-            durability,
-            evict,
-            flush,
+            store,
+            key,
         } = self;
-        let synced = durability.sync_file(&file);
+        let synced = store.options.write_durability.sync_file(&file);
         drop(file);
         synced?;
         std::fs::rename(&path.path, &key_path)?;
         path.disarm();
         // Evict after the rename: a handle cached before it would keep serving the old file.
-        if let Some((cache, key)) = &evict {
+        if let (Some(cache), Some(key)) = (&store.handle_cache, &key) {
             evict_handle(cache, key);
         }
-        flush.file_written(&key_path)?;
+        store.flush.file_written(&key_path)?;
         Ok(())
     }
 
