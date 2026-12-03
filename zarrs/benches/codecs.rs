@@ -18,9 +18,13 @@ use criterion::{
 };
 #[cfg(feature = "zstd")]
 use zarrs::array::codec::ZstdCodec;
-use zarrs::array::codec::bytes_to_bytes::blosc::{BloscCompressor, BloscShuffleMode};
 use zarrs::array::codec::bytes_to_bytes::shuffle::ShuffleCodec;
-use zarrs::array::codec::{BloscCodec, BytesCodec, PackBitsCodec, ShardingCodecBuilder};
+#[cfg(feature = "blosc")]
+use zarrs::array::codec::{
+    BloscCodec,
+    bytes_to_bytes::blosc::{BloscCompressor, BloscShuffleMode},
+};
+use zarrs::array::codec::{BytesCodec, PackBitsCodec, ShardingCodecBuilder};
 use zarrs::array::{BytesRepresentation, Element, Endianness, data_type};
 use zarrs_codec::{BytesToBytesCodecTraits, CodecOptions, UnboundArrayToBytesCodecTraits};
 use zarrs_data_type::FillValue;
@@ -67,6 +71,10 @@ fn codec_bytes(c: &mut Criterion) {
     }
 }
 
+#[cfg(not(feature = "blosc"))]
+fn codec_blosc(_c: &mut Criterion) {}
+
+#[cfg(feature = "blosc")]
 fn codec_blosc(c: &mut Criterion) {
     let plot_config = PlotConfiguration::default().summary_scale(AxisScale::Logarithmic);
     let mut group = c.benchmark_group("codec_blosc");
