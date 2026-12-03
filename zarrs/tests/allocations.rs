@@ -11,7 +11,8 @@
 //! Rayon work uses the installed pool, and async operations use `block_on` on the same worker.
 //! These checks do not cover work offloaded to independent threads or pools, or native allocations
 //! that bypass Rust's global allocator. Revisit this assumption if a tested store or codec starts
-//! offloading work.
+//! offloading work. The synchronous I/O pool is disabled so storage latency on a loaded machine
+//! cannot move reads off the measured worker.
 //!
 //! Fill-value equality checks must allocate nothing. Other operations are checked against
 //! [`BASELINE`]. A copy of the 128 KiB data exceeds the byte tolerances, so they detect
@@ -30,6 +31,13 @@ use zarrs::array::{
 };
 use zarrs::storage::store::MemoryStore;
 use zarrs_codec::{ArrayToBytesCodecTraits, CodecOptions};
+
+/// Single-threaded resources with the synchronous I/O pool disabled (see the module docs).
+fn resources() -> Resources {
+    Resources::default()
+        .with_compute_target(1)
+        .with_sync_io_pool_threshold(None)
+}
 
 struct CountingAllocator;
 
@@ -227,11 +235,7 @@ fn array(
     }
     let array = builder.build(Arc::new(MemoryStore::new()), "/").unwrap();
     array
-        .store_array_subset(
-            &array.subset_all(),
-            data(),
-            &Resources::default().with_compute_target(1),
-        )
+        .store_array_subset(&array.subset_all(), data(), &resources())
         .unwrap();
     array
 }
@@ -346,7 +350,7 @@ fn retrieve_chunk_uncompressed() {
     let array = array(&SHAPE, false, None);
     measure_and_check("retrieve_chunk_uncompressed", &array, |array| {
         let bytes = array
-            .retrieve_chunk::<ArrayBytes>(&[0, 0], &Resources::default().with_compute_target(1))
+            .retrieve_chunk::<ArrayBytes>(&[0, 0], &resources())
             .unwrap();
         assert_eq!(bytes.size(), DECODED_BYTES);
     });
@@ -357,7 +361,7 @@ fn retrieve_chunk_zstd() {
     let array = array(&SHAPE, true, None);
     measure_and_check("retrieve_chunk_zstd", &array, |array| {
         array
-            .retrieve_chunk::<ArrayBytes>(&[0, 0], &Resources::default().with_compute_target(1))
+            .retrieve_chunk::<ArrayBytes>(&[0, 0], &resources())
             .unwrap()
     });
 }
@@ -367,10 +371,7 @@ fn retrieve_array_subset_many_chunks_zstd() {
     let array = array(&[64, 64], true, None);
     measure_and_check("retrieve_array_subset_many_chunks_zstd", &array, |array| {
         array
-            .retrieve_array_subset::<ArrayBytes>(
-                &array.subset_all(),
-                &Resources::default().with_compute_target(1),
-            )
+            .retrieve_array_subset::<ArrayBytes>(&array.subset_all(), &resources())
             .unwrap()
     });
 }
@@ -380,10 +381,7 @@ fn retrieve_sharded_all_zstd() {
     let array = array(&SHAPE, true, Some(&[32, 32]));
     measure_and_check("retrieve_sharded_all_zstd", &array, |array| {
         array
-            .retrieve_array_subset::<ArrayBytes>(
-                &array.subset_all(),
-                &Resources::default().with_compute_target(1),
-            )
+            .retrieve_array_subset::<ArrayBytes>(&array.subset_all(), &resources())
             .unwrap()
     });
 }
@@ -394,10 +392,7 @@ fn retrieve_sharded_partial_zstd() {
     let subset = ArraySubset::new_with_ranges(&[16..112, 16..112]);
     measure_and_check("retrieve_sharded_partial_zstd", &array, |array| {
         array
-            .retrieve_array_subset::<ArrayBytes>(
-                &subset,
-                &Resources::default().with_compute_target(1),
-            )
+            .retrieve_array_subset::<ArrayBytes>(&subset, &resources())
             .unwrap()
     });
 }
@@ -406,19 +401,13 @@ fn retrieve_sharded_partial_zstd() {
 fn partial_decoder_sharded_zstd() {
     let array = array(&SHAPE, true, Some(&[32, 32]));
     measure_and_check("partial_decoder_sharded_zstd", &array, |array| {
-        let decoder = array
-            .partial_decoder(&[0, 0], &Resources::default().with_compute_target(1))
-            .unwrap();
+        let decoder = array.partial_decoder(&[0, 0], &resources()).unwrap();
         for subset in [
             ArraySubset::new_with_ranges(&[40..60, 40..60]),
             ArraySubset::new_with_ranges(&[16..80, 16..80]),
         ] {
             decoder
-                .partial_decode(
-                    &subset,
-                    &CodecOptions::default(),
-                    &Resources::default().with_compute_target(1),
-                )
+                .partial_decode(&subset, &CodecOptions::default(), &resources())
                 .unwrap();
         }
     });
@@ -452,11 +441,7 @@ fn store_chunk_uncompressed_borrowed() {
     let data = data();
     let ((), stats) = measure("store_chunk_uncompressed_borrowed", || {
         array
-            .store_chunk(
-                &[0, 0],
-                data.as_slice(),
-                &Resources::default().with_compute_target(1),
-            )
+            .store_chunk(&[0, 0], data.as_slice(), &resources())
             .unwrap();
     });
     check("store_chunk_uncompressed_borrowed", stats);
@@ -468,11 +453,7 @@ fn store_chunk_zstd() {
     let data = data();
     let ((), stats) = measure("store_chunk_zstd", || {
         array
-            .store_chunk(
-                &[0, 0],
-                data.as_slice(),
-                &Resources::default().with_compute_target(1),
-            )
+            .store_chunk(&[0, 0], data.as_slice(), &resources())
             .unwrap();
     });
     check("store_chunk_zstd", stats);
@@ -484,11 +465,7 @@ fn store_array_subset_sharded() {
     let data = data();
     let ((), stats) = measure("store_array_subset_sharded", || {
         array
-            .store_array_subset(
-                &array.subset_all(),
-                data.as_slice(),
-                &Resources::default().with_compute_target(1),
-            )
+            .store_array_subset(&array.subset_all(), data.as_slice(), &resources())
             .unwrap();
     });
     check("store_array_subset_sharded", stats);
@@ -500,11 +477,7 @@ fn store_array_subset_many_chunks_zstd() {
     let data = data();
     measure_and_check("store_array_subset_many_chunks_zstd", &array, |array| {
         array
-            .store_array_subset(
-                &array.subset_all(),
-                data.as_slice(),
-                &Resources::default().with_compute_target(1),
-            )
+            .store_array_subset(&array.subset_all(), data.as_slice(), &resources())
             .unwrap();
     });
 }
@@ -516,11 +489,7 @@ fn store_array_subset_partial_chunks_zstd() {
     let data: Vec<u16> = vec![1; 192 * 192];
     measure_and_check("store_array_subset_partial_chunks_zstd", &array, |array| {
         array
-            .store_array_subset(
-                &subset,
-                data.as_slice(),
-                &Resources::default().with_compute_target(1),
-            )
+            .store_array_subset(&subset, data.as_slice(), &resources())
             .unwrap();
     });
 }
@@ -534,7 +503,7 @@ fn store_chunks_sharded() {
             .store_chunks(
                 &ArraySubset::new_with_ranges(&[0..1, 0..1]),
                 data.as_slice(),
-                &Resources::default().with_compute_target(1),
+                &resources(),
             )
             .unwrap();
     });
@@ -549,18 +518,10 @@ fn async_retrieve_chunk_zstd() {
         .bytes_to_bytes_codecs(vec![Arc::new(ZstdCodec::new(1, false))])
         .build(store, "/")
         .unwrap();
-    futures::executor::block_on(array.async_store_chunk(
-        &[0, 0],
-        data(),
-        &Resources::default().with_compute_target(1),
-    ))
-    .unwrap();
+    futures::executor::block_on(array.async_store_chunk(&[0, 0], data(), &resources())).unwrap();
     let retrieve = || {
-        futures::executor::block_on(array.async_retrieve_chunk::<ArrayBytes>(
-            &[0, 0],
-            &Resources::default().with_compute_target(1),
-        ))
-        .unwrap()
+        futures::executor::block_on(array.async_retrieve_chunk::<ArrayBytes>(&[0, 0], &resources()))
+            .unwrap()
     };
     let (_, stats) = measure("async_retrieve_chunk_zstd", retrieve);
     check("async_retrieve_chunk_zstd", stats);
@@ -579,7 +540,7 @@ fn async_store_array_subset_many_chunks_zstd() {
         futures::executor::block_on(array.async_store_array_subset(
             &array.subset_all(),
             data.as_slice(),
-            &Resources::default().with_compute_target(1),
+            &resources(),
         ))
         .unwrap();
     });
@@ -602,10 +563,7 @@ fn retrieve_array_subset_many_chunks_zstd_cached() {
     let subset = many_chunks_subset();
     let retrieve = || {
         cached
-            .retrieve_array_subset::<ArrayBytes>(
-                &subset,
-                &Resources::default().with_compute_target(1),
-            )
+            .retrieve_array_subset::<ArrayBytes>(&subset, &resources())
             .unwrap()
     };
     // Measure a warm cache
@@ -625,7 +583,7 @@ fn async_array_many_chunks() -> Array<zarrs::storage::store::MemoryStore> {
     futures::executor::block_on(array.async_store_array_subset(
         &array.subset_all(),
         data(),
-        &Resources::default().with_compute_target(1),
+        &resources(),
     ))
     .unwrap();
     array
@@ -638,10 +596,9 @@ fn async_retrieve_array_subset_many_chunks_zstd() {
     let subset = many_chunks_subset();
     let name = "async_retrieve_array_subset_many_chunks_zstd";
     let (_, stats) = measure(name, || {
-        futures::executor::block_on(array.async_retrieve_array_subset::<ArrayBytes>(
-            &subset,
-            &Resources::default().with_compute_target(1),
-        ))
+        futures::executor::block_on(
+            array.async_retrieve_array_subset::<ArrayBytes>(&subset, &resources()),
+        )
         .unwrap()
     });
     check(name, stats);
@@ -658,10 +615,9 @@ fn async_retrieve_array_subset_many_chunks_zstd_cached() {
     );
     let subset = many_chunks_subset();
     let retrieve = || {
-        futures::executor::block_on(cached.async_retrieve_array_subset::<ArrayBytes>(
-            &subset,
-            &Resources::default().with_compute_target(1),
-        ))
+        futures::executor::block_on(
+            cached.async_retrieve_array_subset::<ArrayBytes>(&subset, &resources()),
+        )
         .unwrap()
     };
     // Measure a warm cache
@@ -790,7 +746,7 @@ fn collection_async_partial_decode() {
             futures::executor::block_on(decoder.partial_decode_many(
                 Box::new(ranges.iter().copied()),
                 &CodecOptions::default(),
-                &Resources::default().with_compute_target(1),
+                &resources(),
             ))
             .unwrap()
             .unwrap()
@@ -935,9 +891,7 @@ fn store_chunk_sharded_streamed_bounded_memory() {
                 .store_chunk(
                     &[0, 0],
                     data.as_slice(),
-                    &Resources::default()
-                        .with_compute_target(1)
-                        .with_stream_encode_min_bytes(None),
+                    &resources().with_stream_encode_min_bytes(None),
                 )
                 .unwrap();
         });
@@ -946,9 +900,7 @@ fn store_chunk_sharded_streamed_bounded_memory() {
                 .store_chunk(
                     &[0, 0],
                     data.as_slice(),
-                    &Resources::default()
-                        .with_compute_target(1)
-                        .with_stream_encode_min_bytes(Some(0)),
+                    &resources().with_stream_encode_min_bytes(Some(0)),
                 )
                 .unwrap();
         });

@@ -1,5 +1,10 @@
 //! Per-drive speculative header/footer prefetch window and conditional `if_match` read state.
 
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::atomic::{AtomicU64, Ordering};
+#[cfg(not(target_arch = "wasm32"))]
+use std::time::Duration;
+
 use smallvec::SmallVec;
 use zarrs_codec::plan::{ByteSource, Reads, ResolvedRange};
 use zarrs_codec::{CodecError, CowBytes};
@@ -108,6 +113,12 @@ pub(super) struct DriveState {
     attempted_initial_read: bool,
     prefetched: Option<PrefetchedWindow>,
     pinned_version: Option<ObjectVersion>,
+    /// Observed storage request duration in nanoseconds (`0` = not yet measured).
+    ///
+    /// Used on native targets to decide adaptively whether synchronous fork reads should use the
+    /// shared I/O thread pool or remain inline on calling/Rayon threads.
+    #[cfg(not(target_arch = "wasm32"))]
+    measured_io_ns: AtomicU64,
 }
 
 impl DriveState {
@@ -119,7 +130,36 @@ impl DriveState {
             attempted_initial_read: false,
             prefetched: None,
             pinned_version: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            measured_io_ns: AtomicU64::new(0),
         }
+    }
+
+    /// Seed this [`DriveState`] with a previously measured storage request duration in nanoseconds
+    /// (`0` leaves it unmeasured).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn with_measured_io_ns(self, ns: u64) -> Self {
+        self.measured_io_ns.store(ns, Ordering::Relaxed);
+        self
+    }
+
+    /// Return the measured storage request duration in nanoseconds, if at least one external read
+    /// has been timed on this drive.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[inline]
+    pub(super) fn measured_io_ns(&self) -> Option<u64> {
+        let ns = self.measured_io_ns.load(Ordering::Relaxed);
+        (ns > 0).then_some(ns)
+    }
+
+    /// Record the duration of a synchronous external storage request (the first sample wins).
+    #[cfg(not(target_arch = "wasm32"))]
+    #[inline]
+    pub(super) fn record_io_duration(&self, elapsed: Duration) {
+        let sample = u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX).max(1);
+        let _ =
+            self.measured_io_ns
+                .compare_exchange(0, sample, Ordering::Relaxed, Ordering::Relaxed);
     }
 
     /// Returns `true` when neither prefetching nor conditional reads are enabled for this drive.

@@ -162,6 +162,7 @@ pub struct PlannedArrayPartialDecoder<H: ?Sized> {
     prepared: Arc<dyn PreparedDecoder>,
     input_handle: ExternalHandle<H>,
     data_type: DataType,
+    io_hint: driver::SyncIoHint,
 }
 
 fn expect_prepared_value(value: TaskValue<'_>) -> Result<Arc<dyn PreparedDecoder>, CodecError> {
@@ -790,6 +791,7 @@ impl<H: ?Sized> PlannedArrayPartialDecoder<H> {
             prepared,
             input_handle,
             data_type,
+            io_hint: driver::SyncIoHint::default(),
         }
     }
 }
@@ -824,6 +826,7 @@ impl PlannedArrayPartialDecoder<NoExternalHandle> {
                     prepared,
                     input_handle: ExternalHandle::None,
                     data_type,
+                    io_hint: driver::SyncIoHint::default(),
                 })
             }
             None => {
@@ -845,6 +848,7 @@ impl PlannedArrayPartialDecoder<NoExternalHandle> {
                     prepared,
                     input_handle,
                     data_type,
+                    io_hint: driver::SyncIoHint::default(),
                 })
             }
         }
@@ -867,16 +871,20 @@ where
         resources: &Resources,
     ) -> Result<Self, CodecIoError> {
         let data_type = codec.data_type().clone();
+        let io_hint = driver::SyncIoHint::default();
         let prepared = match codec.prepare_decode(ByteSource::external(), shape, options)? {
             PrepareDecode::Ready(prepared) => prepared,
-            PrepareDecode::Plan(task) => expect_prepared_value(driver::drive_plain(
+            PrepareDecode::Plan(task) => expect_prepared_value(driver::drive_plain_with_io_hint(
                 task,
                 &*input_handle,
                 options,
                 resources,
+                &io_hint,
             )?)?,
         };
-        Ok(Self::from_prepared(prepared, input_handle, data_type))
+        let mut decoder = Self::from_prepared(prepared, input_handle, data_type);
+        decoder.io_hint = io_hint;
+        Ok(decoder)
     }
 }
 
@@ -958,7 +966,9 @@ where
         };
         let task = self.prepared.clone().plan_decode(request, options)?;
         let value = match &self.input_handle {
-            ExternalHandle::Present(handle) => driver::drive(task, &**handle, options, resources)?,
+            ExternalHandle::Present(handle) => {
+                driver::drive_with_io_hint(task, &**handle, options, resources, &self.io_hint)?
+            }
             ExternalHandle::Missing => {
                 driver::drive(task, &MissingExternalHandle, options, resources)?
             }
@@ -980,7 +990,9 @@ where
         };
         let task = self.prepared.clone().plan_decode(request, options)?;
         let _ = match &self.input_handle {
-            ExternalHandle::Present(handle) => driver::drive(task, &**handle, options, resources)?,
+            ExternalHandle::Present(handle) => {
+                driver::drive_with_io_hint(task, &**handle, options, resources, &self.io_hint)?
+            }
             ExternalHandle::Missing => {
                 driver::drive(task, &MissingExternalHandle, options, resources)?
             }
@@ -1004,9 +1016,13 @@ where
             _ => {
                 let (task, output) = plan_decode_many_task(&self.prepared, subsets, options)?;
                 let _ = match &self.input_handle {
-                    ExternalHandle::Present(handle) => {
-                        driver::drive(task, &**handle, options, resources)?
-                    }
+                    ExternalHandle::Present(handle) => driver::drive_with_io_hint(
+                        task,
+                        &**handle,
+                        options,
+                        resources,
+                        &self.io_hint,
+                    )?,
                     ExternalHandle::Missing => {
                         driver::drive(task, &MissingExternalHandle, options, resources)?
                     }

@@ -297,6 +297,18 @@ impl<'parent> ByteBudget<'parent> {
         self.acquire_sync_slow(index, bytes)
     }
 
+    /// Non-blockingly try to acquire a permit for child `index`, returning `None` when the budget
+    /// is full and `index` is not eligible for bypass.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[inline]
+    pub(super) fn try_acquire_sync(&self, index: usize, bytes: usize) -> Option<BudgetPermit<'_>> {
+        if let Some(permit) = self.try_acquire_fast(bytes) {
+            return Some(permit);
+        }
+        let mut slow = self.lock_slow();
+        self.try_admit_slow(&mut slow, index, bytes, true)
+    }
+
     #[cold]
     #[inline(never)]
     fn acquire_sync_slow(&self, index: usize, bytes: usize) -> BudgetPermit<'_> {
@@ -523,6 +535,26 @@ impl<'a> BudgetContext<'a> {
                     budget: Some(budget),
                     bytes,
                 }
+            }
+        }
+    }
+
+    /// Non-blockingly try to acquire a permit synchronously for `bytes` according to this context.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[inline]
+    pub(super) fn try_acquire_sync(&self, bytes: usize) -> Option<BudgetPermit<'a>> {
+        if bytes == 0 {
+            return Some(BudgetPermit::empty());
+        }
+        match *self {
+            Self::None => Some(BudgetPermit::empty()),
+            Self::Child { budget, index } => budget.try_acquire_sync(index, bytes),
+            Self::Nested(budget) => {
+                budget.charge_nested_chain(bytes);
+                Some(BudgetPermit {
+                    budget: Some(budget),
+                    bytes,
+                })
             }
         }
     }
