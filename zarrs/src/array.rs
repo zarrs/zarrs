@@ -1262,6 +1262,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "crc32c")]
     fn array_metadata_opt_codecs_as_objects() {
         let metadata: ArrayMetadata = r#"{
             "zarr_format": 3,
