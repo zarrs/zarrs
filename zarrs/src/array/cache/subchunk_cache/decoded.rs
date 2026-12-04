@@ -64,11 +64,7 @@ impl<D: ?Sized, F> LazyDecoder<D, F> {
     sync(
         fns("async_{}"),
         types(
-            "Async{}",
-            AsyncArrayCache => SyncArrayCache,
-            AsyncCachedArray => SyncCachedArray,
-            AsyncArrayCacheOps => SyncArrayCacheOps,
-            AsyncArrayPartialDecoderTraits => SyncArrayPartialDecoderTraits,
+            "Async{} => Sync{}",
             Fut => Result<Arc<dyn SyncArrayPartialDecoderTraits>, ArrayError>,
         )
     ),
@@ -375,12 +371,7 @@ impl<'a> ChunkSubchunks<'a> {
     sync(
         fns("async_{}"),
         types(
-            "Async{}",
-            AsyncArrayCache => SyncArrayCache,
-            AsyncCachedArray => SyncCachedArray,
-            AsyncArrayCacheOps => SyncArrayCacheOps,
-            AsyncArrayPartialDecoderTraits => SyncArrayPartialDecoderTraits,
-            AsyncChunkCacheTraits => SyncChunkCacheTraits,
+            "Async{} => Sync{}",
             Fut => Result<Arc<dyn SyncArrayPartialDecoderTraits>, ArrayError>,
         )
     ),
@@ -644,14 +635,7 @@ impl ChunkSubchunks<'_> {
 #[ambisync(
     sync(
         fns("async_{}"),
-        types(
-            "Async{}",
-            AsyncArrayCache => SyncArrayCache,
-            AsyncCachedArray => SyncCachedArray,
-            AsyncArrayCacheOps => SyncArrayCacheOps,
-            AsyncArrayPartialDecoderTraits => SyncArrayPartialDecoderTraits,
-            AsyncChunkCacheTraits => SyncChunkCacheTraits,
-        )
+        types("Async{} => Sync{}")
     ),
     async(
         feature = "async",
@@ -911,15 +895,7 @@ impl<S: ?Sized, D: ?Sized> SubchunkCachePartialDecoder<S, D> {
 #[ambisync(
     sync(
         fns("async_{}"),
-        types(
-            "Async{}",
-            AsyncArrayCache => SyncArrayCache,
-            AsyncCachedArray => SyncCachedArray,
-            AsyncArrayCacheOps => SyncArrayCacheOps,
-            AsyncArrayPartialDecoderSubchunkingTraits => SyncArrayPartialDecoderSubchunkingTraits,
-            AsyncArrayPartialDecoderTraits => SyncArrayPartialDecoderTraits,
-            AsyncChunkCacheTraits => SyncChunkCacheTraits,
-        )
+        types("Async{} => Sync{}")
     ),
     async(
         feature = "async",
@@ -943,14 +919,7 @@ where
 #[ambisync(
     sync(
         fns("async_{}"),
-        types(
-            "Async{}",
-            AsyncArrayCache => SyncArrayCache,
-            AsyncCachedArray => SyncCachedArray,
-            AsyncArrayCacheOps => SyncArrayCacheOps,
-            AsyncArrayPartialDecoderTraits => SyncArrayPartialDecoderTraits,
-            AsyncChunkCacheTraits => SyncChunkCacheTraits,
-        )
+        types("Async{} => Sync{}")
     ),
     async(
         feature = "async",
