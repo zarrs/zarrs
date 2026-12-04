@@ -213,8 +213,7 @@ impl<TStorage: ?Sized + MaybeSend + MaybeSync, C: AsyncArrayCache + ?Sized>
 
     /// Invalidate everything cached for the chunk at `chunk_indices`.
     ///
-    #[sync_attr(doc = "See [`ArrayCached::invalidate`].")]
-    #[async_attr(doc = "See [`ArrayCached::async_invalidate`].")]
+    /// See [`ArrayCached::async_invalidate`].
     pub async fn async_invalidate_chunk(&self, chunk_indices: &[u64]) {
         self.cache
             .async_invalidate_cached_chunk(self.array.as_ref(), chunk_indices)
@@ -223,8 +222,7 @@ impl<TStorage: ?Sized + MaybeSend + MaybeSync, C: AsyncArrayCache + ?Sized>
 
     /// Invalidate everything cached for the chunks of `chunks`.
     ///
-    #[sync_attr(doc = "See [`ArrayCached::invalidate`].")]
-    #[async_attr(doc = "See [`ArrayCached::async_invalidate`].")]
+    /// See [`ArrayCached::async_invalidate`].
     pub async fn async_invalidate_chunks(&self, chunks: &dyn Indexer) {
         self.cache
             .async_invalidate_cached_chunks(self.array.as_ref(), chunks)

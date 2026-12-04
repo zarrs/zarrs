@@ -84,10 +84,12 @@ where
     .await
 }
 
-/// Shared implementation of `SyncArrayReadOps::retrieve_array_subset_into` and
-/// `AsyncArrayReadOps::async_retrieve_array_subset_into`.
+/// Shared implementation of `AsyncArrayReadOps::async_retrieve_array_subset_into`.
 #[ambisync(
-    sync(fns("async_{}"), types(AsyncRetrieveInto => RetrieveInto)),
+    sync(
+        fns("async_{}"),
+        types(AsyncRetrieveInto => RetrieveInto, "Async{} => Sync{}")
+    ),
     async(feature = "async")
 )]
 pub(super) async fn async_retrieve_array_subset_into<A, R>(

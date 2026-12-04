@@ -36,12 +36,7 @@ pub trait AsyncArrayUpdateOps: AsyncArrayReadOps + AsyncArrayWriteOps {
     /// `indexer` is relative to the chunk. It may be an [`ArraySubset`] or any other
     /// [`Indexer`], such as a list of chunk-relative indices.
     ///
-    #[sync_attr(
-        doc = "Prefer to use [`SyncArrayWriteOps::store_chunk`] where possible, since this function may decode the chunk before updating it and reencoding it."
-    )]
-    #[async_attr(
-        doc = "Prefer to use [`AsyncArrayWriteOps::async_store_chunk`] where possible, since this function may decode the chunk before updating it and reencoding it."
-    )]
+    /// Prefer to use [`AsyncArrayWriteOps::async_store_chunk`] where possible, since this function may decode the chunk before updating it and reencoding it.
     ///
     /// # Errors
     /// Returns an [`ArrayError`] if
@@ -66,12 +61,7 @@ pub trait AsyncArrayUpdateOps: AsyncArrayReadOps + AsyncArrayWriteOps {
 
     /// Encode `subset_data` and store in `array_subset`.
     ///
-    #[sync_attr(
-        doc = "Prefer to use [`SyncArrayWriteOps::store_chunk`] or [`SyncArrayWriteOps::store_chunks`] where possible, since this will decode and encode each chunk intersecting `array_subset`."
-    )]
-    #[async_attr(
-        doc = "Prefer to use [`AsyncArrayWriteOps::async_store_chunk`] or [`AsyncArrayWriteOps::async_store_chunks`] where possible, since this will decode and encode each chunk intersecting `array_subset`."
-    )]
+    /// Prefer to use [`AsyncArrayWriteOps::async_store_chunk`] or [`AsyncArrayWriteOps::async_store_chunks`] where possible, since this will decode and encode each chunk intersecting `array_subset`.
     ///
     /// # Errors
     /// Returns an [`ArrayError`] if
