@@ -205,7 +205,7 @@ pub struct NoCache;
     ),
     async(
         feature = "async",
-        attr = #[maybe_send_sync::async_trait]
+        flavor = async_trait(path = maybe_send_sync::async_trait)
     )
 )]
 impl AsyncArrayCacheOps for NoCache {

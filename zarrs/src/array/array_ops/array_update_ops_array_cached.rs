@@ -35,7 +35,7 @@ pub(super) struct CachedArrayPartialEncoder<TStorage: ?Sized, C: ?Sized, E: ?Siz
 
 #[ambisync(
     sync(fns("async_{}"), types("Async{} => Sync{}")),
-    async(feature = "async", attr = #[maybe_send_sync::async_trait])
+    async(feature = "async", flavor = async_trait(path = maybe_send_sync::async_trait))
 )]
 impl<TStorage, C, E> AsyncArrayPartialDecoderSubchunkingTraits
     for CachedArrayPartialEncoder<TStorage, C, E>
@@ -55,7 +55,7 @@ where
 
 #[ambisync(
     sync(fns("async_{}"), types("Async{} => Sync{}")),
-    async(feature = "async", attr = #[maybe_send_sync::async_trait])
+    async(feature = "async", flavor = async_trait(path = maybe_send_sync::async_trait))
 )]
 impl<TStorage, C, E> AsyncArrayPartialDecoderTraits for CachedArrayPartialEncoder<TStorage, C, E>
 where
@@ -105,7 +105,7 @@ where
 
 #[ambisync(
     sync(fns("async_{}"), types("Async{} => Sync{}")),
-    async(feature = "async", attr = #[maybe_send_sync::async_trait])
+    async(feature = "async", flavor = async_trait(path = maybe_send_sync::async_trait))
 )]
 impl<TStorage, C, E> AsyncArrayPartialEncoderTraits for CachedArrayPartialEncoder<TStorage, C, E>
 where

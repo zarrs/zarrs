@@ -639,7 +639,7 @@ impl ChunkSubchunks<'_> {
     ),
     async(
         feature = "async",
-        attr = #[maybe_send_sync::async_trait]
+        flavor = async_trait(path = maybe_send_sync::async_trait)
     )
 )]
 impl<S, C> AsyncArrayCacheOps for SubchunkCache<S, C>
@@ -899,7 +899,7 @@ impl<S: ?Sized, D: ?Sized> SubchunkCachePartialDecoder<S, D> {
     ),
     async(
         feature = "async",
-        attr = #[maybe_send_sync::async_trait]
+        flavor = async_trait(path = maybe_send_sync::async_trait)
     )
 )]
 impl<S> AsyncArrayPartialDecoderSubchunkingTraits
@@ -923,7 +923,7 @@ where
     ),
     async(
         feature = "async",
-        attr = #[maybe_send_sync::async_trait]
+        flavor = async_trait(path = maybe_send_sync::async_trait)
     )
 )]
 impl<S> AsyncArrayPartialDecoderTraits

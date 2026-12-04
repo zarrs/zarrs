@@ -23,7 +23,7 @@ use crate::array::{
 /// `MaybeSend` requires it, which the `AsyncFn` traits cannot express.
 #[ambisync(
     sync(types("Async{} => Sync{}")),
-    async(feature = "async", attr = #[maybe_send_sync::async_trait])
+    async(feature = "async", flavor = async_trait(path = maybe_send_sync::async_trait))
 )]
 pub(super) trait AsyncRetrieveInto {
     async fn retrieve_chunk_into(

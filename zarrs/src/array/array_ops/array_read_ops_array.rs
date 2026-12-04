@@ -683,7 +683,7 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits + 'static> Array<TStorage> {
         fns("async_{}"),
         types("Async{} => Sync{}")
     ),
-    async(feature = "async", attr = #[maybe_send_sync::async_trait])
+    async(feature = "async", flavor = async_trait(path = maybe_send_sync::async_trait))
 )]
 impl<TStorage: ?Sized + AsyncReadableStorageTraits + 'static> AsyncRetrieveInto
     for Array<TStorage>
