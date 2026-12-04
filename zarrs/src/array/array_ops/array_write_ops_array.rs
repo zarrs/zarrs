@@ -15,7 +15,7 @@ use crate::array::{ArrayIndices, ChunkShapeTraits, ElementOrder, Resources};
 use crate::node::{meta_key_v2_array, meta_key_v2_attributes, meta_key_v3};
 
 #[ambisync(
-    sync(fns("async_{}"), types("Async{} => Sync{}")),
+    sync(fns("async_{}"), types("Async{} => Sync{}"), drop_bounds(MaybeSend)),
     async(feature = "async")
 )]
 #[inherent]
@@ -101,10 +101,7 @@ impl<TStorage: ?Sized + AsyncWritableStorageTraits + 'static> AsyncArrayWriteOps
     }
 
     #[allow(clippy::missing_errors_doc)]
-    pub async fn async_store_chunk<
-        'a,
-        #[sync_bounds(IntoArrayBytes<'a>)] T: IntoArrayBytes<'a> + MaybeSend,
-    >(
+    pub async fn async_store_chunk<'a, T: IntoArrayBytes<'a> + MaybeSend>(
         &self,
         chunk_indices: &[u64],
         chunk_data: T,
@@ -121,10 +118,7 @@ impl<TStorage: ?Sized + AsyncWritableStorageTraits + 'static> AsyncArrayWriteOps
     }
 
     #[allow(clippy::missing_errors_doc)]
-    pub async fn async_store_chunks<
-        'a,
-        #[sync_bounds(IntoArrayBytes<'a>)] T: IntoArrayBytes<'a> + MaybeSend,
-    >(
+    pub async fn async_store_chunks<'a, T: IntoArrayBytes<'a> + MaybeSend>(
         &self,
         chunks: &dyn ArraySubsetTraits,
         chunks_data: T,
@@ -258,14 +252,14 @@ impl<TStorage: ?Sized + AsyncWritableStorageTraits + 'static> AsyncArrayWriteOps
 }
 
 #[ambisync(
-    sync(fns("async_{}"), types("Async{} => Sync{}")),
+    sync(fns("async_{}"), types("Async{} => Sync{}"), drop_bounds(MaybeSend)),
     async(feature = "async")
 )]
 impl<TStorage: ?Sized + AsyncWritableStorageTraits + 'static> Array<TStorage> {
     /// Store `chunk_data`, with elements in `order`.
     pub(in crate::array) async fn async_store_chunk_with_options<
         'a,
-        #[sync_bounds(IntoArrayBytes<'a>)] T: IntoArrayBytes<'a> + MaybeSend,
+        T: IntoArrayBytes<'a> + MaybeSend,
     >(
         &self,
         chunk_indices: &[u64],

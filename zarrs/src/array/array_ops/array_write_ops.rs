@@ -17,7 +17,8 @@ use crate::array::Resources;
             pub trait SyncArrayWriteOps: ArrayOps {}
         },
         fns("async_{}"),
-        types("Async{} => Sync{}")
+        types("Async{} => Sync{}"),
+        drop_bounds(MaybeSend)
     ),
     async(feature = "async")
 )]
@@ -55,10 +56,7 @@ pub trait AsyncArrayWriteOps: ArrayOps {
     ///  - the length of `chunk_data` is not equal to the expected length (the product of the number of elements in the chunk and the data type size in bytes),
     ///  - there is a codec encoding error, or
     ///  - an underlying store error.
-    async fn async_store_chunk<
-        'a,
-        #[sync_bounds(IntoArrayBytes<'a>)] T: IntoArrayBytes<'a> + MaybeSend,
-    >(
+    async fn async_store_chunk<'a, T: IntoArrayBytes<'a> + MaybeSend>(
         &self,
         chunk_indices: &[u64],
         chunk_data: T,
@@ -75,10 +73,7 @@ pub trait AsyncArrayWriteOps: ArrayOps {
     ///  - the length of `chunks_data` is not equal to the expected length (the product of the number of elements in the chunks and the data type size in bytes),
     ///  - there is a codec encoding error, or
     ///  - an underlying store error.
-    async fn async_store_chunks<
-        'a,
-        #[sync_bounds(IntoArrayBytes<'a>)] T: IntoArrayBytes<'a> + MaybeSend,
-    >(
+    async fn async_store_chunks<'a, T: IntoArrayBytes<'a> + MaybeSend>(
         &self,
         chunks: &dyn ArraySubsetTraits,
         chunks_data: T,

@@ -23,7 +23,7 @@ use crate::array::array_bytes_internal::extract_array_subset_in_order;
 use crate::array::{ArrayIndices, ArraySubsetTraits, ElementOrder, update_array_bytes};
 
 #[ambisync(
-    sync(fns("async_{}"), types("Async{} => Sync{}")),
+    sync(fns("async_{}"), types("Async{} => Sync{}"), drop_bounds(MaybeSend)),
     async(feature = "async")
 )]
 #[inherent]
@@ -31,10 +31,7 @@ impl<TStorage: ?Sized + AsyncReadableWritableStorageTraits + 'static> AsyncArray
     for Array<TStorage>
 {
     #[allow(clippy::missing_errors_doc)]
-    pub async fn async_store_partial_chunk<
-        'a,
-        #[sync_bounds(IntoArrayBytes<'a>)] T: IntoArrayBytes<'a> + MaybeSend,
-    >(
+    pub async fn async_store_partial_chunk<'a, T: IntoArrayBytes<'a> + MaybeSend>(
         &self,
         chunk_indices: &[u64],
         indexer: &dyn Indexer,
@@ -54,10 +51,7 @@ impl<TStorage: ?Sized + AsyncReadableWritableStorageTraits + 'static> AsyncArray
 
     #[allow(clippy::missing_errors_doc)]
     #[allow(clippy::too_many_lines)]
-    pub async fn async_store_array_subset<
-        'a,
-        #[sync_bounds(IntoArrayBytes<'a>)] T: IntoArrayBytes<'a> + MaybeSend,
-    >(
+    pub async fn async_store_array_subset<'a, T: IntoArrayBytes<'a> + MaybeSend>(
         &self,
         array_subset: &dyn ArraySubsetTraits,
         subset_data: T,
@@ -219,13 +213,13 @@ impl<TStorage: ?Sized + AsyncReadableWritableStorageTraits + 'static> AsyncArray
 }
 
 #[ambisync(
-    sync(fns("async_{}"), types("Async{} => Sync{}")),
+    sync(fns("async_{}"), types("Async{} => Sync{}"), drop_bounds(MaybeSend)),
     async(feature = "async")
 )]
 impl<TStorage: ?Sized + AsyncReadableWritableStorageTraits + 'static> Array<TStorage> {
     pub(in crate::array) async fn async_store_partial_chunk_with_options<
         'a,
-        #[sync_bounds(IntoArrayBytes<'a>)] T: IntoArrayBytes<'a> + MaybeSend,
+        T: IntoArrayBytes<'a> + MaybeSend,
     >(
         &self,
         chunk_indices: &[u64],

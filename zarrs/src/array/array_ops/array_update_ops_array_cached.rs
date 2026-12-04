@@ -146,7 +146,7 @@ where
 }
 
 #[ambisync(
-    sync(fns("async_{}"), types("Async{} => Sync{}")),
+    sync(fns("async_{}"), types("Async{} => Sync{}"), drop_bounds(MaybeSend)),
     async(feature = "async")
 )]
 #[inherent]
@@ -156,10 +156,7 @@ where
     C: AsyncArrayCache + ?Sized + 'static,
 {
     #[allow(clippy::missing_errors_doc)]
-    pub async fn async_store_partial_chunk<
-        'a,
-        #[sync_bounds(IntoArrayBytes<'a>)] T: IntoArrayBytes<'a> + MaybeSend,
-    >(
+    pub async fn async_store_partial_chunk<'a, T: IntoArrayBytes<'a> + MaybeSend>(
         &self,
         chunk_indices: &[u64],
         indexer: &dyn Indexer,
@@ -177,10 +174,7 @@ where
     }
 
     #[allow(clippy::missing_errors_doc)]
-    pub async fn async_store_array_subset<
-        'a,
-        #[sync_bounds(IntoArrayBytes<'a>)] T: IntoArrayBytes<'a> + MaybeSend,
-    >(
+    pub async fn async_store_array_subset<'a, T: IntoArrayBytes<'a> + MaybeSend>(
         &self,
         array_subset: &dyn ArraySubsetTraits,
         subset_data: T,

@@ -22,7 +22,8 @@ use super::{AsyncArrayReadOps, AsyncArrayWriteOps, AsyncReadableStorageTraits, M
             pub trait SyncArrayUpdateOps: SyncArrayReadOps + SyncArrayWriteOps {}
         },
         fns("async_{}"),
-        types("Async{} => Sync{}")
+        types("Async{} => Sync{}"),
+        drop_bounds(MaybeSend)
     ),
     async(feature = "async")
 )]
@@ -48,10 +49,7 @@ pub trait AsyncArrayUpdateOps: AsyncArrayReadOps + AsyncArrayWriteOps {
     ///
     /// # Panics
     /// Panics if attempting to reference a byte beyond `usize::MAX`.
-    async fn async_store_partial_chunk<
-        'a,
-        #[sync_bounds(IntoArrayBytes<'a>)] T: IntoArrayBytes<'a> + MaybeSend,
-    >(
+    async fn async_store_partial_chunk<'a, T: IntoArrayBytes<'a> + MaybeSend>(
         &self,
         chunk_indices: &[u64],
         indexer: &dyn Indexer,
@@ -73,10 +71,7 @@ pub trait AsyncArrayUpdateOps: AsyncArrayReadOps + AsyncArrayWriteOps {
     /// # Panics
     /// Panics if the number of chunks intersecting `array_subset` exceeds `usize::MAX`, or if
     /// attempting to reference a byte beyond `usize::MAX`.
-    async fn async_store_array_subset<
-        'a,
-        #[sync_bounds(IntoArrayBytes<'a>)] T: IntoArrayBytes<'a> + MaybeSend,
-    >(
+    async fn async_store_array_subset<'a, T: IntoArrayBytes<'a> + MaybeSend>(
         &self,
         array_subset: &dyn ArraySubsetTraits,
         subset_data: T,

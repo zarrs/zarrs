@@ -14,7 +14,7 @@ use crate::array::cache::AsyncArrayCache;
 use crate::array::cache::SyncArrayCache;
 
 #[ambisync(
-    sync(fns("async_{}"), types("Async{} => Sync{}")),
+    sync(fns("async_{}"), types("Async{} => Sync{}"), drop_bounds(MaybeSend)),
     async(feature = "async")
 )]
 #[inherent]
@@ -42,10 +42,7 @@ where
     }
 
     #[allow(clippy::missing_errors_doc)]
-    pub async fn async_store_chunk<
-        'a,
-        #[sync_bounds(IntoArrayBytes<'a>)] T: IntoArrayBytes<'a> + MaybeSend,
-    >(
+    pub async fn async_store_chunk<'a, T: IntoArrayBytes<'a> + MaybeSend>(
         &self,
         chunk_indices: &[u64],
         chunk_data: T,
@@ -62,10 +59,7 @@ where
     }
 
     #[allow(clippy::missing_errors_doc)]
-    pub async fn async_store_chunks<
-        'a,
-        #[sync_bounds(IntoArrayBytes<'a>)] T: IntoArrayBytes<'a> + MaybeSend,
-    >(
+    pub async fn async_store_chunks<'a, T: IntoArrayBytes<'a> + MaybeSend>(
         &self,
         chunks: &dyn ArraySubsetTraits,
         chunks_data: T,
