@@ -29,6 +29,9 @@ mod strip_prefix_partial_decoder;
 #[cfg(any(feature = "adler32", feature = "crc32c", feature = "fletcher32"))]
 mod strip_suffix_partial_decoder;
 
+#[cfg(any(feature = "adler32", feature = "crc32c", feature = "fletcher32"))]
+mod checksum_partial_decoder;
+
 /// Convert `bytes` into an owned [`Vec`] with at least `spare` bytes of spare capacity.
 ///
 /// This lets a codec that appends or prepends a fixed-size prefix/suffix write those bytes
