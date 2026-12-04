@@ -11,19 +11,9 @@ use super::{ArrayOps, ArraySubset};
 #[ambisync]
 use super::{AsyncArrayReadOps, AsyncArrayWriteOps, AsyncReadableStorageTraits};
 
-#[ambisync(
-    sync(
-        declaration {
-            /// Synchronous array read/write update operations.
-            ///
-            /// These operations encode and decode with the array's
-            /// [`codec_options`](ArrayOps::codec_options).
-            pub trait SyncArrayUpdateOps: SyncArrayReadOps + SyncArrayWriteOps {}
-        },
-        drop_bounds(MaybeSend)
-    )
-)]
-/// Asynchronous array read/write update operations.
+#[ambisync(sync(drop_bounds(MaybeSend)))]
+#[sync_attr(doc = "Synchronous array read/write update operations.")]
+#[async_attr(doc = "Asynchronous array read/write update operations.")]
 ///
 /// These operations encode and decode with the array's
 /// [`codec_options`](ArrayOps::codec_options).

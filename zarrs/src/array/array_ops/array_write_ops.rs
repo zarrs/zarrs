@@ -6,20 +6,9 @@ use super::MaybeSend;
 use super::{ArrayError, ArrayOps, ArraySubsetTraits, Indexer, IntoArrayBytes, StorageError};
 use crate::array::Resources;
 
-#[ambisync(
-    sync(
-        declaration {
-            /// Synchronous array write operations.
-            ///
-            /// These operations encode with the array's [`codec_options`](ArrayOps::codec_options) and write
-            /// metadata according to its [`metadata_options`](ArrayOps::metadata_options) and
-            /// [`metadata_erase_version`](ArrayOps::metadata_erase_version).
-            pub trait SyncArrayWriteOps: ArrayOps {}
-        },
-        drop_bounds(MaybeSend)
-    )
-)]
-/// Asynchronous array write operations.
+#[ambisync(sync(drop_bounds(MaybeSend)))]
+#[sync_attr(doc = "Synchronous array write operations.")]
+#[async_attr(doc = "Asynchronous array write operations.")]
 ///
 /// These operations encode with the array's [`codec_options`](ArrayOps::codec_options) and write
 /// metadata according to its [`metadata_options`](ArrayOps::metadata_options) and

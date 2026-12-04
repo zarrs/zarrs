@@ -56,6 +56,13 @@
 //! ```
 //!
 //! [`ArrayMutOps::set_codec_options`] can instead update an array through a mutable reference.
+//!
+//! # Sync and async variants
+//!
+//! Each `Async*` operation trait and implementation is the source of its `Sync*` twin, derived by `ambisync`
+//! with the crate-wide defaults in `Cargo.toml`.
+//! The variants share their docs, except a first line set with `#[sync_attr(doc = ...)]` / `#[async_attr(doc = ...)]`.
+//! `SyncArrayReadOps` is declared separately, as only it has a `MaybeSync` supertrait.
 
 use ambisync::ambisync;
 #[cfg(feature = "async")]
