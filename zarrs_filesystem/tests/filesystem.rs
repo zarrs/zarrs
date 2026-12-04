@@ -1,6 +1,7 @@
 #![allow(missing_docs, clippy::cast_possible_truncation)]
 
 use std::error::Error;
+use std::path::{Path, PathBuf};
 
 use zarrs_filesystem::{FilesystemStoreOptions, SyncFilesystemStore, WriteAtomicity, WriteSync};
 use zarrs_storage::{
@@ -480,19 +481,12 @@ fn direct_io_coalescing_test() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-fn files_on_disk(dir: &std::path::Path) -> Vec<String> {
+fn files_on_disk(dir: &Path) -> Vec<PathBuf> {
     let mut files: Vec<_> = walkdir::WalkDir::new(dir)
         .into_iter()
         .map(Result::unwrap)
         .filter(|entry| !entry.file_type().is_dir())
-        .map(|entry| {
-            entry
-                .path()
-                .strip_prefix(dir)
-                .unwrap()
-                .to_string_lossy()
-                .into_owned()
-        })
+        .map(|entry| entry.path().strip_prefix(dir).unwrap().to_path_buf())
         .collect();
     files.sort();
     files
@@ -514,7 +508,7 @@ fn filesystem_atomic_write() -> Result<(), Box<dyn Error>> {
     let expected = Bytes::from_static(b"new value");
     store.set(&key, expected.clone().into())?;
     assert_eq!(store.get(&key)?.unwrap(), expected);
-    assert_eq!(files_on_disk(path.path()), vec!["a/b".to_string()]);
+    assert_eq!(files_on_disk(path.path()), [PathBuf::from("a/b")]);
 
     // Failed rename (destination is a directory) unlinks the temporary file
     let dir_key: StoreKey = "a/dir_target".try_into()?;
@@ -522,7 +516,7 @@ fn filesystem_atomic_write() -> Result<(), Box<dyn Error>> {
     assert!(store
         .set(&dir_key, Bytes::from_static(b"fail").into())
         .is_err());
-    assert_eq!(files_on_disk(path.path()), vec!["a/b".to_string()]);
+    assert_eq!(files_on_disk(path.path()), [PathBuf::from("a/b")]);
 
     // Root key is rejected cleanly
     assert!(store
@@ -615,7 +609,7 @@ fn filesystem_atomic_partial_writes() -> Result<(), Box<dyn Error>> {
     assert_eq!(store.get(&key)?.unwrap(), Bytes::from_static(b"abcdefgh"));
     assert!(files_on_disk(&path.path().join("partial"))
         .iter()
-        .all(|name| !name.ends_with(".zarrs.tmp")));
+        .all(|path| !path.to_string_lossy().ends_with(".zarrs.tmp")));
     Ok(())
 }
 
