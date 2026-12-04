@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use zarrs_filesystem::{FilesystemStoreOptions, SyncFilesystemStore, WriteAtomicity, WriteSync};
 use zarrs_storage::{
-    Bytes, StoreKey, StorePrefix, SyncListableStorageTraits, SyncReadableStorageTraits,
+    Bytes, StoreKey, SyncListableStorageTraits, SyncReadableStorageTraits,
     SyncWritableStorageTraits,
 };
 
@@ -60,6 +60,7 @@ fn filesystem() -> Result<(), Box<dyn Error>> {
 #[cfg_attr(miri, ignore)]
 fn filesystem_durable_erase_syncs_directory() -> Result<(), Box<dyn Error>> {
     use std::os::unix::fs::PermissionsExt;
+    use zarrs_storage::StorePrefix;
 
     // SAFETY: geteuid has no preconditions.
     if unsafe { libc::geteuid() } == 0 {
@@ -643,6 +644,7 @@ fn filesystem_flush_all_modes() -> Result<(), Box<dyn Error>> {
             // Nothing written yet.
             store.flush()?;
             zarrs_storage::store_test::store_write(&store)?;
+            // `store_write` erases the file at `erase`. Reuse its path as a directory before flushing.
             store.set(&"erase/a".try_into()?, Bytes::from_static(b"a").into())?;
             store.set(&"erase/b/c".try_into()?, Bytes::from_static(b"c").into())?;
             store.flush()?;

@@ -336,7 +336,18 @@ fn sync_file_data(path: &Path) -> std::io::Result<()> {
     } else {
         options.read(true);
     }
-    ignore_not_found(options.open(path).and_then(|file| file.sync_data()))
+    match options.open(path) {
+        // Windows denies opening a directory as a file.
+        // A tracked file may have been erased and its path reused as a directory.
+        Err(err)
+            if cfg!(windows)
+                && err.kind() == std::io::ErrorKind::PermissionDenied
+                && path.is_dir() =>
+        {
+            Ok(())
+        }
+        file => ignore_not_found(file.and_then(|file| file.sync_data())),
+    }
 }
 
 #[cfg(test)]
