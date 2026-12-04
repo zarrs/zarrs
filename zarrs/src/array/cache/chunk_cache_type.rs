@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
-#[cfg(feature = "async")]
+use super::CachedArrayMeta;
+#[ambisync::ambisync]
 use super::{AsyncArrayCache, AsyncCachedArray};
-use super::{CachedArrayMeta, SyncArrayCache, SyncCachedArray};
 use crate::array::{
     ArrayBytes, ArrayError, ArraySubset, ArraySubsetTraits, ChunkShape, CodecOptions, Indexer,
     Resources,

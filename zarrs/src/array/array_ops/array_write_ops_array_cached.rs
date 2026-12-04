@@ -1,34 +1,43 @@
-use crate::array::cache::SyncArrayCache;
+use ambisync::ambisync;
 use inherent::inherent;
-use zarrs_codec::{CowBytes, Resources};
+use zarrs_codec::CowBytes;
 
-use super::{
-    ArrayCached, ArrayError, ArraySubsetTraits, Indexer, IntoArrayBytes, StorageError,
-    SyncArrayWriteOps, SyncWritableStorageTraits,
-};
+#[cfg(feature = "async")]
+use super::MaybeSend;
+use super::{ArrayCached, ArrayError, ArraySubsetTraits, Indexer, IntoArrayBytes, StorageError};
+#[ambisync]
+use super::{AsyncArrayWriteOps, AsyncWritableStorageTraits};
+use crate::array::Resources;
+#[ambisync]
+use crate::array::cache::AsyncArrayCache;
 
+#[ambisync(sync(drop_bounds(MaybeSend)))]
 #[inherent]
-impl<TStorage, C> SyncArrayWriteOps for ArrayCached<TStorage, C>
+impl<TStorage, C> AsyncArrayWriteOps for ArrayCached<TStorage, C>
 where
-    TStorage: ?Sized + SyncWritableStorageTraits + 'static,
-    C: SyncArrayCache + ?Sized,
+    TStorage: ?Sized + AsyncWritableStorageTraits + 'static,
+    C: AsyncArrayCache + ?Sized,
 {
     #[allow(clippy::missing_errors_doc)]
-    pub fn store_metadata(&self) -> Result<(), StorageError> {
-        let result = self.array().store_metadata();
-        self.cache().invalidate_cached_all(self.array().as_ref());
+    pub async fn async_store_metadata(&self) -> Result<(), StorageError> {
+        let result = self.array().async_store_metadata().await;
+        self.cache()
+            .async_invalidate_cached_all(self.array().as_ref())
+            .await;
         result
     }
 
     #[allow(clippy::missing_errors_doc)]
-    pub fn erase_metadata(&self) -> Result<(), StorageError> {
-        let result = self.array().erase_metadata();
-        self.cache().invalidate_cached_all(self.array().as_ref());
+    pub async fn async_erase_metadata(&self) -> Result<(), StorageError> {
+        let result = self.array().async_erase_metadata().await;
+        self.cache()
+            .async_invalidate_cached_all(self.array().as_ref())
+            .await;
         result
     }
 
     #[allow(clippy::missing_errors_doc)]
-    pub fn store_chunk<'a, T: IntoArrayBytes<'a>>(
+    pub async fn async_store_chunk<'a, T: IntoArrayBytes<'a> + MaybeSend>(
         &self,
         chunk_indices: &[u64],
         chunk_data: T,
@@ -36,57 +45,67 @@ where
     ) -> Result<(), ArrayError> {
         let result = self
             .array()
-            .store_chunk(chunk_indices, chunk_data, resources);
+            .async_store_chunk(chunk_indices, chunk_data, resources)
+            .await;
         self.cache()
-            .invalidate_cached_chunk(self.array().as_ref(), chunk_indices);
+            .async_invalidate_cached_chunk(self.array().as_ref(), chunk_indices)
+            .await;
         result
     }
 
     #[allow(clippy::missing_errors_doc)]
-    pub fn store_chunks<'a, T: IntoArrayBytes<'a>>(
+    pub async fn async_store_chunks<'a, T: IntoArrayBytes<'a> + MaybeSend>(
         &self,
         chunks: &dyn ArraySubsetTraits,
         chunks_data: T,
         resources: &Resources,
     ) -> Result<(), ArrayError> {
-        let result = self.array().store_chunks(chunks, chunks_data, resources);
+        let result = self
+            .array()
+            .async_store_chunks(chunks, chunks_data, resources)
+            .await;
         self.cache()
-            .invalidate_cached_chunks(self.array().as_ref(), chunks);
+            .async_invalidate_cached_chunks(self.array().as_ref(), chunks)
+            .await;
         result
     }
 
     #[allow(clippy::missing_errors_doc)]
-    pub fn erase_chunk(&self, chunk_indices: &[u64]) -> Result<(), ArrayError> {
-        let result = self.array().erase_chunk(chunk_indices);
+    pub async fn async_erase_chunk(&self, chunk_indices: &[u64]) -> Result<(), ArrayError> {
+        let result = self.array().async_erase_chunk(chunk_indices).await;
         self.cache()
-            .invalidate_cached_chunk(self.array().as_ref(), chunk_indices);
+            .async_invalidate_cached_chunk(self.array().as_ref(), chunk_indices)
+            .await;
         result
     }
 
     #[allow(clippy::missing_errors_doc)]
-    pub fn erase_chunks(
+    pub async fn async_erase_chunks(
         &self,
         chunks: &dyn Indexer,
         resources: &Resources,
     ) -> Result<(), ArrayError> {
-        let result = self.array().erase_chunks(chunks, resources);
+        let result = self.array().async_erase_chunks(chunks, resources).await;
         self.cache()
-            .invalidate_cached_chunks(self.array().as_ref(), chunks);
+            .async_invalidate_cached_chunks(self.array().as_ref(), chunks)
+            .await;
         result
     }
 
     #[allow(clippy::missing_errors_doc, clippy::missing_safety_doc)]
-    pub unsafe fn store_encoded_chunk(
+    pub async unsafe fn async_store_encoded_chunk(
         &self,
         chunk_indices: &[u64],
         encoded_chunk_bytes: CowBytes<'_>,
     ) -> Result<(), ArrayError> {
         let result = unsafe {
             self.array()
-                .store_encoded_chunk(chunk_indices, encoded_chunk_bytes)
+                .async_store_encoded_chunk(chunk_indices, encoded_chunk_bytes)
+                .await
         };
         self.cache()
-            .invalidate_cached_chunk(self.array().as_ref(), chunk_indices);
+            .async_invalidate_cached_chunk(self.array().as_ref(), chunk_indices)
+            .await;
         result
     }
 }

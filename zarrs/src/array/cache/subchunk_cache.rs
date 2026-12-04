@@ -4,16 +4,15 @@ use std::sync::Arc;
 
 use ambisync::ambisync;
 
-#[cfg(feature = "async")]
+use super::CachedArrayMeta;
+#[ambisync]
 use super::array_cache::array_cache_sealed::AsyncArrayCacheOps;
-use super::array_cache::array_cache_sealed::SyncArrayCacheOps;
-#[cfg(feature = "async")]
+#[ambisync]
 use super::{AsyncCachedArray, AsyncChunkCacheTraits};
-use super::{CachedArrayMeta, SyncCachedArray, SyncChunkCacheTraits};
 use crate::array::{ArrayBytes, ArrayError, ArraySubset, ArraySubsetTraits, CodecOptions, Indexer};
-#[cfg(feature = "async")]
+#[ambisync]
 use zarrs_codec::AsyncArrayPartialDecoderTraits;
-use zarrs_codec::{Resources, SyncArrayPartialDecoderTraits};
+use zarrs_codec::Resources;
 
 mod decoded;
 
@@ -130,10 +129,7 @@ impl<S: ?Sized, C> SubchunkCache<S, C> {
     }
 }
 
-#[ambisync(
-    sync(fns("async_{}"), types(AsyncChunkCacheTraits => SyncChunkCacheTraits)),
-    async(feature = "async")
-)]
+#[ambisync]
 impl<S: AsyncChunkCacheTraits + ?Sized, C> SubchunkCache<S, C> {
     /// Invalidate every cached subchunk.
     async fn async_invalidate_all_subchunks(&self) {
@@ -194,20 +190,7 @@ impl<S: AsyncChunkCacheTraits + ?Sized, C> SubchunkCache<S, C> {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct NoCache;
 
-#[ambisync(
-    sync(
-        fns("async_{}"),
-        types(
-            AsyncArrayCacheOps => SyncArrayCacheOps,
-            AsyncCachedArray => SyncCachedArray,
-            AsyncArrayPartialDecoderTraits => SyncArrayPartialDecoderTraits,
-        )
-    ),
-    async(
-        feature = "async",
-        attr = #[maybe_send_sync::async_trait]
-    )
-)]
+#[ambisync(async(flavor = async_trait(path = maybe_send_sync::async_trait)))]
 impl AsyncArrayCacheOps for NoCache {
     async fn async_cached_partial_decoder(
         &self,

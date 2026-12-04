@@ -6,20 +6,19 @@ use super::{
 };
 use crate::array::array_ops::fill_value_bytes;
 #[cfg(feature = "async")]
-use crate::array::cache::{AsyncCachedArray, AsyncChunkCacheTraits, SealedAsync};
-use crate::array::cache::{
-    CachedArrayMeta, ChunkCacheType, ChunkCacheTypeDecoded, SealedSync, SyncCachedArray,
-    SyncChunkCacheTraits,
-};
+use crate::array::cache::SealedAsync;
+#[ambisync::ambisync]
+use crate::array::cache::{AsyncCachedArray, AsyncChunkCacheTraits};
+use crate::array::cache::{CachedArrayMeta, ChunkCacheType, ChunkCacheTypeDecoded, SealedSync};
 use crate::array::{
     ArrayBytes, ArrayError, ChunkShape, ChunkShapeTraits, CodecOptions, DataType, FillValue,
     Indexer, Resources,
 };
-#[cfg(feature = "async")]
+#[ambisync::ambisync]
 use zarrs_codec::AsyncArrayPartialDecoderTraits;
 use zarrs_codec::{
-    ArrayBytesTarget, ArrayPartialDecoderNoSubchunkingTraits, CodecError,
-    SyncArrayPartialDecoderTraits, copy_fill_value_into, decode_into_array_bytes_target,
+    ArrayBytesTarget, ArrayPartialDecoderNoSubchunkingTraits, CodecError, copy_fill_value_into,
+    decode_into_array_bytes_target,
 };
 use zarrs_storage::StorageError;
 

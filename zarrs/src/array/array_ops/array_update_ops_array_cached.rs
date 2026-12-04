@@ -1,19 +1,26 @@
-use inherent::inherent;
 use std::sync::Arc;
-use zarrs_codec::Resources;
 
-use super::{
-    Array, ArrayCached, ArrayError, ArrayIndices, ArraySubsetTraits, ChunkGrid, CodecOptions,
-    DataType, IntoArrayBytes, SyncArrayUpdateOps, SyncReadableStorageTraits,
-    SyncReadableWritableStorageTraits,
-};
-use crate::array::cache::SyncArrayCache;
-use crate::array::{ArrayBytes, Indexer};
+use ambisync::ambisync;
+use inherent::inherent;
+use zarrs_codec::{ArrayBytesTarget, CodecError};
+#[ambisync]
 use zarrs_codec::{
-    ArrayBytesTarget, CodecError, SyncArrayPartialDecoderSubchunkingTraits,
-    SyncArrayPartialDecoderTraits, SyncArrayPartialEncoderTraits,
+    AsyncArrayPartialDecoderSubchunkingTraits, AsyncArrayPartialDecoderTraits,
+    AsyncArrayPartialEncoderTraits,
 };
 use zarrs_storage::StorageError;
+
+#[cfg(feature = "async")]
+use super::MaybeSend;
+use super::{
+    Array, ArrayCached, ArrayError, ArrayIndices, ArraySubsetTraits, ChunkGrid, CodecOptions,
+    DataType, IntoArrayBytes,
+};
+#[ambisync]
+use super::{AsyncArrayUpdateOps, AsyncReadableStorageTraits, AsyncReadableWritableStorageTraits};
+#[ambisync]
+use crate::array::cache::AsyncArrayCache;
+use crate::array::{ArrayBytes, Indexer, Resources};
 
 pub(super) struct CachedArrayPartialEncoder<TStorage: ?Sized, C: ?Sized, E: ?Sized> {
     pub(super) cached: ArrayCached<TStorage, C>,
@@ -21,50 +28,54 @@ pub(super) struct CachedArrayPartialEncoder<TStorage: ?Sized, C: ?Sized, E: ?Siz
     pub(super) chunk_indices: ArrayIndices,
 }
 
-impl<TStorage, C, E> SyncArrayPartialDecoderSubchunkingTraits
+#[ambisync(async(flavor = async_trait(path = maybe_send_sync::async_trait)))]
+impl<TStorage, C, E> AsyncArrayPartialDecoderSubchunkingTraits
     for CachedArrayPartialEncoder<TStorage, C, E>
 where
-    TStorage: ?Sized + SyncReadableWritableStorageTraits + 'static,
-    C: SyncArrayCache + ?Sized + 'static,
-    E: SyncArrayPartialEncoderTraits + ?Sized + 'static,
+    TStorage: ?Sized + AsyncReadableWritableStorageTraits + 'static,
+    C: AsyncArrayCache + ?Sized + 'static,
+    E: AsyncArrayPartialEncoderTraits + ?Sized + 'static,
 {
-    fn local_subchunk_grids(
+    async fn local_subchunk_grids(
         &self,
         options: &CodecOptions,
         resources: &Resources,
     ) -> Result<Vec<Option<ChunkGrid>>, CodecError> {
-        self.encoder.local_subchunk_grids(options, resources)
+        self.encoder.local_subchunk_grids(options, resources).await
     }
 }
 
-impl<TStorage, C, E> SyncArrayPartialDecoderTraits for CachedArrayPartialEncoder<TStorage, C, E>
+#[ambisync(async(flavor = async_trait(path = maybe_send_sync::async_trait)))]
+impl<TStorage, C, E> AsyncArrayPartialDecoderTraits for CachedArrayPartialEncoder<TStorage, C, E>
 where
-    TStorage: ?Sized + SyncReadableWritableStorageTraits + 'static,
-    C: SyncArrayCache + ?Sized + 'static,
-    E: SyncArrayPartialEncoderTraits + ?Sized + 'static,
+    TStorage: ?Sized + AsyncReadableWritableStorageTraits + 'static,
+    C: AsyncArrayCache + ?Sized + 'static,
+    E: AsyncArrayPartialEncoderTraits + ?Sized + 'static,
 {
     fn data_type(&self) -> &DataType {
         self.encoder.data_type()
     }
 
-    fn exists(&self) -> Result<bool, StorageError> {
-        self.encoder.exists()
+    async fn exists(&self) -> Result<bool, StorageError> {
+        self.encoder.exists().await
     }
 
     fn size_held(&self) -> usize {
         self.encoder.size_held()
     }
 
-    fn partial_decode(
-        &self,
+    async fn partial_decode<'a>(
+        &'a self,
         indexer: &dyn Indexer,
         options: &CodecOptions,
         resources: &Resources,
-    ) -> Result<ArrayBytes<'_>, CodecError> {
-        self.encoder.partial_decode(indexer, options, resources)
+    ) -> Result<ArrayBytes<'a>, CodecError> {
+        self.encoder
+            .partial_decode(indexer, options, resources)
+            .await
     }
 
-    fn partial_decode_into(
+    async fn partial_decode_into(
         &self,
         indexer: &dyn Indexer,
         output_target: &mut ArrayBytesTarget<'_>,
@@ -73,6 +84,7 @@ where
     ) -> Result<(), CodecError> {
         self.encoder
             .partial_decode_into(indexer, output_target, options, resources)
+            .await
     }
 
     fn supports_partial_decode(&self) -> bool {
@@ -80,21 +92,23 @@ where
     }
 }
 
-impl<TStorage, C, E> SyncArrayPartialEncoderTraits for CachedArrayPartialEncoder<TStorage, C, E>
+#[ambisync(async(flavor = async_trait(path = maybe_send_sync::async_trait)))]
+impl<TStorage, C, E> AsyncArrayPartialEncoderTraits for CachedArrayPartialEncoder<TStorage, C, E>
 where
-    TStorage: ?Sized + SyncReadableWritableStorageTraits + 'static,
-    C: SyncArrayCache + ?Sized + 'static,
-    E: SyncArrayPartialEncoderTraits + ?Sized + 'static,
+    TStorage: ?Sized + AsyncReadableWritableStorageTraits + 'static,
+    C: AsyncArrayCache + ?Sized + 'static,
+    E: AsyncArrayPartialEncoderTraits + ?Sized + 'static,
 {
-    fn erase(&self) -> Result<(), CodecError> {
-        let result = self.encoder.erase();
+    async fn erase(&self) -> Result<(), CodecError> {
+        let result = self.encoder.erase().await;
         self.cached
             .cache()
-            .invalidate_cached_chunk(self.cached.array().as_ref(), &self.chunk_indices);
+            .async_invalidate_cached_chunk(self.cached.array().as_ref(), &self.chunk_indices)
+            .await;
         result
     }
 
-    fn partial_encode(
+    async fn partial_encode(
         &self,
         indexer: &dyn Indexer,
         bytes: &ArrayBytes<'_>,
@@ -103,10 +117,12 @@ where
     ) -> Result<(), CodecError> {
         let result = self
             .encoder
-            .partial_encode(indexer, bytes, options, resources);
+            .partial_encode(indexer, bytes, options, resources)
+            .await;
         self.cached
             .cache()
-            .invalidate_cached_chunk(self.cached.array().as_ref(), &self.chunk_indices);
+            .async_invalidate_cached_chunk(self.cached.array().as_ref(), &self.chunk_indices)
+            .await;
         result
     }
 
@@ -115,30 +131,33 @@ where
     }
 }
 
+#[ambisync(sync(drop_bounds(MaybeSend)))]
 #[inherent]
-impl<TStorage, C> SyncArrayUpdateOps for ArrayCached<TStorage, C>
+impl<TStorage, C> AsyncArrayUpdateOps for ArrayCached<TStorage, C>
 where
-    TStorage: ?Sized + SyncReadableWritableStorageTraits + 'static,
-    C: SyncArrayCache + ?Sized + 'static,
+    TStorage: ?Sized + AsyncReadableWritableStorageTraits + 'static,
+    C: AsyncArrayCache + ?Sized + 'static,
 {
     #[allow(clippy::missing_errors_doc)]
-    pub fn store_partial_chunk<'a, T: IntoArrayBytes<'a>>(
+    pub async fn async_store_partial_chunk<'a, T: IntoArrayBytes<'a> + MaybeSend>(
         &self,
         chunk_indices: &[u64],
         indexer: &dyn Indexer,
         indexer_data: T,
         resources: &Resources,
     ) -> Result<(), ArrayError> {
-        let result =
-            self.array()
-                .store_partial_chunk(chunk_indices, indexer, indexer_data, resources);
+        let result = self
+            .array()
+            .async_store_partial_chunk(chunk_indices, indexer, indexer_data, resources)
+            .await;
         self.cache()
-            .invalidate_cached_chunk(self.array().as_ref(), chunk_indices);
+            .async_invalidate_cached_chunk(self.array().as_ref(), chunk_indices)
+            .await;
         result
     }
 
     #[allow(clippy::missing_errors_doc)]
-    pub fn store_array_subset<'a, T: IntoArrayBytes<'a>>(
+    pub async fn async_store_array_subset<'a, T: IntoArrayBytes<'a> + MaybeSend>(
         &self,
         array_subset: &dyn ArraySubsetTraits,
         subset_data: T,
@@ -146,15 +165,19 @@ where
     ) -> Result<(), ArrayError> {
         let result = self
             .array()
-            .store_array_subset(array_subset, subset_data, resources);
+            .async_store_array_subset(array_subset, subset_data, resources)
+            .await;
         let invalidated = match self.array().chunks_in_array_subset(array_subset) {
             Ok(Some(chunks)) => {
                 self.cache()
-                    .invalidate_cached_chunks(self.array().as_ref(), &chunks);
+                    .async_invalidate_cached_chunks(self.array().as_ref(), &chunks)
+                    .await;
                 Ok(())
             }
             Ok(None) => {
-                self.cache().invalidate_cached_all(self.array().as_ref());
+                self.cache()
+                    .async_invalidate_cached_all(self.array().as_ref())
+                    .await;
                 Ok(())
             }
             Err(err) => Err(err.into()),
@@ -163,31 +186,39 @@ where
     }
 
     #[allow(clippy::missing_errors_doc)]
-    pub fn compact_chunk(
+    pub async fn async_compact_chunk(
         &self,
         chunk_indices: &[u64],
         resources: &Resources,
     ) -> Result<bool, ArrayError> {
-        let compacted = self.array().compact_chunk(chunk_indices, resources);
+        let compacted = self
+            .array()
+            .async_compact_chunk(chunk_indices, resources)
+            .await;
         if !matches!(compacted, Ok(false)) {
             self.cache()
-                .invalidate_cached_chunk(self.array().as_ref(), chunk_indices);
+                .async_invalidate_cached_chunk(self.array().as_ref(), chunk_indices)
+                .await;
         }
         compacted
     }
 
     #[allow(clippy::must_use_candidate)]
-    pub fn readable(&self) -> Array<dyn SyncReadableStorageTraits> {
-        self.array().readable()
+    #[sync_name(readable)]
+    pub fn async_readable(&self) -> Array<dyn AsyncReadableStorageTraits> {
+        self.array().async_readable()
     }
 
     #[allow(clippy::missing_errors_doc)]
-    pub fn partial_encoder(
+    pub async fn async_partial_encoder(
         &self,
         chunk_indices: &[u64],
         resources: &Resources,
-    ) -> Result<Arc<dyn SyncArrayPartialEncoderTraits>, ArrayError> {
-        let encoder = self.array().partial_encoder(chunk_indices, resources)?;
+    ) -> Result<Arc<dyn AsyncArrayPartialEncoderTraits>, ArrayError> {
+        let encoder = self
+            .array()
+            .async_partial_encoder(chunk_indices, resources)
+            .await?;
         Ok(Arc::new(CachedArrayPartialEncoder {
             cached: self.clone(),
             encoder,
@@ -197,9 +228,15 @@ where
 }
 
 #[cfg(test)]
+#[ambisync::scope(sync(fns("{}_async")))]
 mod tests {
     #![expect(clippy::single_range_in_vec_init)]
     use super::*;
+    #[cfg(feature = "async")]
+    use crate::array::cache::{
+        AsyncChunkCacheDecoded, AsyncChunkCacheEncoded, AsyncChunkCachePartialDecoder,
+        AsyncChunkCacheTraits,
+    };
     use crate::array::cache::{
         SyncChunkCacheDecoded, SyncChunkCacheEncoded, SyncChunkCachePartialDecoder,
         SyncChunkCacheTraits,
@@ -207,28 +244,34 @@ mod tests {
     use crate::array::{ArrayBuilder, ArraySubset, data_type};
     use zarrs_storage::store::MemoryStore;
 
-    fn test_partial_encoder_invalidates<C>(cache: C)
+    #[ambisync]
+    async fn test_partial_encoder_invalidates_async<C>(cache: C)
     where
-        C: SyncChunkCacheTraits + 'static,
+        C: AsyncChunkCacheTraits + 'static,
     {
         let store = Arc::new(MemoryStore::default());
         let array = ArrayBuilder::new(vec![4], vec![2], data_type::uint8(), 0u8)
             .build_arc(store, "/")
             .unwrap();
         array
-            .store_chunk(&[0], &[1u8, 2], &Resources::default())
+            .async_store_chunk(&[0], &[1u8, 2], &Resources::default())
+            .await
             .unwrap();
 
         let cached = ArrayCached::new(array, cache);
         assert_eq!(
             cached
-                .retrieve_chunk::<Vec<u8>>(&[0], &Resources::default())
+                .async_retrieve_chunk::<Vec<u8>>(&[0], &Resources::default())
+                .await
                 .unwrap(),
             vec![1, 2]
         );
-        assert_eq!(cached.cache().len(), 1);
+        assert_eq!(cached.cache().len().await, 1);
 
-        let encoder = cached.partial_encoder(&[0], &Resources::default()).unwrap();
+        let encoder = cached
+            .async_partial_encoder(&[0], &Resources::default())
+            .await
+            .unwrap();
         encoder
             .partial_encode(
                 &ArraySubset::new_with_ranges(&[1..2]),
@@ -236,49 +279,58 @@ mod tests {
                 &CodecOptions::default(),
                 &Resources::default(),
             )
+            .await
             .unwrap();
-        assert!(cached.cache().is_empty());
+        assert!(cached.cache().is_empty().await);
         assert_eq!(
             cached
-                .retrieve_chunk::<Vec<u8>>(&[0], &Resources::default())
+                .async_retrieve_chunk::<Vec<u8>>(&[0], &Resources::default())
+                .await
                 .unwrap(),
             vec![1, 3]
         );
 
-        encoder.erase().unwrap();
-        assert!(cached.cache().is_empty());
+        encoder.erase().await.unwrap();
+        assert!(cached.cache().is_empty().await);
         assert_eq!(
             cached
-                .retrieve_chunk::<Vec<u8>>(&[0], &Resources::default())
+                .async_retrieve_chunk::<Vec<u8>>(&[0], &Resources::default())
+                .await
                 .unwrap(),
             vec![0, 0]
         );
 
-        assert!(!encoder.exists().unwrap());
+        assert!(!encoder.exists().await.unwrap());
     }
 
-    fn test_failed_partial_encode_invalidates<C>(cache: C)
+    #[ambisync]
+    async fn test_failed_partial_encode_invalidates_async<C>(cache: C)
     where
-        C: SyncChunkCacheTraits + 'static,
+        C: AsyncChunkCacheTraits + 'static,
     {
         let store = Arc::new(MemoryStore::default());
         let array = ArrayBuilder::new(vec![4], vec![2], data_type::uint8(), 0u8)
             .build_arc(store, "/")
             .unwrap();
         array
-            .store_chunk(&[0], &[1u8, 2], &Resources::default())
+            .async_store_chunk(&[0], &[1u8, 2], &Resources::default())
+            .await
             .unwrap();
 
         let cached = ArrayCached::new(array, cache);
         assert_eq!(
             cached
-                .retrieve_chunk::<Vec<u8>>(&[0], &Resources::default())
+                .async_retrieve_chunk::<Vec<u8>>(&[0], &Resources::default())
+                .await
                 .unwrap(),
             vec![1, 2]
         );
-        assert_eq!(cached.cache().len(), 1);
+        assert_eq!(cached.cache().len().await, 1);
 
-        let encoder = cached.partial_encoder(&[0], &Resources::default()).unwrap();
+        let encoder = cached
+            .async_partial_encoder(&[0], &Resources::default())
+            .await
+            .unwrap();
         assert!(
             encoder
                 .partial_encode(
@@ -287,22 +339,29 @@ mod tests {
                     &CodecOptions::default(),
                     &Resources::default(),
                 )
+                .await
                 .is_err()
         );
-        assert!(cached.cache().is_empty());
+        assert!(cached.cache().is_empty().await);
     }
 
-    #[test]
-    fn partial_encoder_invalidates_all_cache_value_types() {
-        test_partial_encoder_invalidates(SyncChunkCacheEncoded::new_chunk_limit(1));
-        test_partial_encoder_invalidates(SyncChunkCacheDecoded::new_chunk_limit(1));
-        test_partial_encoder_invalidates(SyncChunkCachePartialDecoder::new_chunk_limit(1));
+    #[ambisync::test]
+    async fn async_partial_encoder_invalidates_all_cache_value_types() {
+        test_partial_encoder_invalidates_async(AsyncChunkCacheEncoded::new_chunk_limit(1)).await;
+        test_partial_encoder_invalidates_async(AsyncChunkCacheDecoded::new_chunk_limit(1)).await;
+        test_partial_encoder_invalidates_async(AsyncChunkCachePartialDecoder::new_chunk_limit(1))
+            .await;
     }
 
-    #[test]
-    fn failed_partial_encode_invalidates_all_cache_value_types() {
-        test_failed_partial_encode_invalidates(SyncChunkCacheEncoded::new_chunk_limit(1));
-        test_failed_partial_encode_invalidates(SyncChunkCacheDecoded::new_chunk_limit(1));
-        test_failed_partial_encode_invalidates(SyncChunkCachePartialDecoder::new_chunk_limit(1));
+    #[ambisync::test]
+    async fn async_failed_partial_encode_invalidates_all_cache_value_types() {
+        test_failed_partial_encode_invalidates_async(AsyncChunkCacheEncoded::new_chunk_limit(1))
+            .await;
+        test_failed_partial_encode_invalidates_async(AsyncChunkCacheDecoded::new_chunk_limit(1))
+            .await;
+        test_failed_partial_encode_invalidates_async(
+            AsyncChunkCachePartialDecoder::new_chunk_limit(1),
+        )
+        .await;
     }
 }

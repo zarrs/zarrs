@@ -8,17 +8,16 @@ use super::{
     validate_partial_chunk_indexer, validate_target_num_elements,
 };
 #[cfg(feature = "async")]
-use crate::array::cache::{AsyncCachedArray, AsyncChunkCacheTraits, SealedAsync};
-use crate::array::cache::{
-    CachedArrayMeta, ChunkCacheType, ChunkCacheTypeEncoded, SealedSync, SyncCachedArray,
-    SyncChunkCacheTraits,
-};
+use crate::array::cache::SealedAsync;
+#[ambisync::ambisync]
+use crate::array::cache::{AsyncCachedArray, AsyncChunkCacheTraits};
+use crate::array::cache::{CachedArrayMeta, ChunkCacheType, ChunkCacheTypeEncoded, SealedSync};
 use crate::array::{
     ArrayBytes, ArrayError, ChunkShape, ChunkShapeTraits, CodecOptions, Indexer, Resources,
 };
-#[cfg(feature = "async")]
+#[ambisync::ambisync]
 use zarrs_codec::AsyncArrayPartialDecoderTraits;
-use zarrs_codec::{ArrayBytesTarget, ArrayToBytesCodecTraits, SyncArrayPartialDecoderTraits};
+use zarrs_codec::{ArrayBytesTarget, ArrayToBytesCodecTraits};
 
 impl ChunkCacheType for ChunkCacheTypeEncoded {
     fn size(&self) -> usize {

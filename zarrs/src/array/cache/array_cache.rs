@@ -9,23 +9,23 @@
 
 use std::sync::Arc;
 
-use super::chunk_cache_type::validate_chunk_indices;
+#[ambisync::ambisync]
+use super::AsyncChunkCacheTraits;
 #[cfg(feature = "async")]
-use super::{AsyncChunkCacheTraits, SealedAsync};
-use super::{SealedSync, SyncChunkCacheTraits};
+use super::SealedAsync;
+use super::SealedSync;
+use super::chunk_cache_type::validate_chunk_indices;
 use crate::array::array_ops::{fill_value_bytes, subchunk_grid_at_level};
 use crate::array::{
     Array, ArrayBytes, ArrayError, ArraySubset, ArraySubsetTraits, ChunkGrid, ChunkShape,
     ChunkShapeTraits, CodecChainBound, CodecOptions, DataType, FillValue, Indexer,
 };
-#[cfg(feature = "async")]
+#[ambisync::ambisync]
 use zarrs_codec::AsyncArrayPartialDecoderTraits;
-use zarrs_codec::{
-    ArrayBytesTarget, Resources, SyncArrayPartialDecoderTraits, decode_into_array_bytes_target,
-};
-#[cfg(feature = "async")]
+use zarrs_codec::{ArrayBytesTarget, Resources, decode_into_array_bytes_target};
+#[ambisync::ambisync]
 use zarrs_storage::AsyncReadableStorageTraits;
-use zarrs_storage::{Bytes, MaybeSend, MaybeSync, SyncReadableStorageTraits};
+use zarrs_storage::{Bytes, MaybeSend, MaybeSync};
 
 /// Storage-independent array metadata needed by cache operations.
 pub trait CachedArrayMeta: MaybeSend + MaybeSync {

@@ -64,9 +64,9 @@ use std::sync::Arc;
 
 use super::{ArrayBytes, ArrayError};
 use crate::array::{ArrayIndices, Indexer};
-#[cfg(feature = "async")]
+#[ambisync::ambisync]
 use zarrs_codec::AsyncArrayPartialDecoderTraits;
-use zarrs_codec::{CodecOptions, Resources, SyncArrayPartialDecoderTraits};
+use zarrs_codec::{CodecOptions, Resources};
 
 use zarrs_storage::{Bytes, MaybeSend, MaybeSync};
 

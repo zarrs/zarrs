@@ -1,18 +1,29 @@
+use ambisync::ambisync;
+#[ambisync]
+use zarrs_codec::AsyncArrayPartialDecoderTraits;
+use zarrs_codec::{ArrayBytesTarget, CodecError, Resources};
+use zarrs_storage::{Bytes, MaybeSync};
+
 #[cfg(doc)]
 use super::ArraySubset;
 use super::{
     Arc, ArrayError, ArrayIndices, ArrayOps, ArraySubsetTraits, ChunkGrid, FromArrayBytes, Indexer,
 };
-use crate::IntoConcurrentLimitIterator;
-#[cfg(not(target_arch = "wasm32"))]
-use rayon::iter::ParallelIterator;
-use zarrs_codec::{ArrayBytesTarget, CodecError, Resources, SyncArrayPartialDecoderTraits};
-use zarrs_storage::{Bytes, MaybeSync};
 
-/// Synchronous array read operations.
+#[ambisync(
+    sync(
+        declaration {
+            /// Synchronous array read operations.
+            ///
+            /// These operations decode with the array's [`codec_options`](ArrayOps::codec_options).
+            pub trait SyncArrayReadOps: ArrayOps + MaybeSync {}
+        }
+    )
+)]
+/// Asynchronous array read operations.
 ///
 /// These operations decode with the array's [`codec_options`](ArrayOps::codec_options).
-pub trait SyncArrayReadOps: ArrayOps + MaybeSync {
+pub trait AsyncArrayReadOps: ArrayOps {
     /// Read and decode the chunk at `chunk_indices` into its bytes or the fill value if it does not exist.
     ///
     /// # Errors
@@ -23,12 +34,14 @@ pub trait SyncArrayReadOps: ArrayOps + MaybeSync {
     ///
     /// # Panics
     /// Panics if the number of elements in the chunk exceeds `usize::MAX`.
-    fn retrieve_chunk<T: FromArrayBytes>(
+    async fn async_retrieve_chunk<T: FromArrayBytes>(
         &self,
         chunk_indices: &[u64],
         resources: &Resources,
     ) -> Result<T, ArrayError> {
-        let chunk = self.retrieve_chunk_if_exists::<T>(chunk_indices, resources)?;
+        let chunk = self
+            .async_retrieve_chunk_if_exists::<T>(chunk_indices, resources)
+            .await?;
         super::chunk_or_fill_value(self, chunk_indices, chunk)
     }
 
@@ -45,7 +58,7 @@ pub trait SyncArrayReadOps: ArrayOps + MaybeSync {
     ///  - an underlying store error.
     ///
     /// If an error is returned, `output_target` may have been partially written.
-    fn retrieve_chunk_into(
+    async fn async_retrieve_chunk_into(
         &self,
         chunk_indices: &[u64],
         output_target: &mut ArrayBytesTarget<'_>,
@@ -62,13 +75,14 @@ pub trait SyncArrayReadOps: ArrayOps + MaybeSync {
     ///
     /// # Panics
     /// Panics if the number of array elements in the chunk exceeds `usize::MAX`.
-    fn retrieve_chunks<T: FromArrayBytes>(
+    async fn async_retrieve_chunks<T: FromArrayBytes>(
         &self,
         chunks: &dyn ArraySubsetTraits,
         resources: &Resources,
     ) -> Result<T, ArrayError> {
         let array_subset = self.chunks_subset(chunks)?;
-        self.retrieve_array_subset(&array_subset, resources)
+        self.async_retrieve_array_subset(&array_subset, resources)
+            .await
     }
 
     /// Read and decode the elements selected by `indexer` in the chunk at `chunk_indices` into their bytes.
@@ -85,7 +99,7 @@ pub trait SyncArrayReadOps: ArrayOps + MaybeSync {
     ///
     /// # Panics
     /// Will panic if the number of elements in `indexer` is `usize::MAX` or larger.
-    fn retrieve_partial_chunk<T: FromArrayBytes>(
+    async fn async_retrieve_partial_chunk<T: FromArrayBytes>(
         &self,
         chunk_indices: &[u64],
         indexer: &dyn Indexer,
@@ -107,7 +121,7 @@ pub trait SyncArrayReadOps: ArrayOps + MaybeSync {
     ///  - an underlying store error.
     ///
     /// If an error is returned, `output_target` may have been partially written.
-    fn retrieve_partial_chunk_into(
+    async fn async_retrieve_partial_chunk_into(
         &self,
         chunk_indices: &[u64],
         indexer: &dyn Indexer,
@@ -127,7 +141,7 @@ pub trait SyncArrayReadOps: ArrayOps + MaybeSync {
     ///
     /// # Panics
     /// Panics if attempting to reference a byte beyond `usize::MAX`.
-    fn retrieve_array_subset<T: FromArrayBytes>(
+    async fn async_retrieve_array_subset<T: FromArrayBytes>(
         &self,
         array_subset: &dyn ArraySubsetTraits,
         resources: &Resources,
@@ -143,7 +157,7 @@ pub trait SyncArrayReadOps: ArrayOps + MaybeSync {
     ///
     /// # Panics
     /// Panics if the number of elements in the chunk exceeds `usize::MAX`.
-    fn retrieve_chunk_if_exists<T: FromArrayBytes>(
+    async fn async_retrieve_chunk_if_exists<T: FromArrayBytes>(
         &self,
         chunk_indices: &[u64],
         resources: &Resources,
@@ -153,7 +167,10 @@ pub trait SyncArrayReadOps: ArrayOps + MaybeSync {
     ///
     /// # Errors
     /// Returns an [`ArrayError`] if the chunk key cannot be encoded or there is an underlying store error.
-    fn retrieve_encoded_chunk(&self, chunk_indices: &[u64]) -> Result<Option<Bytes>, ArrayError>;
+    async fn async_retrieve_encoded_chunk(
+        &self,
+        chunk_indices: &[u64],
+    ) -> Result<Option<Bytes>, ArrayError>;
 
     /// Retrieve the encoded bytes of the chunks selected by `chunks`.
     ///
@@ -164,7 +181,7 @@ pub trait SyncArrayReadOps: ArrayOps + MaybeSync {
     ///
     /// # Errors
     /// Returns an [`ArrayError`] if `chunks` is out-of-bounds of the chunk grid or has an incompatible dimensionality, a chunk key cannot be encoded, or there is an underlying store error.
-    fn retrieve_encoded_chunks(
+    async fn async_retrieve_encoded_chunks(
         &self,
         chunks: &dyn Indexer,
         resources: &Resources,
@@ -172,15 +189,10 @@ pub trait SyncArrayReadOps: ArrayOps + MaybeSync {
         chunks
             .validate(self.chunk_grid_shape())
             .map_err(CodecError::from)?;
-        let concurrent_limit = resources.compute_target();
-        let retrieve = |chunk_indices: ArrayIndices| self.retrieve_encoded_chunk(&chunk_indices);
-        // `Indexer::iter_indices` is a sequential iterator, so collect it for parallel iteration.
-        chunks
-            .iter_indices()
-            .collect::<Vec<_>>()
-            .concurrent_limit(concurrent_limit)
-            .map(retrieve)
-            .collect()
+        let retrieve = |chunk_indices: ArrayIndices| async move {
+            self.async_retrieve_encoded_chunk(&chunk_indices).await
+        };
+        super::async_concurrent_try_map(chunks, resources.compute_target(), retrieve).await
     }
 
     /// Read and decode the subchunk at `subchunk_indices`.
@@ -188,12 +200,13 @@ pub trait SyncArrayReadOps: ArrayOps + MaybeSync {
     /// # Errors
     /// Returns an [`ArrayError`] if the array does not have a subchunk grid, the subchunk indices
     /// are invalid, there is a codec decoding error, or there is an underlying store error.
-    fn retrieve_subchunk<T: FromArrayBytes>(
+    async fn async_retrieve_subchunk<T: FromArrayBytes>(
         &self,
         subchunk_indices: &[u64],
         resources: &Resources,
     ) -> Result<T, ArrayError> {
-        self.retrieve_subchunk_at_level(0, subchunk_indices, resources)
+        self.async_retrieve_subchunk_at_level(0, subchunk_indices, resources)
+            .await
     }
 
     /// Read and decode the subchunk at `subchunk_indices` from `level`.
@@ -203,7 +216,7 @@ pub trait SyncArrayReadOps: ArrayOps + MaybeSync {
     /// # Errors
     /// Returns an [`ArrayError`] if the selected level does not have a globally resolvable grid,
     /// the subchunk indices are invalid, a codec fails, or there is an underlying store error.
-    fn retrieve_subchunk_at_level<T: FromArrayBytes>(
+    async fn async_retrieve_subchunk_at_level<T: FromArrayBytes>(
         &self,
         level: usize,
         subchunk_indices: &[u64],
@@ -213,7 +226,8 @@ pub trait SyncArrayReadOps: ArrayOps + MaybeSync {
         let array_subset = subchunk_grid
             .subset(subchunk_indices)?
             .ok_or_else(|| ArrayError::InvalidChunkGridIndicesError(subchunk_indices.to_vec()))?;
-        self.retrieve_array_subset(&array_subset, resources)
+        self.async_retrieve_array_subset(&array_subset, resources)
+            .await
     }
 
     /// Read and decode the subchunks at `subchunks`.
@@ -221,12 +235,13 @@ pub trait SyncArrayReadOps: ArrayOps + MaybeSync {
     /// # Errors
     /// Returns an [`ArrayError`] if the array does not have a subchunk grid, any subchunk indices
     /// are invalid, there is a codec decoding error, or there is an underlying store error.
-    fn retrieve_subchunks<T: FromArrayBytes>(
+    async fn async_retrieve_subchunks<T: FromArrayBytes>(
         &self,
         subchunks: &dyn ArraySubsetTraits,
         resources: &Resources,
     ) -> Result<T, ArrayError> {
-        self.retrieve_subchunks_at_level(0, subchunks, resources)
+        self.async_retrieve_subchunks_at_level(0, subchunks, resources)
+            .await
     }
 
     /// Read and decode subchunks from `level`.
@@ -236,7 +251,7 @@ pub trait SyncArrayReadOps: ArrayOps + MaybeSync {
     /// # Errors
     /// Returns an [`ArrayError`] if the selected level does not have a globally resolvable grid,
     /// any subchunk indices are invalid, a codec fails, or there is an underlying store error.
-    fn retrieve_subchunks_at_level<T: FromArrayBytes>(
+    async fn async_retrieve_subchunks_at_level<T: FromArrayBytes>(
         &self,
         level: usize,
         subchunks: &dyn ArraySubsetTraits,
@@ -249,7 +264,8 @@ pub trait SyncArrayReadOps: ArrayOps + MaybeSync {
                 subchunk_grid.grid_shape().to_vec(),
             )
         })?;
-        self.retrieve_array_subset(&array_subset, resources)
+        self.async_retrieve_array_subset(&array_subset, resources)
+            .await
     }
 
     /// Read and decode the `array_subset` of array into a preallocated `output_target`.
@@ -270,7 +286,7 @@ pub trait SyncArrayReadOps: ArrayOps + MaybeSync {
     ///
     /// # Panics
     /// Panics if the number of chunks intersecting `array_subset` exceeds `usize::MAX`.
-    fn retrieve_array_subset_into(
+    async fn async_retrieve_array_subset_into(
         &self,
         array_subset: &dyn ArraySubsetTraits,
         output_target: &mut ArrayBytesTarget<'_>,
@@ -281,11 +297,11 @@ pub trait SyncArrayReadOps: ArrayOps + MaybeSync {
     ///
     /// # Errors
     /// Returns an [`ArrayError`] if initialisation of the partial decoder fails.
-    fn partial_decoder(
+    async fn async_partial_decoder(
         &self,
         chunk_indices: &[u64],
         resources: &Resources,
-    ) -> Result<Arc<dyn SyncArrayPartialDecoderTraits>, ArrayError>;
+    ) -> Result<Arc<dyn AsyncArrayPartialDecoderTraits>, ArrayError>;
 
     /// Return the chunk-local subchunk grid for a chunk, if available.
     ///
@@ -293,12 +309,13 @@ pub trait SyncArrayReadOps: ArrayOps + MaybeSync {
     ///
     /// # Errors
     /// Returns an [`ArrayError`] if the chunk indices are invalid or the local grid cannot be resolved.
-    fn local_subchunk_grid(
+    async fn async_local_subchunk_grid(
         &self,
         chunk_indices: &[u64],
         resources: &Resources,
     ) -> Result<Option<ChunkGrid>, ArrayError> {
-        self.local_subchunk_grid_at_level(0, chunk_indices, resources)
+        self.async_local_subchunk_grid_at_level(0, chunk_indices, resources)
+            .await
     }
 
     /// Return the chunk-local subchunk grid at `level` for a chunk, if available.
@@ -308,15 +325,17 @@ pub trait SyncArrayReadOps: ArrayOps + MaybeSync {
     ///
     /// # Errors
     /// Returns an [`ArrayError`] if the chunk indices are invalid or the local grid hierarchy cannot be resolved.
-    fn local_subchunk_grid_at_level(
+    async fn async_local_subchunk_grid_at_level(
         &self,
         level: usize,
         chunk_indices: &[u64],
         resources: &Resources,
     ) -> Result<Option<ChunkGrid>, ArrayError> {
         Ok(self
-            .partial_decoder(chunk_indices, resources)?
+            .async_partial_decoder(chunk_indices, resources)
+            .await?
             .local_subchunk_grids(self.codec_options(), resources)
+            .await
             .map_err(ArrayError::CodecError)?
             .into_iter()
             .nth(level)

@@ -1,14 +1,10 @@
 use std::sync::Arc;
 
 #[cfg(feature = "async")]
-use super::{
-    AsyncChunkCacheInit, AsyncChunkCacheTraits, AsyncChunkCacheType,
-    AsyncChunkCacheTypePartialDecoder,
-};
-use super::{
-    ChunkCacheType, ChunkCacheTypeDecoded, ChunkCacheTypeEncoded, SyncChunkCacheTraits,
-    SyncChunkCacheType, SyncChunkCacheTypePartialDecoder,
-};
+use super::AsyncChunkCacheInit;
+#[ambisync::ambisync]
+use super::{AsyncChunkCacheTraits, AsyncChunkCacheType, AsyncChunkCacheTypePartialDecoder};
+use super::{ChunkCacheType, ChunkCacheTypeDecoded, ChunkCacheTypeEncoded};
 #[cfg(feature = "async")]
 use crate::array::Indexer;
 use crate::array::{ArrayError, ArrayIndices};
