@@ -4,8 +4,8 @@ use auto_impl::auto_impl;
 
 use super::byte_range::{ByteRange, ByteRangeIterator};
 use super::{
-    MaybeBytes, MaybeSend, MaybeSync, OffsetBytesIterator, StorageError, StoreKey, StoreKeys,
-    StoreKeysPrefixes, StorePrefix, StorePrefixes, SyncMaybeBytesIterator,
+    Bytes, MaybeBytes, MaybeSend, MaybeSync, OffsetBytesIterator, StorageError, StoreKey,
+    StoreKeys, StoreKeysPrefixes, StorePrefix, StorePrefixes, SyncMaybeBytesIterator,
 };
 use crate::CowBytes;
 
@@ -122,37 +122,62 @@ pub fn store_set_partial_many<T: SyncReadableWritableStorageTraits>(
     key: &StoreKey,
     offset_values: OffsetBytesIterator,
 ) -> Result<(), StorageError> {
-    // Read the store key
-    let bytes_out = store.get(key)?.unwrap_or_default();
-    let mut bytes_out: bytes::BytesMut = bytes_out.into();
-
-    // Update the store key
-    for (offset, value) in offset_values {
-        let offset = usize::try_from(offset).unwrap();
-        if bytes_out.len() < offset + value.len() {
-            bytes_out.resize(offset + value.len(), 0);
-        }
-        bytes_out[offset..offset + value.len()].copy_from_slice(&value);
-    }
-
-    // Write the store key
-    store.set(key, bytes_out.into())
+    let value = store.get(key)?.unwrap_or_default();
+    store.set(key, apply_offset_values(value, offset_values)?.into())
 }
 
-/// Storage that can atomically rename one key to another.
-///
-/// Implementations must replace `destination` atomically if it already exists. The source and
-/// destination must be on the same storage system.
-#[auto_impl(Arc)]
-pub trait SyncAtomicRenameStorageTraits: MaybeSend + MaybeSync {
-    /// Atomically rename `source` to `destination`.
-    ///
-    /// # Errors
-    /// Returns a [`StorageError`] if the rename fails.
-    fn rename(&self, source: &StoreKey, destination: &StoreKey) -> Result<(), StorageError>;
+/// Write each value of `offset_values` at its offset in `value`, which grows (zero-filled) when a
+/// value ends beyond it.
+pub(crate) fn apply_offset_values(
+    value: Bytes,
+    offset_values: OffsetBytesIterator<'_>,
+) -> Result<Bytes, StorageError> {
+    let mut value = bytes::BytesMut::from(value);
+    for (offset, bytes) in offset_values {
+        let range = usize::try_from(offset)
+            .ok()
+            .and_then(|start| Some(start..start.checked_add(bytes.len())?))
+            .ok_or_else(|| {
+                StorageError::Other(format!(
+                    "a value of {} bytes at offset {offset} ends beyond the address space",
+                    bytes.len()
+                ))
+            })?;
+        if value.len() < range.end {
+            value.resize(range.end, 0);
+        }
+        value
+            .get_mut(range)
+            .expect("value was resized to hold the range")
+            .copy_from_slice(&bytes);
+    }
+    Ok(value.freeze())
 }
 
 /// Writable storage traits.
+///
+/// # Implementing `flush`
+///
+/// [`flush`](Self::flush) has no default implementation, so that a store wrapping another cannot
+/// silently skip forwarding it.
+///
+/// **Make writes durable:**
+/// - Stores that acknowledge a write before it is durable, e.g. `zarrs_filesystem`'s
+///   `FilesystemStore` with `WriteSync::Deferred` or `WriteSync::Data`.
+/// - Stores that buffer or defer writes, e.g.
+///   [`DeferredWriteStorageAdapter`](crate::storage_adapter::deferred_write::DeferredWriteStorageAdapter),
+///   a write-back cache, or a zip writer.
+///
+/// **Forward:**
+/// - Every adapter or storage transformer that wraps another store.
+///
+/// **Return `Ok(())`:**
+/// - Stores where every completed write is already durable: object stores via `object_store` or
+///   `opendal` (a successful PUT is durable; for other backends, durability is whatever the
+///   backend provides).
+/// - In-memory stores, which have nothing to make durable.
+/// - Transactional stores (e.g. icechunk), unless the store has uploads still in flight:
+///   `flush` does not commit.
 #[auto_impl(Arc)]
 pub trait SyncWritableStorageTraits: MaybeSend + MaybeSync {
     /// Store bytes at a [`StoreKey`].
@@ -216,6 +241,26 @@ pub trait SyncWritableStorageTraits: MaybeSend + MaybeSync {
     /// If this returns `true`, the store can efficiently handle `set_partial` and `set_partial_many` operations.
     /// If this returns `false`, partial sets will fall back to a full read and write operation.
     fn supports_set_partial(&self) -> bool;
+
+    /// Make the writes that have returned durable at the store's destination.
+    ///
+    /// Once `flush` returns `Ok`, every write that returned before it was called is durable.
+    /// Writes concurrent with `flush` may or may not be covered.
+    /// Unlike [`std::io::Write::flush`], this means durable (e.g. surviving a power failure), not
+    /// just handed to the operating system.
+    ///
+    /// `flush` does not commit transactions (e.g. icechunk sessions), and stores are not flushed
+    /// on [`Drop`].
+    ///
+    /// See [implementing `flush`](SyncWritableStorageTraits#implementing-flush).
+    ///
+    /// # Errors
+    /// Returns a [`StorageError`] if a write could not be made durable.
+    /// Writes since the last successful `flush` may then be lost.
+    /// Whether retrying helps depends on the store: a filesystem reports a write-back error once
+    /// and may drop the data, so a retry can succeed without it, whereas a store that defers writes
+    /// can keep them and retry.
+    fn flush(&self) -> Result<(), StorageError>;
 }
 
 /// A supertrait of [`SyncReadableStorageTraits`] and [`SyncWritableStorageTraits`].

@@ -10,18 +10,21 @@
 use bytes::BytesMut;
 use thiserror::Error;
 use walkdir::WalkDir;
-use zarrs_storage::byte_range::{ByteOffset, ByteRange, ByteRangeIterator, InvalidByteRangeError};
+use zarrs_storage::byte_range::{ByteRange, ByteRangeIterator, InvalidByteRangeError};
 use zarrs_storage::{
     Bytes, CowBytes, MaybeBytes, OffsetBytesIterator, StorageError, StoreKey, StoreKeyError,
-    StoreKeys, StoreKeysPrefixes, StorePrefix, StorePrefixes, SyncAtomicRenameStorageTraits,
-    SyncListableStorageTraits, SyncMaybeBytesIterator, SyncReadableStorageTraits,
-    SyncWritableStorageTraits,
+    StoreKeys, StoreKeysPrefixes, StorePrefix, StorePrefixes, SyncListableStorageTraits,
+    SyncMaybeBytesIterator, SyncReadableStorageTraits, SyncWritableStorageTraits,
 };
 
 #[cfg(target_os = "linux")]
 mod direct_io;
+mod flush;
+mod staging;
+use flush::FlushState;
 use lru::LruCache;
 use positioned_io::{RandomAccessFile, ReadAt, WriteAt};
+use staging::StagingFile;
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::num::NonZeroUsize;
@@ -61,19 +64,132 @@ fn bytes_aligned(size: usize) -> BytesMut {
     bytes.split_off(offset)
 }
 
+/// How much each [`SyncFilesystemStore`] write synchronises before it returns.
+///
+/// A successful [`flush`](SyncWritableStorageTraits::flush) makes completed writes durable
+/// within the filesystem and platform limits below.
+///
+/// | Mode | Each write synchronises | `flush` synchronises | Possible state after a power failure before `flush` |
+/// |---|---|---|---|
+/// | [`Deferred`](Self::Deferred) | Nothing | File data and directories | Missing, empty or partly written |
+/// | [`Data`](Self::Data) | File data | Directories | With atomic writes, the old or new value |
+/// | [`Full`](Self::Full) | File data and directories | Nothing | Durable where directory synchronisation is supported |
+///
+/// On Linux, `flush` uses `syncfs` for the filesystem holding the store, including other dirty data
+/// on that filesystem.
+/// Filesystems mounted within the store are outside its scope.
+/// Other platforms synchronise tracked files and directories individually.
+/// Directory synchronisation is supported on Unix.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum WriteSync {
+    /// Defer synchronisation to [`flush`](SyncWritableStorageTraits::flush).
+    #[default]
+    Deferred,
+    /// Synchronise file data before returning or renaming into place.
+    ///
+    /// With atomic writes, a power failure leaves the old or new value.
+    Data,
+    /// Synchronise file data and changed directory entries, where supported, before returning.
+    Full,
+}
+
+/// An empty path (the parent of a relative single-component path) is the current directory.
+fn dir_or_current(dir: &Path) -> &Path {
+    if dir.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        dir
+    }
+}
+
+fn ignore_not_found(result: std::io::Result<()>) -> std::io::Result<()> {
+    match result {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    }
+}
+
+/// The nearest existing ancestor of `path`, including `path` itself, or else the current directory.
+fn existing_ancestor(path: &Path) -> &Path {
+    path.ancestors()
+        .map(dir_or_current)
+        .find(|dir| dir.exists())
+        .unwrap_or(Path::new("."))
+}
+
+#[cfg(unix)]
+fn sync_dir(dir: &Path) -> std::io::Result<()> {
+    std::fs::File::open(dir_or_current(dir))?.sync_all()
+}
+
+#[cfg(not(unix))]
+#[allow(clippy::unnecessary_wraps)]
+fn sync_dir(_dir: &Path) -> std::io::Result<()> {
+    Ok(())
+}
+
+/// Which [`SyncFilesystemStore`] writes replace a value atomically.
+///
+/// An atomic write stages the value in a sibling temporary file before renaming it into place.
+/// An error before rename leaves the existing value intact.
+/// Directory synchronisation can fail after the replacement becomes visible.
+/// Atomicity covers failed writes and process crashes.
+/// It covers a power failure only with [`WriteSync::Data`] or [`WriteSync::Full`], or after
+/// [`flush`](SyncWritableStorageTraits::flush).
+/// Store listings and sizes include staging files from writes in progress or interrupted by a
+/// crash.
+///
+/// An atomic write replaces the file at the key with a new file: a symbolic or hard link at the
+/// key is replaced rather than written through, and the new file has the default permissions
+/// (subject to the umask) rather than those of the file it replaces.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum WriteAtomicity {
+    /// Write in place.
+    ///
+    /// Fewest metadata operations (no rename), but a failed write or a crash can leave a partly
+    /// written value.
+    None,
+    /// Replace whole values (`set`) atomically.
+    ///
+    /// Partial writes ([`SyncWritableStorageTraits::set_partial_many`]) stay in place and
+    /// non-atomic, so they cost only the bytes written.
+    #[default]
+    WholeValues,
+    /// Replace whole values and partial writes atomically.
+    /// Each partial write stages a copy of the existing value and updates that copy before
+    /// replacing the original.
+    All,
+}
+
 /// Options for use with [`SyncFilesystemStore`]
 #[non_exhaustive]
 #[derive(Debug, Clone, Default)]
 pub struct FilesystemStoreOptions {
+    write_atomicity: WriteAtomicity,
     direct_io: bool,
     file_handle_cache_size: usize,
+    write_sync: WriteSync,
 }
 
 impl FilesystemStoreOptions {
+    /// Set which writes replace a value atomically (default: [`WriteAtomicity::WholeValues`]).
+    pub fn write_atomicity(&mut self, write_atomicity: WriteAtomicity) -> &mut Self {
+        self.write_atomicity = write_atomicity;
+        self
+    }
+
     /// Set whether or not to enable direct I/O. Needs support from the
     /// operating system (currently only Linux) and file system.
     pub fn direct_io(&mut self, direct_io: bool) -> &mut Self {
         self.direct_io = direct_io;
+        self
+    }
+
+    /// Set how much each write synchronises before returning (default: [`WriteSync::Deferred`]).
+    pub fn write_sync(&mut self, write_sync: WriteSync) -> &mut Self {
+        self.write_sync = write_sync;
         self
     }
 
@@ -112,12 +228,12 @@ struct CachedFile {
 /// A least-recently-used cache of open file handles.
 type HandleCache = Mutex<LruCache<StoreKey, Arc<CachedFile>>>;
 
-/// Lock the file handle cache, recovering it if a thread panicked while holding the lock.
+/// Lock `mutex`, recovering it if a thread panicked while holding the lock.
 ///
-/// Each cache operation is a single call on the locked cache, so the cache is consistent even if
-/// the lock is poisoned.
-fn lock_handle_cache(cache: &HandleCache) -> MutexGuard<'_, LruCache<StoreKey, Arc<CachedFile>>> {
-    cache.lock().unwrap_or_else(PoisonError::into_inner)
+/// Each update under the locks of this crate leaves the guarded data consistent, so a poisoned lock
+/// is still usable.
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// A synchronous file system store.
@@ -128,7 +244,14 @@ fn lock_handle_cache(cache: &HandleCache) -> MutexGuard<'_, LruCache<StoreKey, A
 /// responsibility of the consumer to ensure that a key is not written concurrently with any other
 /// read or write of that key; the store performs no locking of its own.
 ///
-/// Writes synchronise file contents and metadata with [`std::fs::File::sync_all`] before returning success.
+/// By default, whole-value writes (`set`) write to a unique sibling temporary file and atomically
+/// rename it into place (configurable via [`FilesystemStoreOptions::write_atomicity`]), and
+/// partial writes (`set_partial_many`) update the destination file in place and are non-atomic.
+///
+/// By default, writes are not synchronised: call [`flush`](SyncWritableStorageTraits::flush) to
+/// make the writes before it survive a power failure.
+/// [`WriteSync`] can instead synchronise each write before it returns (configurable via
+/// [`FilesystemStoreOptions::write_sync`]).
 ///
 /// Prefix operations ([`erase_prefix`](SyncWritableStorageTraits::erase_prefix),
 /// [`list_prefix`](SyncListableStorageTraits::list_prefix) and
@@ -140,12 +263,31 @@ pub struct SyncFilesystemStore {
     sort: bool,
 }
 
-/// The state of a [`SyncFilesystemStore`].
+/// The state of a [`SyncFilesystemStore`], shared with its staging files.
 #[derive(Debug)]
 struct StoreInner {
     base_path: PathBuf,
     options: FilesystemStoreOptions,
     handle_cache: Option<HandleCache>,
+    flush: FlushState,
+}
+
+impl StoreInner {
+    /// Invalidate the cached file handle for `key`, if any.
+    ///
+    /// Must be called before mutating the file for `key`.
+    fn invalidate_handle(&self, key: &StoreKey) {
+        if let Some(cache) = &self.handle_cache {
+            lock(cache).pop(key);
+        }
+    }
+
+    /// Invalidate all cached file handles.
+    fn invalidate_all_handles(&self) {
+        if let Some(cache) = &self.handle_cache {
+            lock(cache).clear();
+        }
+    }
 }
 
 /// Alias for [`SyncFilesystemStore`].
@@ -172,18 +314,22 @@ impl SyncFilesystemStore {
         if base_path.to_str().is_none() {
             return Err(FilesystemStoreCreateError::InvalidBasePath(base_path));
         }
+        let flush = FlushState::new(options.write_sync, &base_path);
+        Ok(Self::from_parts(base_path, options, flush))
+    }
 
+    fn from_parts(base_path: PathBuf, options: FilesystemStoreOptions, flush: FlushState) -> Self {
         let handle_cache = NonZeroUsize::new(options.file_handle_cache_size)
             .map(|capacity| Mutex::new(LruCache::new(capacity)));
-
-        Ok(Self {
+        Self {
             inner: Arc::new(StoreInner {
                 base_path,
                 options,
                 handle_cache,
+                flush,
             }),
             sort: false,
-        })
+        }
     }
 
     /// Makes the store sort directories/files when walking.
@@ -237,7 +383,7 @@ impl SyncFilesystemStore {
     /// until it is evicted.
     fn open_or_cached(&self, key: &StoreKey) -> Result<Option<Arc<CachedFile>>, StorageError> {
         if let Some(cache) = &self.inner.handle_cache {
-            if let Some(handle) = lock_handle_cache(cache).get(key) {
+            if let Some(handle) = lock(cache).get(key) {
                 return Ok(Some(handle.clone()));
             }
         }
@@ -256,73 +402,20 @@ impl SyncFilesystemStore {
         let handle = Arc::new(CachedFile { file, size });
 
         if let Some(cache) = &self.inner.handle_cache {
-            lock_handle_cache(cache).put(key.clone(), handle.clone());
+            lock(cache).put(key.clone(), handle.clone());
         }
         Ok(Some(handle))
     }
 
-    /// Invalidate the cached file handle for `key`, if any.
-    ///
-    /// Must be called before mutating the file for `key`.
-    fn invalidate_handle(&self, key: &StoreKey) {
-        if let Some(cache) = &self.inner.handle_cache {
-            lock_handle_cache(cache).pop(key);
-        }
-    }
-
-    /// Invalidate all cached file handles.
-    fn invalidate_all_handles(&self) {
-        if let Some(cache) = &self.inner.handle_cache {
-            lock_handle_cache(cache).clear();
-        }
-    }
-
-    fn set_impl(
-        &self,
-        key: &StoreKey,
+    fn write_value_to_file(
+        file: &mut std::fs::File,
         value: &[u8],
-        offset: ByteOffset,
-        truncate: bool,
-    ) -> Result<(), StorageError> {
-        self.invalidate_handle(key);
-
-        // Create directories
-        let key_path = self.key_to_fspath(key);
-        if let Some(parent) = key_path.parent() {
-            if !parent.exists() {
-                std::fs::create_dir_all(parent)?;
-            }
-        }
-
-        let mut flags = OpenOptions::new();
-        flags.write(true).create(true).truncate(truncate);
-
-        // TODO: for now, only Linux support; also no support for `offset != 0`
-        let enable_direct = cfg!(target_os = "linux")
-            && self.inner.options.direct_io
-            && offset == 0
-            && !value.is_empty();
-
-        // If `value` is already page-size aligned, we don't need to copy.
-        let need_copy = value.as_ptr().align_offset(page_size::get()) != 0
-            || !value.len().is_multiple_of(page_size::get());
-
-        #[cfg(target_os = "linux")]
+        enable_direct: bool,
+    ) -> std::io::Result<()> {
         if enable_direct {
-            flags.custom_flags(O_DIRECT);
-        }
-
-        let mut file = flags.open(key_path)?;
-
-        // Write
-        if enable_direct {
-            if offset != 0 {
-                // This is unreachable, but keeping the check for safety.
-                return Err(StorageError::Other(
-                    "Direct I/O with non-zero offset is not supported".to_string(),
-                ));
-            }
-
+            // If `value` is already page-size aligned, we don't need to copy.
+            let need_copy = value.as_ptr().align_offset(page_size::get()) != 0
+                || !value.len().is_multiple_of(page_size::get());
             if need_copy {
                 let mut buf = bytes_aligned(value.len());
                 buf.extend_from_slice(value);
@@ -339,12 +432,50 @@ impl SyncFilesystemStore {
             // Truncate again to requested size
             file.set_len(value.len() as u64)?;
         } else {
-            file.write_all_at(offset, value)?;
+            file.write_all(value)?;
+        }
+        Ok(())
+    }
+
+    fn set_impl(&self, key: &StoreKey, value: &[u8]) -> Result<(), StorageError> {
+        let mut flags = OpenOptions::new();
+        let enable_direct =
+            cfg!(target_os = "linux") && self.inner.options.direct_io && !value.is_empty();
+
+        #[cfg(target_os = "linux")]
+        if enable_direct {
+            flags.custom_flags(O_DIRECT);
         }
 
-        // Surface write-back errors before dropping the file, which ignores close errors.
-        file.sync_all()?;
+        if self.inner.options.write_atomicity != WriteAtomicity::None {
+            let mut staging = StagingFile::create(self, key, &mut flags)?;
+            Self::write_value_to_file(staging.file_mut(), value, enable_direct)?;
+            staging.commit()
+        } else {
+            self.write_in_place(key, flags.truncate(true), |file| {
+                Self::write_value_to_file(file, value, enable_direct)
+            })
+        }
+    }
 
+    /// Open the file for `key` with `flags`, creating it and its parent directories, then
+    /// `write` to it and synchronise it as configured.
+    fn write_in_place(
+        &self,
+        key: &StoreKey,
+        flags: &mut OpenOptions,
+        write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
+    ) -> Result<(), StorageError> {
+        self.inner.invalidate_handle(key);
+
+        let key_path = self.key_to_fspath(key);
+        self.inner.flush.create_parent_dirs(&key_path)?;
+
+        let mut file = flags.write(true).create(true).open(&key_path)?;
+        write(&mut file)?;
+
+        self.inner.flush.sync_data(&file)?;
+        self.inner.flush.file_written(&key_path)?;
         Ok(())
     }
 
@@ -353,36 +484,43 @@ impl SyncFilesystemStore {
     /// rewritten whole, so a partial write costs the bytes written, whatever the file size
     /// (e.g. appending an inner chunk to a shard with partial encoding).
     ///
-    /// Always buffered: the direct I/O path of [`Self::set_impl`] truncates the file to the
-    /// written length.
+    /// Always buffered: the direct I/O path of [`Self::write_value_to_file`] truncates the file to
+    /// the written length.
     fn set_partial_impl(
         &self,
         key: &StoreKey,
         offset_values: OffsetBytesIterator<'_>,
     ) -> Result<(), StorageError> {
-        self.invalidate_handle(key);
-
-        // Create directories
-        let key_path = self.key_to_fspath(key);
-        if let Some(parent) = key_path.parent() {
-            if !parent.exists() {
-                std::fs::create_dir_all(parent)?;
-            }
+        if self.inner.options.write_atomicity == WriteAtomicity::All {
+            return self.set_partial_staged(key, offset_values);
         }
 
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(key_path)?;
+        self.write_in_place(key, OpenOptions::new().truncate(false), |file| {
+            for (offset, value) in offset_values {
+                file.write_all_at(offset, &value)?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Copy the value to a staging file, write each value at its offset, and rename it into place.
+    ///
+    /// `std::io::copy` between files uses `copy_file_range` on Linux.
+    fn set_partial_staged(
+        &self,
+        key: &StoreKey,
+        offset_values: OffsetBytesIterator<'_>,
+    ) -> Result<(), StorageError> {
+        let mut staging = StagingFile::create(self, key, &mut OpenOptions::new())?;
+        ignore_not_found(
+            std::fs::File::open(staging.key_path())
+                .and_then(|mut value| std::io::copy(&mut value, staging.file_mut()).map(drop)),
+        )?;
+        let file = staging.file_mut();
         for (offset, value) in offset_values {
             file.write_all_at(offset, &value)?;
         }
-
-        // Surface write-back errors before dropping the file, which ignores close errors.
-        file.sync_all()?;
-
-        Ok(())
+        staging.commit()
     }
 
     #[cfg(target_os = "linux")]
@@ -563,7 +701,7 @@ impl SyncReadableStorageTraits for SyncFilesystemStore {
 
 impl SyncWritableStorageTraits for SyncFilesystemStore {
     fn set(&self, key: &StoreKey, value: CowBytes<'_>) -> Result<(), StorageError> {
-        Self::set_impl(self, key, &value, 0, true)
+        self.set_impl(key, &value)
     }
 
     fn set_partial_many<'a>(
@@ -575,61 +713,36 @@ impl SyncWritableStorageTraits for SyncFilesystemStore {
     }
 
     fn erase(&self, key: &StoreKey) -> Result<(), StorageError> {
-        self.invalidate_handle(key);
+        self.inner.invalidate_handle(key);
 
+        self.inner.flush.prepare();
         let key_path = self.key_to_fspath(key);
-        let result = std::fs::remove_file(key_path);
-        if let Err(err) = result {
-            match err.kind() {
-                std::io::ErrorKind::NotFound => Ok(()),
-                _ => Err(err.into()),
-            }
-        } else {
-            Ok(())
-        }
+        Ok(ignore_not_found(
+            std::fs::remove_file(&key_path).and_then(|()| self.inner.flush.removed(&key_path)),
+        )?)
     }
 
     fn erase_prefix(&self, prefix: &StorePrefix) -> Result<(), StorageError> {
-        self.invalidate_all_handles();
+        self.inner.invalidate_all_handles();
 
+        self.inner.flush.prepare();
         let prefix_path = self.prefix_to_fs_path(prefix);
-        let result = std::fs::remove_dir_all(prefix_path);
-        if let Err(err) = result {
-            match err.kind() {
-                std::io::ErrorKind::NotFound => Ok(()),
-                _ => Err(err.into()),
-            }
-        } else {
-            Ok(())
-        }
+        Ok(ignore_not_found(
+            std::fs::remove_dir_all(&prefix_path)
+                .and_then(|()| self.inner.flush.removed(&prefix_path)),
+        )?)
     }
 
     fn supports_set_partial(&self) -> bool {
         true
     }
-}
 
-impl SyncAtomicRenameStorageTraits for SyncFilesystemStore {
-    fn rename(&self, source: &StoreKey, destination: &StoreKey) -> Result<(), StorageError> {
-        if source == destination {
-            return Ok(());
-        }
-
-        // The filesystem rename supplies atomicity of the path replacement itself, including across
-        // processes. The handle cache is invalidated first so that a later read opens the renamed
-        // file; a read of either key already in flight may still cache the pre-rename file, which
-        // is why a read must not overlap a rename (see `open_or_cached`).
-        self.invalidate_handle(source);
-        self.invalidate_handle(destination);
-
-        let source_path = self.key_to_fspath(source);
-        let destination_path = self.key_to_fspath(destination);
-        std::fs::rename(source_path, destination_path)?;
-        Ok(())
+    fn flush(&self) -> Result<(), StorageError> {
+        Ok(self.inner.flush.flush()?)
     }
 }
 
-/// The total size of the files under `dir`, with one `stat` per file.
+/// The total size of the files under `dir`.
 fn size_of_files(dir: &Path) -> u64 {
     WalkDir::new(dir)
         .into_iter()
@@ -668,17 +781,24 @@ impl SyncListableStorageTraits for SyncFilesystemStore {
         let dir = std::fs::read_dir(prefix_path);
         if let Ok(dir) = dir {
             for entry in dir {
-                let entry = entry?;
+                let entry = match entry {
+                    Ok(entry) => entry,
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+                    Err(err) => return Err(err.into()),
+                };
                 let fs_path = entry.path();
-                let path = fs_path.file_name().unwrap();
+                let Some(file_name) = fs_path.file_name() else {
+                    continue;
+                };
+                let Some(name_str) = file_name.to_str() else {
+                    continue;
+                };
                 if fs_path.is_dir() {
                     prefixes.push(StorePrefix::new(
-                        prefix.as_str().to_string() + path.to_str().unwrap() + "/",
+                        prefix.as_str().to_string() + name_str + "/",
                     )?);
                 } else {
-                    keys.push(StoreKey::new(
-                        prefix.as_str().to_owned() + path.to_str().unwrap(),
-                    )?);
+                    keys.push(StoreKey::new(prefix.as_str().to_owned() + name_str)?);
                 }
             }
         }
@@ -712,6 +832,9 @@ pub enum FilesystemStoreCreateError {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "linux")]
+    use std::error::Error;
+
     use super::*;
 
     #[test]
@@ -746,5 +869,61 @@ mod tests {
             vec![3]
         );
         store.erase_prefix(&StorePrefix::root()).unwrap();
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    #[cfg_attr(miri, ignore)]
+    fn tracked_flush() -> Result<(), Box<dyn Error>> {
+        for write_sync in [WriteSync::Deferred, WriteSync::Data] {
+            for atomicity in [
+                WriteAtomicity::None,
+                WriteAtomicity::WholeValues,
+                WriteAtomicity::All,
+            ] {
+                let path = tempfile::TempDir::new()?;
+                let mut options = FilesystemStoreOptions::default();
+                options.write_atomicity(atomicity).write_sync(write_sync);
+                let store = SyncFilesystemStore::from_parts(
+                    path.path().to_path_buf(),
+                    options,
+                    FlushState::tracked(write_sync),
+                )
+                .sorted();
+                zarrs_storage::store_test::store_write(&store)?;
+                store.set_partial(&StoreKey::new("a/b")?, 4, Bytes::from_static(b"").into())?;
+                store.flush()?;
+                zarrs_storage::store_test::store_read(&store)?;
+                zarrs_storage::store_test::store_list(&store)?;
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    #[cfg_attr(miri, ignore)]
+    fn tracked_flush_reports_sync_errors() -> Result<(), Box<dyn Error>> {
+        let path = tempfile::TempDir::new()?;
+        let mut options = FilesystemStoreOptions::default();
+        options
+            .write_atomicity(WriteAtomicity::None)
+            .write_sync(WriteSync::Deferred);
+        let store = SyncFilesystemStore::from_parts(
+            path.path().to_path_buf(),
+            options,
+            FlushState::tracked(WriteSync::Deferred),
+        );
+        // /dev/null accepts writes but rejects fsync.
+        let key = StoreKey::new("null")?;
+        std::os::unix::fs::symlink("/dev/null", store.key_to_fspath(&key))?;
+        store.set(&key, Bytes::from_static(b"value").into())?;
+        match store.flush() {
+            Err(StorageError::IOError(err)) => assert_eq!(err.raw_os_error(), Some(libc::EINVAL)),
+            result => panic!("expected a sync error, got {result:?}"),
+        }
+        // The failed paths are cleared.
+        store.flush()?;
+        Ok(())
     }
 }

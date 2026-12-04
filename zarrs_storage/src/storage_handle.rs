@@ -121,6 +121,10 @@ impl<TStorage: ?Sized + SyncWritableStorageTraits> SyncWritableStorageTraits
     fn supports_set_partial(&self) -> bool {
         self.0.supports_set_partial()
     }
+
+    fn flush(&self) -> Result<(), StorageError> {
+        self.0.flush()
+    }
 }
 
 #[cfg(feature = "async")]
@@ -212,6 +216,10 @@ impl<TStorage: ?Sized + AsyncWritableStorageTraits> AsyncWritableStorageTraits
 
     fn supports_set_partial(&self) -> bool {
         self.0.supports_set_partial()
+    }
+
+    async fn flush(&self) -> Result<(), StorageError> {
+        self.0.flush().await
     }
 }
 
