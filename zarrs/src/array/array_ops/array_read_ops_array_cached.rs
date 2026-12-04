@@ -2,30 +2,25 @@ use std::sync::Arc;
 
 use ambisync::ambisync;
 use inherent::inherent;
-#[cfg(feature = "async")]
+use zarrs_codec::ArrayBytesTarget;
+#[ambisync]
 use zarrs_codec::AsyncArrayPartialDecoderTraits;
-use zarrs_codec::{ArrayBytesTarget, SyncArrayPartialDecoderTraits};
 use zarrs_storage::Bytes;
 
-#[cfg(feature = "async")]
+#[ambisync]
 use super::array_read_ops_common::{AsyncRetrieveInto, async_retrieve_multi_chunk_fixed_into};
-use super::array_read_ops_common::{SyncRetrieveInto, retrieve_multi_chunk_fixed_into};
 use super::{
     Array, ArrayCached, ArrayError, ArraySubset, ArraySubsetTraits, COrderBytes, ChunkGrid,
-    CodecOptions, FromArrayBytes, Indexer, SyncArrayReadOps, SyncReadableStorageTraits,
-    recommended_codec_concurrency,
+    CodecOptions, FromArrayBytes, Indexer, recommended_codec_concurrency,
 };
-#[cfg(feature = "async")]
+#[ambisync]
 use super::{AsyncArrayReadOps, AsyncReadableStorageTraits};
 use crate::array::array_bytes_internal::{
     FixedDecodeBuffers, merge_cached_chunks, optional_innermost_with_depth,
 };
-#[cfg(feature = "async")]
+#[ambisync]
 use crate::array::cache::{
     AsyncArrayCache, async_retrieve_chunk_overlap_bytes, async_retrieve_chunk_overlap_into,
-};
-use crate::array::cache::{
-    SyncArrayCache, retrieve_chunk_overlap_bytes, retrieve_chunk_overlap_into,
 };
 use crate::array::concurrency::concurrency_chunks_and_codec;
 use crate::array::{ArrayBytes, ArrayIndices, DataType, Resources};

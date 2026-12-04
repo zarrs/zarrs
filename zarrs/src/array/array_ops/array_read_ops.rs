@@ -1,7 +1,7 @@
 use ambisync::ambisync;
-#[cfg(feature = "async")]
+#[ambisync]
 use zarrs_codec::AsyncArrayPartialDecoderTraits;
-use zarrs_codec::{ArrayBytesTarget, CodecError, Resources, SyncArrayPartialDecoderTraits};
+use zarrs_codec::{ArrayBytesTarget, CodecError, Resources};
 use zarrs_storage::{Bytes, MaybeSync};
 
 #[cfg(doc)]

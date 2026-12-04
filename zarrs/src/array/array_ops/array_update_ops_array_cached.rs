@@ -2,29 +2,24 @@ use std::sync::Arc;
 
 use ambisync::ambisync;
 use inherent::inherent;
-use zarrs_codec::{
-    ArrayBytesTarget, CodecError, SyncArrayPartialDecoderSubchunkingTraits,
-    SyncArrayPartialDecoderTraits, SyncArrayPartialEncoderTraits,
-};
-#[cfg(feature = "async")]
+use zarrs_codec::{ArrayBytesTarget, CodecError};
+#[ambisync]
 use zarrs_codec::{
     AsyncArrayPartialDecoderSubchunkingTraits, AsyncArrayPartialDecoderTraits,
     AsyncArrayPartialEncoderTraits,
 };
 use zarrs_storage::StorageError;
 
+#[cfg(feature = "async")]
+use super::MaybeSend;
 use super::{
     Array, ArrayCached, ArrayError, ArrayIndices, ArraySubsetTraits, ChunkGrid, CodecOptions,
-    DataType, IntoArrayBytes, SyncArrayUpdateOps, SyncReadableStorageTraits,
-    SyncReadableWritableStorageTraits,
+    DataType, IntoArrayBytes,
 };
-#[cfg(feature = "async")]
-use super::{
-    AsyncArrayUpdateOps, AsyncReadableStorageTraits, AsyncReadableWritableStorageTraits, MaybeSend,
-};
-#[cfg(feature = "async")]
+#[ambisync]
+use super::{AsyncArrayUpdateOps, AsyncReadableStorageTraits, AsyncReadableWritableStorageTraits};
+#[ambisync]
 use crate::array::cache::AsyncArrayCache;
-use crate::array::cache::SyncArrayCache;
 use crate::array::{ArrayBytes, Indexer, Resources};
 
 pub(super) struct CachedArrayPartialEncoder<TStorage: ?Sized, C: ?Sized, E: ?Sized> {

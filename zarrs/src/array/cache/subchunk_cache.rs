@@ -4,16 +4,15 @@ use std::sync::Arc;
 
 use ambisync::ambisync;
 
-#[cfg(feature = "async")]
+use super::CachedArrayMeta;
+#[ambisync]
 use super::array_cache::array_cache_sealed::AsyncArrayCacheOps;
-use super::array_cache::array_cache_sealed::SyncArrayCacheOps;
-#[cfg(feature = "async")]
+#[ambisync]
 use super::{AsyncCachedArray, AsyncChunkCacheTraits};
-use super::{CachedArrayMeta, SyncCachedArray, SyncChunkCacheTraits};
 use crate::array::{ArrayBytes, ArrayError, ArraySubset, ArraySubsetTraits, CodecOptions, Indexer};
-#[cfg(feature = "async")]
+#[ambisync]
 use zarrs_codec::AsyncArrayPartialDecoderTraits;
-use zarrs_codec::{Resources, SyncArrayPartialDecoderTraits};
+use zarrs_codec::Resources;
 
 mod decoded;
 

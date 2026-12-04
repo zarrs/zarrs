@@ -3,13 +3,14 @@ use inherent::inherent;
 use zarrs_codec::{ArrayToBytesCodecTraits, CodecError, CowBytes};
 
 use super::super::concurrency::concurrency_chunks_and_codec;
+#[cfg(feature = "async")]
+use super::MaybeSend;
 use super::{
     Array, ArrayError, ArrayMetadata, ArraySubsetTraits, CodecOptions, Indexer, IntoArrayBytes,
-    MetadataEraseVersion, StorageError, SyncArrayWriteOps, SyncWritableStorageTraits,
-    recommended_codec_concurrency,
+    MetadataEraseVersion, StorageError, recommended_codec_concurrency,
 };
-#[cfg(feature = "async")]
-use super::{AsyncArrayWriteOps, AsyncWritableStorageTraits, MaybeSend};
+#[ambisync]
+use super::{AsyncArrayWriteOps, AsyncWritableStorageTraits};
 use crate::array::array_bytes_internal::extract_array_subset_in_order;
 use crate::array::{ArrayIndices, ChunkShapeTraits, ElementOrder, Resources};
 use crate::node::{meta_key_v2_array, meta_key_v2_attributes, meta_key_v3};

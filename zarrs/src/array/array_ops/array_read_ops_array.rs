@@ -12,19 +12,18 @@ use zarrs_storage::Bytes;
 use super::super::ArrayIndices;
 use super::super::array_bytes_internal::{FixedDecodeBuffers, merge_chunks};
 use super::super::concurrency::concurrency_chunks_and_codec;
-#[cfg(feature = "async")]
+#[ambisync]
 use super::array_read_ops_common::{AsyncRetrieveInto, async_retrieve_multi_chunk_fixed_into};
-use super::array_read_ops_common::{SyncRetrieveInto, retrieve_multi_chunk_fixed_into};
 use super::{
     Array, ArrayError, ArraySubsetTraits, ChunkGrid, CodecOptions, FromArrayBytes, Indexer,
-    SyncArrayReadOps, SyncReadableStorageTraits, recommended_codec_concurrency,
+    recommended_codec_concurrency,
 };
-#[cfg(feature = "async")]
+#[ambisync]
 use super::{AsyncArrayReadOps, AsyncReadableStorageTraits};
 use crate::array::{ArrayBytes, ArraySubset, ChunkShapeTraits};
-#[cfg(feature = "async")]
+#[ambisync]
 use zarrs_codec::AsyncArrayPartialDecoderTraits;
-use zarrs_codec::{Resources, SyncArrayPartialDecoderTraits};
+use zarrs_codec::Resources;
 
 #[ambisync]
 #[inherent]

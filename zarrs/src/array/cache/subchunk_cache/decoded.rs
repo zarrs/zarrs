@@ -11,31 +11,27 @@ use futures::{StreamExt, TryStreamExt};
 #[cfg(not(target_arch = "wasm32"))]
 use rayon::iter::ParallelIterator;
 
-#[cfg(feature = "async")]
+#[ambisync]
 use super::super::array_cache::array_cache_sealed::AsyncArrayCacheOps;
-use super::super::array_cache::array_cache_sealed::SyncArrayCacheOps;
 use super::super::chunk_cache_type::{cache_error, validate_chunk_grid_indices};
 use super::SubchunkCache;
 use crate::IntoConcurrentLimitIterator;
 use crate::array::array_bytes_internal::{
     FixedDecodeBuffers, merge_cached_chunks, optional_innermost, optional_innermost_with_depth,
 };
-#[cfg(feature = "async")]
+#[ambisync]
 use crate::array::cache::{AsyncArrayCache, AsyncCachedArray, AsyncChunkCacheTraits};
-use crate::array::cache::{
-    CachedArrayMeta, ChunkCacheTypeDecoded, SyncArrayCache, SyncCachedArray, SyncChunkCacheTraits,
-};
+use crate::array::cache::{CachedArrayMeta, ChunkCacheTypeDecoded};
 use crate::array::concurrency::split_resources;
 use crate::array::{
     ArrayBytes, ArrayError, ArrayIndices, ArrayShape, ArraySubset, ArraySubsetTraits, ChunkGrid,
     CodecOptions, DataType, FillValue, Indexer,
 };
 use zarrs_codec::{
-    ArrayBytesTarget, CodecError, RecommendedConcurrency, Resources,
-    SyncArrayPartialDecoderSubchunkingTraits, SyncArrayPartialDecoderTraits, copy_fill_value_into,
+    ArrayBytesTarget, CodecError, RecommendedConcurrency, Resources, copy_fill_value_into,
     decode_into_array_bytes_target,
 };
-#[cfg(feature = "async")]
+#[ambisync]
 use zarrs_codec::{AsyncArrayPartialDecoderSubchunkingTraits, AsyncArrayPartialDecoderTraits};
 use zarrs_storage::{MaybeSend, MaybeSync, StorageError};
 

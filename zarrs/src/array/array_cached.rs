@@ -1,9 +1,8 @@
 use ambisync::ambisync;
 use std::sync::Arc;
 
-#[cfg(feature = "async")]
+#[ambisync]
 use super::cache::AsyncArrayCache;
-use super::cache::SyncArrayCache;
 use super::{Array, Indexer};
 use zarrs_codec::{CodecCreateError, CodecSpecificOptions};
 use zarrs_storage::{MaybeSend, MaybeSync};

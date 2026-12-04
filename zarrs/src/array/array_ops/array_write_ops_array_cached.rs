@@ -2,16 +2,14 @@ use ambisync::ambisync;
 use inherent::inherent;
 use zarrs_codec::CowBytes;
 
-use super::{
-    ArrayCached, ArrayError, ArraySubsetTraits, Indexer, IntoArrayBytes, StorageError,
-    SyncArrayWriteOps, SyncWritableStorageTraits,
-};
 #[cfg(feature = "async")]
-use super::{AsyncArrayWriteOps, AsyncWritableStorageTraits, MaybeSend};
+use super::MaybeSend;
+use super::{ArrayCached, ArrayError, ArraySubsetTraits, Indexer, IntoArrayBytes, StorageError};
+#[ambisync]
+use super::{AsyncArrayWriteOps, AsyncWritableStorageTraits};
 use crate::array::Resources;
-#[cfg(feature = "async")]
+#[ambisync]
 use crate::array::cache::AsyncArrayCache;
-use crate::array::cache::SyncArrayCache;
 
 #[ambisync(sync(drop_bounds(MaybeSend)))]
 #[inherent]

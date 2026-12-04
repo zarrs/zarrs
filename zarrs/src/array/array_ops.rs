@@ -78,14 +78,11 @@ use super::{
 use crate::IntoConcurrentLimitIterator;
 use crate::config::MetadataEraseVersion;
 use zarrs_codec::{ArrayCodecTraits, RecommendedConcurrency};
-#[cfg(feature = "async")]
+#[ambisync]
 use zarrs_storage::{
     AsyncReadableStorageTraits, AsyncReadableWritableStorageTraits, AsyncWritableStorageTraits,
 };
-use zarrs_storage::{
-    MaybeSend, MaybeSync, StorageError, StoreKey, SyncReadableStorageTraits,
-    SyncReadableWritableStorageTraits, SyncWritableStorageTraits,
-};
+use zarrs_storage::{MaybeSend, MaybeSync, StorageError, StoreKey};
 
 mod array_mut_ops;
 mod array_mut_ops_array;

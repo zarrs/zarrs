@@ -1,16 +1,15 @@
 use ambisync::ambisync;
-#[cfg(feature = "async")]
+#[ambisync]
 use zarrs_codec::AsyncArrayPartialEncoderTraits;
-use zarrs_codec::{Resources, SyncArrayPartialEncoderTraits};
+use zarrs_codec::Resources;
 
-use super::{
-    Arc, Array, ArrayError, ArraySubsetTraits, Indexer, IntoArrayBytes, SyncArrayReadOps,
-    SyncArrayWriteOps, SyncReadableStorageTraits,
-};
+#[cfg(feature = "async")]
+use super::MaybeSend;
+use super::{Arc, Array, ArrayError, ArraySubsetTraits, Indexer, IntoArrayBytes};
 #[cfg(doc)]
 use super::{ArrayOps, ArraySubset};
-#[cfg(feature = "async")]
-use super::{AsyncArrayReadOps, AsyncArrayWriteOps, AsyncReadableStorageTraits, MaybeSend};
+#[ambisync]
+use super::{AsyncArrayReadOps, AsyncArrayWriteOps, AsyncReadableStorageTraits};
 
 #[ambisync(
     sync(

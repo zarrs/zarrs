@@ -9,16 +9,12 @@
 use ambisync::ambisync;
 use std::sync::Arc;
 
-#[cfg(feature = "async")]
+#[ambisync]
 use zarrs_storage::{
     AsyncReadableStorage, AsyncReadableStorageTraits, AsyncReadableWritableStorage,
     AsyncReadableWritableStorageTraits, AsyncWritableStorage, AsyncWritableStorageTraits,
 };
-use zarrs_storage::{
-    StorageError, StorageHandle, SyncReadableStorage, SyncReadableStorageTraits,
-    SyncReadableWritableStorage, SyncReadableWritableStorageTraits, SyncWritableStorage,
-    SyncWritableStorageTraits,
-};
+use zarrs_storage::{StorageError, StorageHandle};
 
 use crate::array::Array;
 

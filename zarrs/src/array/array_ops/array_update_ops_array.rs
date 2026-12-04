@@ -2,22 +2,20 @@ use std::sync::Arc;
 
 use ambisync::ambisync;
 use inherent::inherent;
-#[cfg(feature = "async")]
+#[ambisync]
 use zarrs_codec::AsyncArrayPartialEncoderTraits;
-use zarrs_codec::{
-    ArrayToBytesCodecTraits, CodecError, CodecTraits, Resources, SyncArrayPartialEncoderTraits,
-};
+use zarrs_codec::{ArrayToBytesCodecTraits, CodecError, CodecTraits, Resources};
 
 use super::super::concurrency::concurrency_chunks_and_codec;
-use super::{
-    Array, ArrayError, CodecOptions, Indexer, IntoArrayBytes, SyncArrayUpdateOps,
-    SyncReadableStorageTraits, SyncReadableWritableStorageTraits, SyncWritableStorageTraits,
-    recommended_codec_concurrency,
-};
 #[cfg(feature = "async")]
+use super::MaybeSend;
+use super::{
+    Array, ArrayError, CodecOptions, Indexer, IntoArrayBytes, recommended_codec_concurrency,
+};
+#[ambisync]
 use super::{
     AsyncArrayUpdateOps, AsyncReadableStorageTraits, AsyncReadableWritableStorageTraits,
-    AsyncWritableStorageTraits, MaybeSend,
+    AsyncWritableStorageTraits,
 };
 use crate::array::array_bytes_internal::extract_array_subset_in_order;
 use crate::array::{ArrayIndices, ArraySubsetTraits, ElementOrder, update_array_bytes};
