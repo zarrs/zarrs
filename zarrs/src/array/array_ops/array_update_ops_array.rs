@@ -1,11 +1,12 @@
-use crate::array::ElementOrder;
-use crate::array::array_bytes_internal::extract_array_subset_in_order;
-use inherent::inherent;
 use std::sync::Arc;
-use zarrs_codec::Resources;
 
-#[cfg(not(target_arch = "wasm32"))]
-use rayon::iter::ParallelIterator;
+use ambisync::ambisync;
+use inherent::inherent;
+#[cfg(feature = "async")]
+use zarrs_codec::AsyncArrayPartialEncoderTraits;
+use zarrs_codec::{
+    ArrayToBytesCodecTraits, CodecError, CodecTraits, Resources, SyncArrayPartialEncoderTraits,
+};
 
 use super::super::concurrency::concurrency_chunks_and_codec;
 use super::{
@@ -13,25 +14,34 @@ use super::{
     SyncReadableStorageTraits, SyncReadableWritableStorageTraits, SyncWritableStorageTraits,
     recommended_codec_concurrency,
 };
-use crate::IntoConcurrentLimitIterator;
-use crate::array::{ArrayBytes, ArrayIndices, ArraySubsetTraits, update_array_bytes};
-use zarrs_codec::{
-    ArrayToBytesCodecTraits, CodecError, CodecTraits, SyncArrayPartialEncoderTraits,
+#[cfg(feature = "async")]
+use super::{
+    AsyncArrayUpdateOps, AsyncReadableStorageTraits, AsyncReadableWritableStorageTraits,
+    AsyncWritableStorageTraits, MaybeSend,
 };
+use crate::array::array_bytes_internal::extract_array_subset_in_order;
+use crate::array::{ArrayIndices, ArraySubsetTraits, ElementOrder, update_array_bytes};
 
+#[ambisync(
+    sync(fns("async_{}"), types("Async{} => Sync{}")),
+    async(feature = "async")
+)]
 #[inherent]
-impl<TStorage: ?Sized + SyncReadableWritableStorageTraits + 'static> SyncArrayUpdateOps
+impl<TStorage: ?Sized + AsyncReadableWritableStorageTraits + 'static> AsyncArrayUpdateOps
     for Array<TStorage>
 {
     #[allow(clippy::missing_errors_doc)]
-    pub fn store_partial_chunk<'a, T: IntoArrayBytes<'a>>(
+    pub async fn async_store_partial_chunk<
+        'a,
+        #[sync_bounds(IntoArrayBytes<'a>)] T: IntoArrayBytes<'a> + MaybeSend,
+    >(
         &self,
         chunk_indices: &[u64],
         indexer: &dyn Indexer,
         indexer_data: T,
         resources: &Resources,
     ) -> Result<(), ArrayError> {
-        self.store_partial_chunk_with_options(
+        self.async_store_partial_chunk_with_options(
             chunk_indices,
             indexer,
             indexer_data,
@@ -39,11 +49,15 @@ impl<TStorage: ?Sized + SyncReadableWritableStorageTraits + 'static> SyncArrayUp
             self.codec_options(),
             resources,
         )
+        .await
     }
 
     #[allow(clippy::missing_errors_doc)]
     #[allow(clippy::too_many_lines)]
-    pub fn store_array_subset<'a, T: IntoArrayBytes<'a>>(
+    pub async fn async_store_array_subset<
+        'a,
+        #[sync_bounds(IntoArrayBytes<'a>)] T: IntoArrayBytes<'a> + MaybeSend,
+    >(
         &self,
         array_subset: &dyn ArraySubsetTraits,
         subset_data: T,
@@ -71,26 +85,28 @@ impl<TStorage: ?Sized + SyncReadableWritableStorageTraits + 'static> SyncArrayUp
         if num_chunks == 1 {
             let chunk_indices = chunks.start();
             let chunk_subset = self.chunk_subset(chunk_indices)?;
-            if array_subset == chunk_subset {
+            if chunk_subset == array_subset {
                 // A fast path if the array subset matches the chunk subset
                 // This skips the internal decoding occurring in store_partial_chunk
-                self.store_chunk_with_options(
+                self.async_store_chunk_with_options(
                     chunk_indices,
                     subset_data,
                     order,
                     options,
                     resources,
-                )?;
+                )
+                .await?;
             } else {
                 // Store the chunk subset
-                self.store_partial_chunk_with_options(
+                self.async_store_partial_chunk_with_options(
                     chunk_indices,
                     &array_subset.relative_to(chunk_subset.start())?,
                     subset_data,
                     order,
                     options,
                     resources,
-                )?;
+                )
+                .await?;
             }
         } else {
             let array_subset_shape = array_subset.shape();
@@ -101,6 +117,7 @@ impl<TStorage: ?Sized + SyncReadableWritableStorageTraits + 'static> SyncArrayUp
                 array_subset.num_elements(),
                 order,
             )?;
+
             // Calculate chunk/codec concurrency
             let chunk_shape = self.chunk_shape(&vec![0; self.dimensionality()])?;
             let codec_concurrency = recommended_codec_concurrency(self, &chunk_shape)?;
@@ -111,10 +128,11 @@ impl<TStorage: ?Sized + SyncReadableWritableStorageTraits + 'static> SyncArrayUp
                 &codec_concurrency,
             );
 
-            let store_chunk = |chunk_indices: ArrayIndices| -> Result<(), ArrayError> {
+            let array_subset_start = array_subset.start();
+            let extract_chunk = |chunk_indices: ArrayIndices| -> Result<_, ArrayError> {
                 let chunk_subset_in_array = self.chunk_subset(&chunk_indices)?;
                 let overlap = array_subset.overlap(&chunk_subset_in_array)?;
-                let chunk_subset_in_array_subset = overlap.relative_to(&array_subset.start())?;
+                let chunk_subset_in_array_subset = overlap.relative_to(&array_subset_start)?;
                 let chunk_subset_bytes = extract_array_subset_in_order(
                     &subset_bytes,
                     self.data_type(),
@@ -123,43 +141,56 @@ impl<TStorage: ?Sized + SyncReadableWritableStorageTraits + 'static> SyncArrayUp
                     order,
                 )?;
                 let chunk_subset_in_chunk = overlap.relative_to(chunk_subset_in_array.start())?;
-                self.store_partial_chunk_with_options(
-                    &chunk_indices,
-                    &chunk_subset_in_chunk,
-                    chunk_subset_bytes,
-                    ElementOrder::C,
-                    options,
-                    &resources,
-                )
+                Ok((chunk_indices, chunk_subset_in_chunk, chunk_subset_bytes))
             };
+            let resources = &resources;
 
-            let indices = chunks.indices();
-            indices
-                .concurrent_limit(chunk_concurrent_limit)
-                .try_for_each(store_chunk)?;
+            let store_partial_chunk = |chunk_indices: ArrayIndices| {
+                let chunk = extract_chunk(chunk_indices);
+                async move {
+                    let (chunk_indices, chunk_subset_in_chunk, chunk_subset_bytes) = chunk?;
+                    self.async_store_partial_chunk_with_options(
+                        &chunk_indices,
+                        &chunk_subset_in_chunk,
+                        chunk_subset_bytes,
+                        ElementOrder::C,
+                        options,
+                        resources,
+                    )
+                    .await
+                }
+            };
+            super::async_concurrent_try_for_each(
+                &chunks,
+                chunk_concurrent_limit,
+                store_partial_chunk,
+            )
+            .await?;
         }
 
         Ok(())
     }
 
     #[allow(clippy::missing_errors_doc)]
-    pub fn compact_chunk(
+    pub async fn async_compact_chunk(
         &self,
         chunk_indices: &[u64],
         resources: &Resources,
     ) -> Result<bool, ArrayError> {
         let options = self.codec_options();
-        let chunk_bytes = self.retrieve_encoded_chunk(chunk_indices)?;
+        let chunk_bytes = self.async_retrieve_encoded_chunk(chunk_indices).await?;
         if let Some(chunk_bytes) = chunk_bytes {
+            let chunk_shape = self.chunk_shape(chunk_indices)?;
             if let Some(compacted_bytes) = self.codecs_bound.compact(
                 chunk_bytes.into(),
-                &self.chunk_shape(chunk_indices)?,
+                &chunk_shape,
                 options,
                 resources.compute(),
             )? {
                 // SAFETY: The compacted bytes are already encoded
                 unsafe {
-                    self.store_encoded_chunk(chunk_indices, compacted_bytes)?;
+                    self.async_store_encoded_chunk(chunk_indices, compacted_bytes)
+                        .await?;
                 }
                 Ok(true)
             } else {
@@ -171,22 +202,31 @@ impl<TStorage: ?Sized + SyncReadableWritableStorageTraits + 'static> SyncArrayUp
     }
 
     #[allow(clippy::must_use_candidate)]
-    pub fn readable(&self) -> Array<dyn SyncReadableStorageTraits> {
+    #[sync_name(readable)]
+    pub fn async_readable(&self) -> Array<dyn AsyncReadableStorageTraits> {
         self.with_storage(self.storage.clone().readable())
     }
 
     #[allow(clippy::missing_errors_doc)]
-    pub fn partial_encoder(
+    pub async fn async_partial_encoder(
         &self,
         chunk_indices: &[u64],
         resources: &Resources,
-    ) -> Result<Arc<dyn SyncArrayPartialEncoderTraits>, ArrayError> {
-        self.partial_encoder_with_options(chunk_indices, self.codec_options(), resources)
+    ) -> Result<Arc<dyn AsyncArrayPartialEncoderTraits>, ArrayError> {
+        self.async_partial_encoder_with_options(chunk_indices, self.codec_options(), resources)
+            .await
     }
 }
 
-impl<TStorage: ?Sized + SyncReadableWritableStorageTraits + 'static> Array<TStorage> {
-    pub(in crate::array) fn store_partial_chunk_with_options<'a, T: IntoArrayBytes<'a>>(
+#[ambisync(
+    sync(fns("async_{}"), types("Async{} => Sync{}")),
+    async(feature = "async")
+)]
+impl<TStorage: ?Sized + AsyncReadableWritableStorageTraits + 'static> Array<TStorage> {
+    pub(in crate::array) async fn async_store_partial_chunk_with_options<
+        'a,
+        #[sync_bounds(IntoArrayBytes<'a>)] T: IntoArrayBytes<'a> + MaybeSend,
+    >(
         &self,
         chunk_indices: &[u64],
         indexer: &dyn Indexer,
@@ -213,13 +253,15 @@ impl<TStorage: ?Sized + SyncReadableWritableStorageTraits + 'static> Array<TStor
         let order = super::indexer_element_order(indexer, order);
         // The data of an array subset covering the chunk has the shape of the chunk
         if indexer.as_array_subset().is_some() && indexer.covers_array(&chunk_shape) {
-            return self.store_chunk_with_options(
-                chunk_indices,
-                indexer_data,
-                order,
-                options,
-                resources,
-            );
+            return self
+                .async_store_chunk_with_options(
+                    chunk_indices,
+                    indexer_data,
+                    order,
+                    options,
+                    resources,
+                )
+                .await;
         }
 
         // An `ArraySubset` holds its shape, which is its output shape, so this does not allocate per chunk
@@ -238,15 +280,10 @@ impl<TStorage: ?Sized + SyncReadableWritableStorageTraits + 'static> Array<TStor
             return Ok(());
         }
 
-        // Lock the chunk
-        // let key = self.chunk_key(chunk_indices);
-        // let mutex = self.storage.mutex(&key)?;
-        // let _lock = mutex.lock();
-
         let partial_encoding_storage = if options.experimental_partial_encoding()
             && self.codecs.partial_encoder_capability().partial_encode
         {
-            let storage = self.readable_writable_storage()?;
+            let storage = self.async_readable_writable_storage().await?;
             storage.supports_set_partial().then_some(storage)
         } else {
             None
@@ -254,25 +291,32 @@ impl<TStorage: ?Sized + SyncReadableWritableStorageTraits + 'static> Array<TStor
 
         if let Some(storage) = partial_encoding_storage {
             // A write of only the fill value to a missing chunk leaves it missing.
-            // The read-modify-write path does this (and erases a chunk that becomes all fill) in `store_chunk_with_options`.
+            // The read-modify-write path does this (and erases a chunk that becomes all fill) in `async_store_chunk_with_options`.
             if !options.store_empty_chunks()
                 && indexer_bytes.is_fill_value(self.fill_value())
-                && storage.size_key(&self.chunk_key(chunk_indices)?)?.is_none()
+                && storage
+                    .size_key(&self.chunk_key(chunk_indices)?)
+                    .await?
+                    .is_none()
             {
                 return Ok(());
             }
 
-            let partial_encoder =
-                self.partial_encoder_with_options(chunk_indices, options, resources)?;
+            let partial_encoder = self
+                .async_partial_encoder_with_options(chunk_indices, options, resources)
+                .await?;
             debug_assert!(
                 partial_encoder.supports_partial_encode(),
                 "partial encoder is misrepresenting its capabilities"
             );
-            Ok(partial_encoder.partial_encode(indexer, &indexer_bytes, options, resources)?)
+            partial_encoder
+                .partial_encode(indexer, &indexer_bytes, options, resources)
+                .await?;
+            Ok(())
         } else {
-            let chunk_bytes_old: ArrayBytes<'static> =
-                self.retrieve_chunk_with_options(chunk_indices, options, resources)?;
-            chunk_bytes_old.validate(chunk_shape.iter().product(), self.data_type())?;
+            let chunk_bytes_old = self
+                .async_retrieve_chunk_with_options(chunk_indices, options, resources)
+                .await?;
 
             let chunk_bytes_new = update_array_bytes(
                 chunk_bytes_old,
@@ -282,31 +326,32 @@ impl<TStorage: ?Sized + SyncReadableWritableStorageTraits + 'static> Array<TStor
                 self.data_type(),
             )?;
 
-            self.store_chunk_with_options(
+            self.async_store_chunk_with_options(
                 chunk_indices,
                 chunk_bytes_new,
                 ElementOrder::C,
                 options,
                 resources,
             )
+            .await
         }
     }
 
-    pub(in crate::array) fn partial_encoder_with_options(
+    pub(in crate::array) async fn async_partial_encoder_with_options(
         &self,
         chunk_indices: &[u64],
         options: &CodecOptions,
         resources: &Resources,
-    ) -> Result<Arc<dyn SyncArrayPartialEncoderTraits>, ArrayError> {
+    ) -> Result<Arc<dyn AsyncArrayPartialEncoderTraits>, ArrayError> {
+        let chunk_shape = self.chunk_shape(chunk_indices)?;
+
         // Input/output
         let chunk_key = self.chunk_key(chunk_indices)?;
-        let storage_transformer = self.readable_writable_storage()?;
-        let input_handle = Arc::new((storage_transformer, chunk_key));
-        Ok(self.codecs_bound().partial_encoder(
-            input_handle,
-            &self.chunk_shape(chunk_indices)?,
-            options,
-            resources,
-        )?)
+        let storage_transformer = self.async_readable_writable_storage().await?;
+        let input_output_handle = Arc::new((storage_transformer, chunk_key));
+        Ok(self
+            .codecs_bound()
+            .async_partial_encoder(input_output_handle, &chunk_shape, options, resources)
+            .await?)
     }
 }

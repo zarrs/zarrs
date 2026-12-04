@@ -1,22 +1,47 @@
+use ambisync::ambisync;
+#[cfg(feature = "async")]
+use zarrs_codec::AsyncArrayPartialEncoderTraits;
+use zarrs_codec::{Resources, SyncArrayPartialEncoderTraits};
+
 use super::{
     Arc, Array, ArrayError, ArraySubsetTraits, Indexer, IntoArrayBytes, SyncArrayReadOps,
     SyncArrayWriteOps, SyncReadableStorageTraits,
 };
 #[cfg(doc)]
 use super::{ArrayOps, ArraySubset};
-use zarrs_codec::{Resources, SyncArrayPartialEncoderTraits};
+#[cfg(feature = "async")]
+use super::{AsyncArrayReadOps, AsyncArrayWriteOps, AsyncReadableStorageTraits, MaybeSend};
 
-/// Synchronous array read/write update operations.
+#[ambisync(
+    sync(
+        declaration {
+            /// Synchronous array read/write update operations.
+            ///
+            /// These operations encode and decode with the array's
+            /// [`codec_options`](ArrayOps::codec_options).
+            pub trait SyncArrayUpdateOps: SyncArrayReadOps + SyncArrayWriteOps {}
+        },
+        fns("async_{}"),
+        types("Async{} => Sync{}")
+    ),
+    async(feature = "async")
+)]
+/// Asynchronous array read/write update operations.
 ///
 /// These operations encode and decode with the array's
 /// [`codec_options`](ArrayOps::codec_options).
-pub trait SyncArrayUpdateOps: SyncArrayReadOps + SyncArrayWriteOps {
+pub trait AsyncArrayUpdateOps: AsyncArrayReadOps + AsyncArrayWriteOps {
     /// Encode `indexer_data` and store it in the elements selected by `indexer` in the chunk at `chunk_indices`.
     ///
     /// `indexer` is relative to the chunk. It may be an [`ArraySubset`] or any other
     /// [`Indexer`], such as a list of chunk-relative indices.
     ///
-    /// Prefer to use [`store_chunk`](crate::array::SyncArrayWriteOps::store_chunk) where possible, since this function may decode the chunk before updating it and reencoding it.
+    #[sync_attr(
+        doc = "Prefer to use [`SyncArrayWriteOps::store_chunk`] where possible, since this function may decode the chunk before updating it and reencoding it."
+    )]
+    #[async_attr(
+        doc = "Prefer to use [`AsyncArrayWriteOps::async_store_chunk`] where possible, since this function may decode the chunk before updating it and reencoding it."
+    )]
     ///
     /// # Errors
     /// Returns an [`ArrayError`] if
@@ -28,7 +53,10 @@ pub trait SyncArrayUpdateOps: SyncArrayReadOps + SyncArrayWriteOps {
     ///
     /// # Panics
     /// Panics if attempting to reference a byte beyond `usize::MAX`.
-    fn store_partial_chunk<'a, T: IntoArrayBytes<'a>>(
+    async fn async_store_partial_chunk<
+        'a,
+        #[sync_bounds(IntoArrayBytes<'a>)] T: IntoArrayBytes<'a> + MaybeSend,
+    >(
         &self,
         chunk_indices: &[u64],
         indexer: &dyn Indexer,
@@ -38,7 +66,12 @@ pub trait SyncArrayUpdateOps: SyncArrayReadOps + SyncArrayWriteOps {
 
     /// Encode `subset_data` and store in `array_subset`.
     ///
-    /// Prefer to use [`store_chunk`](crate::array::SyncArrayWriteOps::store_chunk) or [`store_chunks`](crate::array::SyncArrayWriteOps::store_chunks) where possible, since this will decode and encode each chunk intersecting `array_subset`.
+    #[sync_attr(
+        doc = "Prefer to use [`SyncArrayWriteOps::store_chunk`] or [`SyncArrayWriteOps::store_chunks`] where possible, since this will decode and encode each chunk intersecting `array_subset`."
+    )]
+    #[async_attr(
+        doc = "Prefer to use [`AsyncArrayWriteOps::async_store_chunk`] or [`AsyncArrayWriteOps::async_store_chunks`] where possible, since this will decode and encode each chunk intersecting `array_subset`."
+    )]
     ///
     /// # Errors
     /// Returns an [`ArrayError`] if
@@ -50,7 +83,10 @@ pub trait SyncArrayUpdateOps: SyncArrayReadOps + SyncArrayWriteOps {
     /// # Panics
     /// Panics if the number of chunks intersecting `array_subset` exceeds `usize::MAX`, or if
     /// attempting to reference a byte beyond `usize::MAX`.
-    fn store_array_subset<'a, T: IntoArrayBytes<'a>>(
+    async fn async_store_array_subset<
+        'a,
+        #[sync_bounds(IntoArrayBytes<'a>)] T: IntoArrayBytes<'a> + MaybeSend,
+    >(
         &self,
         array_subset: &dyn ArraySubsetTraits,
         subset_data: T,
@@ -65,14 +101,15 @@ pub trait SyncArrayUpdateOps: SyncArrayReadOps + SyncArrayWriteOps {
     /// Returns an [`ArrayError`] if
     ///  - there is a codec error, or
     ///  - an underlying store error.
-    fn compact_chunk(
+    async fn async_compact_chunk(
         &self,
         chunk_indices: &[u64],
         resources: &Resources,
     ) -> Result<bool, ArrayError>;
 
     /// Return a read-only instantiation of the array.
-    fn readable(&self) -> Array<dyn SyncReadableStorageTraits>;
+    #[sync_name(readable)]
+    fn async_readable(&self) -> Array<dyn AsyncReadableStorageTraits>;
 
     /// Initialises a partial encoder for the chunk at `chunk_indices`.
     ///
@@ -80,13 +117,13 @@ pub trait SyncArrayUpdateOps: SyncArrayReadOps + SyncArrayWriteOps {
     /// - partial encoders can hold internal state that may become out of sync, and
     /// - parallel writing to the same chunk [may result in data loss](#parallel-writing).
     ///
-    /// Partial encoding with [`SyncArrayPartialEncoderTraits::partial_encode`] will use parallelism internally where possible.
+    /// Partial encoding with [`AsyncArrayPartialEncoderTraits::partial_encode`] will use parallelism internally where possible.
     ///
     /// # Errors
     /// Returns an [`ArrayError`] if initialisation of the partial encoder fails.
-    fn partial_encoder(
+    async fn async_partial_encoder(
         &self,
         chunk_indices: &[u64],
         resources: &Resources,
-    ) -> Result<Arc<dyn SyncArrayPartialEncoderTraits>, ArrayError>;
+    ) -> Result<Arc<dyn AsyncArrayPartialEncoderTraits>, ArrayError>;
 }
