@@ -254,7 +254,7 @@ pub(in crate::array) fn validate_partial_chunk_subset(
 /// If `order` reorders the elements of `shape`, fixed length data is decoded by `retrieve_into` into buffers with an F-ordered layout, and variable length data is retrieved in C order by `retrieve_c_order` and reordered.
 /// Otherwise, the C and F orders of the elements coincide, and the elements retrieved by `retrieve_c_order` are labelled `order`.
 #[ambisync(
-    sync(fns("async_{}"), types(AsyncFnOnce => FnOnce)),
+    sync(fns("async_{}"), types("Async{} => Sync{}")),
     async(feature = "async")
 )]
 async fn async_retrieve_in_order<T, B>(

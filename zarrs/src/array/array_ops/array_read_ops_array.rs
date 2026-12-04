@@ -14,7 +14,7 @@ use super::super::array_bytes_internal::{FixedDecodeBuffers, merge_chunks};
 use super::super::concurrency::concurrency_chunks_and_codec;
 #[cfg(feature = "async")]
 use super::array_read_ops_common::{AsyncRetrieveInto, async_retrieve_multi_chunk_fixed_into};
-use super::array_read_ops_common::{RetrieveInto, retrieve_multi_chunk_fixed_into};
+use super::array_read_ops_common::{SyncRetrieveInto, retrieve_multi_chunk_fixed_into};
 use super::{
     Array, ArrayError, ArraySubsetTraits, ChunkGrid, CodecOptions, FromArrayBytes, Indexer,
     SyncArrayReadOps, SyncReadableStorageTraits, recommended_codec_concurrency,
@@ -681,7 +681,7 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits + 'static> Array<TStorage> {
 #[ambisync(
     sync(
         fns("async_{}"),
-        types("Async{} => Sync{}", AsyncRetrieveInto => RetrieveInto)
+        types("Async{} => Sync{}")
     ),
     async(feature = "async", attr = #[maybe_send_sync::async_trait])
 )]

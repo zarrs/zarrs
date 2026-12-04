@@ -22,7 +22,7 @@ use crate::array::{
 /// A trait is used rather than closures because asynchronous futures must be `Send` where
 /// `MaybeSend` requires it, which the `AsyncFn` traits cannot express.
 #[ambisync(
-    sync(types(AsyncRetrieveInto => RetrieveInto)),
+    sync(types("Async{} => Sync{}")),
     async(feature = "async", attr = #[maybe_send_sync::async_trait])
 )]
 pub(super) trait AsyncRetrieveInto {
@@ -45,7 +45,7 @@ pub(super) trait AsyncRetrieveInto {
 }
 
 #[ambisync(
-    sync(fns("async_{}"), types(AsyncRetrieveInto => RetrieveInto)),
+    sync(fns("async_{}"), types("Async{} => Sync{}")),
     async(feature = "async")
 )]
 #[expect(clippy::too_many_arguments)]
@@ -86,10 +86,7 @@ where
 
 /// Shared implementation of `AsyncArrayReadOps::async_retrieve_array_subset_into`.
 #[ambisync(
-    sync(
-        fns("async_{}"),
-        types(AsyncRetrieveInto => RetrieveInto, "Async{} => Sync{}")
-    ),
+    sync(fns("async_{}"), types("Async{} => Sync{}")),
     async(feature = "async")
 )]
 pub(super) async fn async_retrieve_array_subset_into<A, R>(
