@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - Add `FilesystemStoreOptions::write_atomicity`. Whole-value writes are atomic by default, and `WriteAtomicity::All` also makes partial writes atomic by copying the existing value.
-- Add `FilesystemStoreOptions::write_sync` (default `WriteSync::Full`)
+- Add `FilesystemStoreOptions::write_sync` and implement `flush`. With the default `WriteSync::Deferred`, call `flush` to make completed writes durable.
 
 ### Changed
 - Rename `FilesystemStore` to `SyncFilesystemStore` and keep `FilesystemStore` as an alias

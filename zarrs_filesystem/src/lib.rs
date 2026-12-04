@@ -19,7 +19,9 @@ use zarrs_storage::{
 
 #[cfg(target_os = "linux")]
 mod direct_io;
+mod flush;
 mod staging;
+use flush::FlushState;
 use lru::LruCache;
 use positioned_io::{RandomAccessFile, ReadAt, WriteAt};
 use staging::StagingFile;
@@ -64,36 +66,32 @@ fn bytes_aligned(size: usize) -> BytesMut {
 
 /// How much each [`SyncFilesystemStore`] write synchronises before it returns.
 ///
+/// A successful [`flush`](SyncWritableStorageTraits::flush) makes completed writes durable
+/// within the filesystem and platform limits below.
+///
+/// | Mode | Each write synchronises | `flush` synchronises | Possible state after a power failure before `flush` |
+/// |---|---|---|---|
+/// | [`Deferred`](Self::Deferred) | Nothing | File data and directories | Missing, empty or partly written |
+/// | [`Data`](Self::Data) | File data | Directories | With atomic writes, the old or new value |
+/// | [`Full`](Self::Full) | File data and directories | Nothing | Durable where directory synchronisation is supported |
+///
+/// On Linux, `flush` uses `syncfs` for the filesystem holding the store, including other dirty data
+/// on that filesystem.
+/// Filesystems mounted within the store are outside its scope.
+/// Other platforms synchronise tracked files and directories individually.
 /// Directory synchronisation is supported on Unix.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum WriteSync {
-    /// Do not synchronise writes.
+    /// Defer synchronisation to [`flush`](SyncWritableStorageTraits::flush).
+    #[default]
     Deferred,
     /// Synchronise file data before returning or renaming into place.
     ///
     /// With atomic writes, a power failure leaves the old or new value.
     Data,
     /// Synchronise file data and changed directory entries, where supported, before returning.
-    #[default]
     Full,
-}
-
-impl WriteSync {
-    pub(crate) fn sync_file(self, file: &std::fs::File) -> std::io::Result<()> {
-        match self {
-            Self::Deferred => Ok(()),
-            Self::Data | Self::Full => file.sync_data(),
-        }
-    }
-
-    /// Synchronise the directory holding `path` if [`Full`](Self::Full).
-    pub(crate) fn sync_parent_dir(self, path: &Path) -> std::io::Result<()> {
-        match (self, path.parent()) {
-            (Self::Full, Some(parent)) => sync_dir(parent),
-            _ => Ok(()),
-        }
-    }
 }
 
 /// An empty path (the parent of a relative single-component path) is the current directory.
@@ -103,6 +101,21 @@ fn dir_or_current(dir: &Path) -> &Path {
     } else {
         dir
     }
+}
+
+fn ignore_not_found(result: std::io::Result<()>) -> std::io::Result<()> {
+    match result {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    }
+}
+
+/// The nearest existing ancestor of `path`, including `path` itself, or else the current directory.
+fn existing_ancestor(path: &Path) -> &Path {
+    path.ancestors()
+        .map(dir_or_current)
+        .find(|dir| dir.exists())
+        .unwrap_or(Path::new("."))
 }
 
 #[cfg(unix)]
@@ -116,45 +129,14 @@ fn sync_dir(_dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Create the missing parent directories of `path`.
-///
-/// If [`WriteSync::Full`], synchronise the parent of each directory created, so the new
-/// directories survive a power failure. The directory holding `path` is synchronised by the caller
-/// after it creates or renames the file.
-pub(crate) fn create_parent_dirs(path: &Path, write_sync: WriteSync) -> std::io::Result<()> {
-    let Some(parent) = path.parent() else {
-        return Ok(());
-    };
-    if parent.exists() {
-        return Ok(());
-    }
-    let existing_ancestor = (write_sync == WriteSync::Full)
-        .then(|| {
-            parent
-                .ancestors()
-                .skip(1)
-                .find(|dir| dir_or_current(dir).exists())
-        })
-        .flatten();
-    std::fs::create_dir_all(parent)?;
-    if let Some(existing_ancestor) = existing_ancestor {
-        for dir in parent.ancestors().skip(1) {
-            sync_dir(dir)?;
-            if dir == existing_ancestor {
-                break;
-            }
-        }
-    }
-    Ok(())
-}
-
 /// Which [`SyncFilesystemStore`] writes replace a value atomically.
 ///
 /// An atomic write stages the value in a sibling temporary file before renaming it into place.
 /// An error before rename leaves the existing value intact.
 /// Directory synchronisation can fail after the replacement becomes visible.
 /// Atomicity covers failed writes and process crashes.
-/// It covers a power failure only with [`WriteSync::Data`] or [`WriteSync::Full`].
+/// It covers a power failure only with [`WriteSync::Data`] or [`WriteSync::Full`], or after
+/// [`flush`](SyncWritableStorageTraits::flush).
 /// Store listings and sizes include staging files from writes in progress or interrupted by a
 /// crash.
 ///
@@ -205,7 +187,7 @@ impl FilesystemStoreOptions {
         self
     }
 
-    /// Set how much each write synchronises before returning (default: [`WriteSync::Full`]).
+    /// Set how much each write synchronises before returning (default: [`WriteSync::Deferred`]).
     pub fn write_sync(&mut self, write_sync: WriteSync) -> &mut Self {
         self.write_sync = write_sync;
         self
@@ -246,17 +228,12 @@ struct CachedFile {
 /// A least-recently-used cache of open file handles.
 type HandleCache = Mutex<LruCache<StoreKey, Arc<CachedFile>>>;
 
-/// Lock the file handle cache, recovering it if a thread panicked while holding the lock.
+/// Lock `mutex`, recovering it if a thread panicked while holding the lock.
 ///
-/// Each cache operation is a single call on the locked cache, so the cache is consistent even if
-/// the lock is poisoned.
-fn lock_handle_cache(cache: &HandleCache) -> MutexGuard<'_, LruCache<StoreKey, Arc<CachedFile>>> {
-    cache.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-/// Evict the cached file handle for `key`, if any.
-pub(crate) fn evict_handle(cache: &HandleCache, key: &StoreKey) {
-    lock_handle_cache(cache).pop(key);
+/// Each update under the locks of this crate leaves the guarded data consistent, so a poisoned lock
+/// is still usable.
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// A synchronous file system store.
@@ -271,8 +248,10 @@ pub(crate) fn evict_handle(cache: &HandleCache, key: &StoreKey) {
 /// rename it into place (configurable via [`FilesystemStoreOptions::write_atomicity`]), and
 /// partial writes (`set_partial_many`) update the destination file in place and are non-atomic.
 ///
-/// By default, writes synchronise the file and its directory before returning success, so that a
-/// write survives a power failure (configurable via [`FilesystemStoreOptions::write_sync`]).
+/// By default, writes are not synchronised: call [`flush`](SyncWritableStorageTraits::flush) to
+/// make the writes before it survive a power failure.
+/// [`WriteSync`] can instead synchronise each write before it returns (configurable via
+/// [`FilesystemStoreOptions::write_sync`]).
 ///
 /// Prefix operations ([`erase_prefix`](SyncWritableStorageTraits::erase_prefix),
 /// [`list_prefix`](SyncListableStorageTraits::list_prefix) and
@@ -290,6 +269,25 @@ struct StoreInner {
     base_path: PathBuf,
     options: FilesystemStoreOptions,
     handle_cache: Option<HandleCache>,
+    flush: FlushState,
+}
+
+impl StoreInner {
+    /// Invalidate the cached file handle for `key`, if any.
+    ///
+    /// Must be called before mutating the file for `key`.
+    fn invalidate_handle(&self, key: &StoreKey) {
+        if let Some(cache) = &self.handle_cache {
+            lock(cache).pop(key);
+        }
+    }
+
+    /// Invalidate all cached file handles.
+    fn invalidate_all_handles(&self) {
+        if let Some(cache) = &self.handle_cache {
+            lock(cache).clear();
+        }
+    }
 }
 
 /// Alias for [`SyncFilesystemStore`].
@@ -316,18 +314,22 @@ impl SyncFilesystemStore {
         if base_path.to_str().is_none() {
             return Err(FilesystemStoreCreateError::InvalidBasePath(base_path));
         }
+        let flush = FlushState::new(options.write_sync, &base_path);
+        Ok(Self::from_parts(base_path, options, flush))
+    }
 
+    fn from_parts(base_path: PathBuf, options: FilesystemStoreOptions, flush: FlushState) -> Self {
         let handle_cache = NonZeroUsize::new(options.file_handle_cache_size)
             .map(|capacity| Mutex::new(LruCache::new(capacity)));
-
-        Ok(Self {
+        Self {
             inner: Arc::new(StoreInner {
                 base_path,
                 options,
                 handle_cache,
+                flush,
             }),
             sort: false,
-        })
+        }
     }
 
     /// Makes the store sort directories/files when walking.
@@ -381,7 +383,7 @@ impl SyncFilesystemStore {
     /// until it is evicted.
     fn open_or_cached(&self, key: &StoreKey) -> Result<Option<Arc<CachedFile>>, StorageError> {
         if let Some(cache) = &self.inner.handle_cache {
-            if let Some(handle) = lock_handle_cache(cache).get(key) {
+            if let Some(handle) = lock(cache).get(key) {
                 return Ok(Some(handle.clone()));
             }
         }
@@ -400,25 +402,9 @@ impl SyncFilesystemStore {
         let handle = Arc::new(CachedFile { file, size });
 
         if let Some(cache) = &self.inner.handle_cache {
-            lock_handle_cache(cache).put(key.clone(), handle.clone());
+            lock(cache).put(key.clone(), handle.clone());
         }
         Ok(Some(handle))
-    }
-
-    /// Invalidate the cached file handle for `key`, if any.
-    ///
-    /// Must be called before mutating the file for `key`.
-    fn invalidate_handle(&self, key: &StoreKey) {
-        if let Some(cache) = &self.inner.handle_cache {
-            evict_handle(cache, key);
-        }
-    }
-
-    /// Invalidate all cached file handles.
-    fn invalidate_all_handles(&self) {
-        if let Some(cache) = &self.inner.handle_cache {
-            lock_handle_cache(cache).clear();
-        }
     }
 
     fn write_value_to_file(
@@ -466,21 +452,31 @@ impl SyncFilesystemStore {
             Self::write_value_to_file(staging.file_mut(), value, enable_direct)?;
             staging.commit()
         } else {
-            self.invalidate_handle(key);
-
-            let write_sync = self.inner.options.write_sync;
-            let key_path = self.key_to_fspath(key);
-            create_parent_dirs(&key_path, write_sync)?;
-
-            flags.write(true).create(true).truncate(true);
-            let mut file = flags.open(&key_path)?;
-            Self::write_value_to_file(&mut file, value, enable_direct)?;
-
-            // Surface write-back errors according to the configured synchronisation mode.
-            write_sync.sync_file(&file)?;
-            write_sync.sync_parent_dir(&key_path)?;
-            Ok(())
+            self.write_in_place(key, flags.truncate(true), |file| {
+                Self::write_value_to_file(file, value, enable_direct)
+            })
         }
+    }
+
+    /// Open the file for `key` with `flags`, creating it and its parent directories, then
+    /// `write` to it and synchronise it as configured.
+    fn write_in_place(
+        &self,
+        key: &StoreKey,
+        flags: &mut OpenOptions,
+        write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
+    ) -> Result<(), StorageError> {
+        self.inner.invalidate_handle(key);
+
+        let key_path = self.key_to_fspath(key);
+        self.inner.flush.create_parent_dirs(&key_path)?;
+
+        let mut file = flags.write(true).create(true).open(&key_path)?;
+        write(&mut file)?;
+
+        self.inner.flush.sync_data(&file)?;
+        self.inner.flush.file_written(&key_path)?;
+        Ok(())
     }
 
     /// Write each value at its offset, in place: the rest of the file is kept, and the file
@@ -499,26 +495,12 @@ impl SyncFilesystemStore {
             return self.set_partial_staged(key, offset_values);
         }
 
-        self.invalidate_handle(key);
-
-        let write_sync = self.inner.options.write_sync;
-        let key_path = self.key_to_fspath(key);
-        create_parent_dirs(&key_path, write_sync)?;
-
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(&key_path)?;
-        for (offset, value) in offset_values {
-            file.write_all_at(offset, &value)?;
-        }
-
-        // Surface write-back errors according to the configured synchronisation mode.
-        write_sync.sync_file(&file)?;
-        write_sync.sync_parent_dir(&key_path)?;
-
-        Ok(())
+        self.write_in_place(key, OpenOptions::new().truncate(false), |file| {
+            for (offset, value) in offset_values {
+                file.write_all_at(offset, &value)?;
+            }
+            Ok(())
+        })
     }
 
     /// Copy the value to a staging file, write each value at its offset, and rename it into place.
@@ -530,13 +512,10 @@ impl SyncFilesystemStore {
         offset_values: OffsetBytesIterator<'_>,
     ) -> Result<(), StorageError> {
         let mut staging = StagingFile::create(self, key, &mut OpenOptions::new())?;
-        match std::fs::File::open(staging.key_path()) {
-            Ok(mut value) => {
-                std::io::copy(&mut value, staging.file_mut())?;
-            }
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-            Err(err) => return Err(err.into()),
-        }
+        ignore_not_found(
+            std::fs::File::open(staging.key_path())
+                .and_then(|mut value| std::io::copy(&mut value, staging.file_mut()).map(drop)),
+        )?;
         let file = staging.file_mut();
         for (offset, value) in offset_values {
             file.write_all_at(offset, &value)?;
@@ -734,29 +713,24 @@ impl SyncWritableStorageTraits for SyncFilesystemStore {
     }
 
     fn erase(&self, key: &StoreKey) -> Result<(), StorageError> {
-        self.invalidate_handle(key);
+        self.inner.invalidate_handle(key);
 
+        self.inner.flush.prepare();
         let key_path = self.key_to_fspath(key);
-        match std::fs::remove_file(&key_path) {
-            Ok(()) => Ok(self.inner.options.write_sync.sync_parent_dir(&key_path)?),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(err) => Err(err.into()),
-        }
+        Ok(ignore_not_found(
+            std::fs::remove_file(&key_path).and_then(|()| self.inner.flush.removed(&key_path)),
+        )?)
     }
 
     fn erase_prefix(&self, prefix: &StorePrefix) -> Result<(), StorageError> {
-        self.invalidate_all_handles();
+        self.inner.invalidate_all_handles();
 
+        self.inner.flush.prepare();
         let prefix_path = self.prefix_to_fs_path(prefix);
-        match std::fs::remove_dir_all(&prefix_path) {
-            Ok(()) => Ok(self
-                .inner
-                .options
-                .write_sync
-                .sync_parent_dir(&prefix_path)?),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(err) => Err(err.into()),
-        }
+        Ok(ignore_not_found(
+            std::fs::remove_dir_all(&prefix_path)
+                .and_then(|()| self.inner.flush.removed(&prefix_path)),
+        )?)
     }
 
     fn supports_set_partial(&self) -> bool {
@@ -764,8 +738,7 @@ impl SyncWritableStorageTraits for SyncFilesystemStore {
     }
 
     fn flush(&self) -> Result<(), StorageError> {
-        // Only writes with `WriteSync::Full` are durable when they return.
-        Ok(())
+        Ok(self.inner.flush.flush()?)
     }
 }
 
@@ -859,6 +832,9 @@ pub enum FilesystemStoreCreateError {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "linux")]
+    use std::error::Error;
+
     use super::*;
 
     #[test]
@@ -893,5 +869,61 @@ mod tests {
             vec![3]
         );
         store.erase_prefix(&StorePrefix::root()).unwrap();
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    #[cfg_attr(miri, ignore)]
+    fn tracked_flush() -> Result<(), Box<dyn Error>> {
+        for write_sync in [WriteSync::Deferred, WriteSync::Data] {
+            for atomicity in [
+                WriteAtomicity::None,
+                WriteAtomicity::WholeValues,
+                WriteAtomicity::All,
+            ] {
+                let path = tempfile::TempDir::new()?;
+                let mut options = FilesystemStoreOptions::default();
+                options.write_atomicity(atomicity).write_sync(write_sync);
+                let store = SyncFilesystemStore::from_parts(
+                    path.path().to_path_buf(),
+                    options,
+                    FlushState::tracked(write_sync),
+                )
+                .sorted();
+                zarrs_storage::store_test::store_write(&store)?;
+                store.set_partial(&StoreKey::new("a/b")?, 4, Bytes::from_static(b"").into())?;
+                store.flush()?;
+                zarrs_storage::store_test::store_read(&store)?;
+                zarrs_storage::store_test::store_list(&store)?;
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    #[cfg_attr(miri, ignore)]
+    fn tracked_flush_reports_sync_errors() -> Result<(), Box<dyn Error>> {
+        let path = tempfile::TempDir::new()?;
+        let mut options = FilesystemStoreOptions::default();
+        options
+            .write_atomicity(WriteAtomicity::None)
+            .write_sync(WriteSync::Deferred);
+        let store = SyncFilesystemStore::from_parts(
+            path.path().to_path_buf(),
+            options,
+            FlushState::tracked(WriteSync::Deferred),
+        );
+        // /dev/null accepts writes but rejects fsync.
+        let key = StoreKey::new("null")?;
+        std::os::unix::fs::symlink("/dev/null", store.key_to_fspath(&key))?;
+        store.set(&key, Bytes::from_static(b"value").into())?;
+        match store.flush() {
+            Err(StorageError::IOError(err)) => assert_eq!(err.raw_os_error(), Some(libc::EINVAL)),
+            result => panic!("expected a sync error, got {result:?}"),
+        }
+        // The failed paths are cleared.
+        store.flush()?;
+        Ok(())
     }
 }

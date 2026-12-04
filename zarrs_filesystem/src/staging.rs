@@ -4,11 +4,10 @@ use std::fs::{File, OpenOptions};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
 
 use zarrs_storage::{StorageError, StoreKey};
 
-use crate::{create_parent_dirs, evict_handle, StoreInner, SyncFilesystemStore};
+use crate::{StoreInner, SyncFilesystemStore};
 
 /// The suffix of the temporary staging file used by atomic writes.
 const STAGING_SUFFIX: &str = ".zarrs.tmp";
@@ -24,14 +23,13 @@ const MAX_STAGING_NAME_PREFIX: usize = 200;
 
 /// A unique sibling temporary file `.<name>.<pid>.<counter>.zarrs.tmp` that atomically replaces
 /// the destination on [`commit`](Self::commit), and is unlinked on drop.
-pub(crate) struct StagingFile {
+pub(crate) struct StagingFile<'a> {
     // Declared before `path`, so the file is closed before it is unlinked on drop.
     file: File,
     path: StagingPath,
     key_path: PathBuf,
-    store: Arc<StoreInner>,
-    /// The key to evict from the handle cache on commit, if the cache is enabled.
-    key: Option<StoreKey>,
+    store: &'a StoreInner,
+    key: &'a StoreKey,
 }
 
 /// The path of a staging file, unlinked on drop unless disarmed.
@@ -55,11 +53,11 @@ impl Drop for StagingPath {
     }
 }
 
-impl StagingFile {
+impl<'a> StagingFile<'a> {
     /// Create a unique sibling staging file for `key` with the provided `open_options`.
     pub(crate) fn create(
-        store: &SyncFilesystemStore,
-        key: &StoreKey,
+        store: &'a SyncFilesystemStore,
+        key: &'a StoreKey,
         open_options: &mut OpenOptions,
     ) -> Result<Self, StorageError> {
         if key == &StoreKey::root() {
@@ -75,7 +73,7 @@ impl StagingFile {
         };
         let name = name.to_string_lossy();
         let name = &name[..name.floor_char_boundary(MAX_STAGING_NAME_PREFIX)];
-        create_parent_dirs(&key_path, store.inner.options.write_sync)?;
+        store.inner.flush.create_parent_dirs(&key_path)?;
         let pid = std::process::id();
         loop {
             let counter = STAGING_COUNTER.fetch_add(1, Ordering::Relaxed);
@@ -86,8 +84,8 @@ impl StagingFile {
                         file,
                         path: StagingPath { path, armed: true },
                         key_path,
-                        store: Arc::clone(&store.inner),
-                        key: store.inner.handle_cache.as_ref().map(|_| key.clone()),
+                        store: &store.inner,
+                        key,
                     });
                 }
                 Err(err) if err.kind() == ErrorKind::AlreadyExists => {}
@@ -118,17 +116,14 @@ impl StagingFile {
             store,
             key,
         } = self;
-        let write_sync = store.options.write_sync;
-        let synced = write_sync.sync_file(&file);
+        let synced = store.flush.sync_data(&file);
         drop(file);
         synced?;
         std::fs::rename(&path.path, &key_path)?;
         path.disarm();
         // Evict after the rename: a handle cached before it would keep serving the old file.
-        if let (Some(cache), Some(key)) = (&store.handle_cache, &key) {
-            evict_handle(cache, key);
-        }
-        write_sync.sync_parent_dir(&key_path)?;
+        store.invalidate_handle(key);
+        store.flush.file_written(&key_path)?;
         Ok(())
     }
 }

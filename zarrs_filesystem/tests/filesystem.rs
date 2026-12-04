@@ -631,3 +631,66 @@ fn filesystem_atomic_write_long_file_name() -> Result<(), Box<dyn Error>> {
     assert_eq!(files_on_disk(path.path()).len(), 1);
     Ok(())
 }
+
+#[test]
+#[cfg_attr(miri, ignore)]
+fn filesystem_flush_all_modes() -> Result<(), Box<dyn Error>> {
+    for write_sync in [WriteSync::Deferred, WriteSync::Data, WriteSync::Full] {
+        for atomicity in [
+            WriteAtomicity::None,
+            WriteAtomicity::WholeValues,
+            WriteAtomicity::All,
+        ] {
+            let path = tempfile::TempDir::new()?;
+            let mut options = FilesystemStoreOptions::default();
+            options.write_atomicity(atomicity).write_sync(write_sync);
+            let store =
+                SyncFilesystemStore::new_with_options(path.path().join("store"), options)?.sorted();
+            // Nothing written yet.
+            store.flush()?;
+            zarrs_storage::store_test::store_write(&store)?;
+            store.set(&"erase/a".try_into()?, Bytes::from_static(b"a").into())?;
+            store.set(&"erase/b/c".try_into()?, Bytes::from_static(b"c").into())?;
+            store.flush()?;
+            zarrs_storage::store_test::store_read(&store)?;
+            store.erase(&"erase/a".try_into()?)?;
+            store.erase_prefix(&"erase/".try_into()?)?;
+            store.flush()?;
+            zarrs_storage::store_test::store_list(&store)?;
+            zarrs_storage::store_test::store_list_size(&store)?;
+        }
+    }
+    Ok(())
+}
+
+/// Writes succeed in a base directory that cannot be opened for `syncfs`, and `flush` reports the
+/// error.
+#[test]
+#[cfg(target_os = "linux")]
+#[cfg_attr(miri, ignore)]
+fn filesystem_flush_unreadable_base() -> Result<(), Box<dyn Error>> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (path, store) = store_with(|o| o.write_sync(WriteSync::Deferred))?;
+    std::fs::set_permissions(path.path(), std::fs::Permissions::from_mode(0o300))?;
+    if std::fs::read_dir(path.path()).is_ok() {
+        // Permissions do not apply (e.g. running as root).
+        std::fs::set_permissions(path.path(), std::fs::Permissions::from_mode(0o700))?;
+        return Ok(());
+    }
+    let set = store.set(&"a".try_into()?, Bytes::from_static(b"value").into());
+    let flush = store.flush();
+    std::fs::set_permissions(path.path(), std::fs::Permissions::from_mode(0o700))?;
+    set?;
+    match flush {
+        Err(zarrs_storage::StorageError::IOError(err)) => {
+            assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+        }
+        result => panic!("expected a permission error from flush, got {result:?}"),
+    }
+    assert_eq!(
+        store.get(&"a".try_into()?)?,
+        Some(Bytes::from_static(b"value"))
+    );
+    Ok(())
+}
