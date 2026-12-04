@@ -195,10 +195,7 @@ impl<TStorage: ?Sized, C: ?Sized> ArrayCached<TStorage, C> {
     }
 }
 
-#[ambisync(
-    sync(fns("async_{}"), types("Async{} => Sync{}")),
-    async(feature = "async")
-)]
+#[ambisync]
 impl<TStorage: ?Sized + MaybeSend + MaybeSync, C: AsyncArrayCache + ?Sized>
     ArrayCached<TStorage, C>
 {

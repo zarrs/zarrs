@@ -26,10 +26,7 @@ use crate::array::{ArrayBytes, ArraySubset, ChunkShapeTraits};
 use zarrs_codec::AsyncArrayPartialDecoderTraits;
 use zarrs_codec::{Resources, SyncArrayPartialDecoderTraits};
 
-#[ambisync(
-    sync(fns("async_{}"), types("Async{} => Sync{}")),
-    async(feature = "async")
-)]
+#[ambisync]
 #[inherent]
 impl<TStorage: ?Sized + AsyncReadableStorageTraits + 'static> AsyncArrayReadOps
     for Array<TStorage>
@@ -315,10 +312,7 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits + 'static> AsyncArrayReadOps
     }
 }
 
-#[ambisync(
-    sync(fns("async_{}"), types("Async{} => Sync{}")),
-    async(feature = "async")
-)]
+#[ambisync]
 impl<TStorage: ?Sized + AsyncReadableStorageTraits + 'static> Array<TStorage> {
     /// Retrieve `array_subset`, which spans `chunks`, with elements in C order.
     ///
@@ -678,13 +672,7 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits + 'static> Array<TStorage> {
     }
 }
 
-#[ambisync(
-    sync(
-        fns("async_{}"),
-        types("Async{} => Sync{}")
-    ),
-    async(feature = "async", flavor = async_trait(path = maybe_send_sync::async_trait))
-)]
+#[ambisync(async(flavor = async_trait(path = maybe_send_sync::async_trait)))]
 impl<TStorage: ?Sized + AsyncReadableStorageTraits + 'static> AsyncRetrieveInto
     for Array<TStorage>
 {

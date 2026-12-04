@@ -16,11 +16,8 @@ use crate::array::Resources;
             /// [`metadata_erase_version`](ArrayOps::metadata_erase_version).
             pub trait SyncArrayWriteOps: ArrayOps {}
         },
-        fns("async_{}"),
-        types("Async{} => Sync{}"),
         drop_bounds(MaybeSend)
-    ),
-    async(feature = "async")
+    )
 )]
 /// Asynchronous array write operations.
 ///

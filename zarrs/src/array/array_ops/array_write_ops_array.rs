@@ -14,10 +14,7 @@ use crate::array::array_bytes_internal::extract_array_subset_in_order;
 use crate::array::{ArrayIndices, ChunkShapeTraits, ElementOrder, Resources};
 use crate::node::{meta_key_v2_array, meta_key_v2_attributes, meta_key_v3};
 
-#[ambisync(
-    sync(fns("async_{}"), types("Async{} => Sync{}"), drop_bounds(MaybeSend)),
-    async(feature = "async")
-)]
+#[ambisync(sync(drop_bounds(MaybeSend)))]
 #[inherent]
 impl<TStorage: ?Sized + AsyncWritableStorageTraits + 'static> AsyncArrayWriteOps
     for Array<TStorage>
@@ -251,10 +248,7 @@ impl<TStorage: ?Sized + AsyncWritableStorageTraits + 'static> AsyncArrayWriteOps
     }
 }
 
-#[ambisync(
-    sync(fns("async_{}"), types("Async{} => Sync{}"), drop_bounds(MaybeSend)),
-    async(feature = "async")
-)]
+#[ambisync(sync(drop_bounds(MaybeSend)))]
 impl<TStorage: ?Sized + AsyncWritableStorageTraits + 'static> Array<TStorage> {
     /// Store `chunk_data`, with elements in `order`.
     pub(in crate::array) async fn async_store_chunk_with_options<

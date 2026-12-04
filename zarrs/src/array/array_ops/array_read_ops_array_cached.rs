@@ -33,10 +33,7 @@ use crate::array::{ArrayBytes, ArrayIndices, DataType, Resources};
 /// Retrieve `array_subset`, which spans `chunks`, with elements in C order.
 ///
 /// `chunks` are the chunks intersecting `array_subset` (see [`array_subset_chunks`](super::array_subset_chunks)).
-#[ambisync(
-    sync(fns("async_{}"), types("Async{} => Sync{}")),
-    async(feature = "async")
-)]
+#[ambisync]
 async fn async_retrieve_array_subset_bytes<TStorage, C>(
     cache: &C,
     array: &Array<TStorage>,
@@ -110,10 +107,7 @@ where
     }
 }
 
-#[ambisync(
-    sync(fns("async_{}"), types("Async{} => Sync{}")),
-    async(feature = "async")
-)]
+#[ambisync]
 async fn async_retrieve_multi_chunk_variable<TStorage, C>(
     cache: &C,
     array: &Array<TStorage>,
@@ -157,10 +151,7 @@ where
     .into())
 }
 
-#[ambisync(
-    sync(fns("async_{}"), types("Async{} => Sync{}")),
-    async(feature = "async")
-)]
+#[ambisync]
 #[expect(clippy::too_many_arguments)]
 async fn async_retrieve_multi_chunk_fixed<TStorage, C>(
     cache: &C,
@@ -211,10 +202,7 @@ where
     Ok(unsafe { buffers.into_array_bytes() }.into())
 }
 
-#[ambisync(
-    sync(fns("async_{}"), types("Async{} => Sync{}")),
-    async(feature = "async")
-)]
+#[ambisync]
 impl<TStorage, C> ArrayCached<TStorage, C>
 where
     TStorage: ?Sized + AsyncReadableStorageTraits + 'static,
@@ -259,13 +247,7 @@ where
     }
 }
 
-#[ambisync(
-    sync(
-        fns("async_{}"),
-        types("Async{} => Sync{}")
-    ),
-    async(feature = "async", flavor = async_trait(path = maybe_send_sync::async_trait))
-)]
+#[ambisync(async(flavor = async_trait(path = maybe_send_sync::async_trait)))]
 impl<TStorage, C> AsyncRetrieveInto for ArrayCached<TStorage, C>
 where
     TStorage: ?Sized + AsyncReadableStorageTraits + 'static,
@@ -306,10 +288,7 @@ where
     }
 }
 
-#[ambisync(
-    sync(fns("async_{}"), types("Async{} => Sync{}")),
-    async(feature = "async")
-)]
+#[ambisync]
 #[inherent]
 impl<TStorage, C> AsyncArrayReadOps for ArrayCached<TStorage, C>
 where
@@ -594,10 +573,7 @@ where
 }
 
 #[cfg(test)]
-#[ambisync::scope(
-    sync(fns("async_{}", "{}_async"), types("Async{} => Sync{}")),
-    async(feature = "async")
-)]
+#[ambisync::scope(sync(fns("{}_async")))]
 mod tests {
     use std::collections::HashMap;
     use std::sync::Mutex;

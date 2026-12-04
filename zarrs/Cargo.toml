@@ -44,6 +44,13 @@ workspace = true
 [package.metadata.docs.rs]
 all-features = true
 
+# Options shared by every `#[ambisync]` item in the crate.
+[package.metadata.ambisync]
+defaults = '''
+sync(fns("async_{}"), types("Async{} => Sync{}")),
+async(feature = "async")
+'''
+
 [lib]
 crate-type = ["lib"]
 bench = false

@@ -17,11 +17,8 @@ use super::{
             ///
             /// These operations decode with the array's [`codec_options`](ArrayOps::codec_options).
             pub trait SyncArrayReadOps: ArrayOps + MaybeSync {}
-        },
-        fns("async_{}"),
-        types("Async{} => Sync{}")
-    ),
-    async(feature = "async")
+        }
+    )
 )]
 /// Asynchronous array read operations.
 ///

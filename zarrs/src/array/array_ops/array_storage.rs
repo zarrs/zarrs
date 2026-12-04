@@ -29,13 +29,7 @@ impl<TStorage: ?Sized> Array<TStorage> {
     }
 }
 
-#[ambisync(
-    sync(
-        fns("async_{}", "create_async_{} => create_{}"),
-        types("Async{} => Sync{}")
-    ),
-    async(feature = "async")
-)]
+#[ambisync(sync(fns("create_async_{} => create_{}")))]
 impl<TStorage: ?Sized + AsyncReadableStorageTraits + 'static> Array<TStorage> {
     /// The readable storage of the array, transformed by its storage transformers.
     pub(crate) async fn async_readable_storage(
@@ -47,13 +41,7 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits + 'static> Array<TStorage> {
     }
 }
 
-#[ambisync(
-    sync(
-        fns("async_{}", "create_async_{} => create_{}"),
-        types("Async{} => Sync{}")
-    ),
-    async(feature = "async")
-)]
+#[ambisync(sync(fns("create_async_{} => create_{}")))]
 impl<TStorage: ?Sized + AsyncWritableStorageTraits + 'static> Array<TStorage> {
     /// The writable storage of the array, transformed by its storage transformers.
     pub(crate) async fn async_writable_storage(
@@ -65,13 +53,7 @@ impl<TStorage: ?Sized + AsyncWritableStorageTraits + 'static> Array<TStorage> {
     }
 }
 
-#[ambisync(
-    sync(
-        fns("async_{}", "create_async_{} => create_{}"),
-        types("Async{} => Sync{}")
-    ),
-    async(feature = "async")
-)]
+#[ambisync(sync(fns("create_async_{} => create_{}")))]
 impl<TStorage: ?Sized + AsyncReadableWritableStorageTraits + 'static> Array<TStorage> {
     /// The readable and writable storage of the array, transformed by its storage transformers.
     pub(crate) async fn async_readable_writable_storage(

@@ -13,10 +13,7 @@ use crate::array::Resources;
 use crate::array::cache::AsyncArrayCache;
 use crate::array::cache::SyncArrayCache;
 
-#[ambisync(
-    sync(fns("async_{}"), types("Async{} => Sync{}"), drop_bounds(MaybeSend)),
-    async(feature = "async")
-)]
+#[ambisync(sync(drop_bounds(MaybeSend)))]
 #[inherent]
 impl<TStorage, C> AsyncArrayWriteOps for ArrayCached<TStorage, C>
 where

@@ -22,10 +22,7 @@ use super::{
 use crate::array::array_bytes_internal::extract_array_subset_in_order;
 use crate::array::{ArrayIndices, ArraySubsetTraits, ElementOrder, update_array_bytes};
 
-#[ambisync(
-    sync(fns("async_{}"), types("Async{} => Sync{}"), drop_bounds(MaybeSend)),
-    async(feature = "async")
-)]
+#[ambisync(sync(drop_bounds(MaybeSend)))]
 #[inherent]
 impl<TStorage: ?Sized + AsyncReadableWritableStorageTraits + 'static> AsyncArrayUpdateOps
     for Array<TStorage>
@@ -212,10 +209,7 @@ impl<TStorage: ?Sized + AsyncReadableWritableStorageTraits + 'static> AsyncArray
     }
 }
 
-#[ambisync(
-    sync(fns("async_{}"), types("Async{} => Sync{}"), drop_bounds(MaybeSend)),
-    async(feature = "async")
-)]
+#[ambisync(sync(drop_bounds(MaybeSend)))]
 impl<TStorage: ?Sized + AsyncReadableWritableStorageTraits + 'static> Array<TStorage> {
     pub(in crate::array) async fn async_store_partial_chunk_with_options<
         'a,

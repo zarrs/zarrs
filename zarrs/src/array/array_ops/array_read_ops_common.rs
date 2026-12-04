@@ -21,10 +21,7 @@ use crate::array::{
 ///
 /// A trait is used rather than closures because asynchronous futures must be `Send` where
 /// `MaybeSend` requires it, which the `AsyncFn` traits cannot express.
-#[ambisync(
-    sync(types("Async{} => Sync{}")),
-    async(feature = "async", flavor = async_trait(path = maybe_send_sync::async_trait))
-)]
+#[ambisync(async(flavor = async_trait(path = maybe_send_sync::async_trait)))]
 pub(super) trait AsyncRetrieveInto {
     async fn retrieve_chunk_into(
         &self,
@@ -44,10 +41,7 @@ pub(super) trait AsyncRetrieveInto {
     ) -> Result<(), ArrayError>;
 }
 
-#[ambisync(
-    sync(fns("async_{}"), types("Async{} => Sync{}")),
-    async(feature = "async")
-)]
+#[ambisync]
 #[expect(clippy::too_many_arguments)]
 async fn async_retrieve_multi_chunk_overlap_into<A, R>(
     array: &A,
@@ -85,10 +79,7 @@ where
 }
 
 /// Shared implementation of `AsyncArrayReadOps::async_retrieve_array_subset_into`.
-#[ambisync(
-    sync(fns("async_{}"), types("Async{} => Sync{}")),
-    async(feature = "async")
-)]
+#[ambisync]
 pub(super) async fn async_retrieve_array_subset_into<A, R>(
     array: &A,
     retrieve: &R,
@@ -206,10 +197,7 @@ where
 /// Retrieve `array_subset`, which spans `chunks`, into `output_target`.
 ///
 /// The arguments of `retrieve_chunk_overlap_into` are owned so that its future needs no boxing.
-#[ambisync(
-    sync(fns("async_{}"), types(Fut => Result<(), ArrayError>)),
-    async(feature = "async")
-)]
+#[ambisync(sync(types(Fut => Result<(), ArrayError>)))]
 pub(super) async fn async_retrieve_multi_chunk_fixed_into<'a, A, F, #[async_only] Fut>(
     array: &A,
     array_subset: &dyn ArraySubsetTraits,

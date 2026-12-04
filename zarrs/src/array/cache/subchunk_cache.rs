@@ -130,10 +130,7 @@ impl<S: ?Sized, C> SubchunkCache<S, C> {
     }
 }
 
-#[ambisync(
-    sync(fns("async_{}"), types(AsyncChunkCacheTraits => SyncChunkCacheTraits)),
-    async(feature = "async")
-)]
+#[ambisync]
 impl<S: AsyncChunkCacheTraits + ?Sized, C> SubchunkCache<S, C> {
     /// Invalidate every cached subchunk.
     async fn async_invalidate_all_subchunks(&self) {
@@ -194,20 +191,7 @@ impl<S: AsyncChunkCacheTraits + ?Sized, C> SubchunkCache<S, C> {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct NoCache;
 
-#[ambisync(
-    sync(
-        fns("async_{}"),
-        types(
-            AsyncArrayCacheOps => SyncArrayCacheOps,
-            AsyncCachedArray => SyncCachedArray,
-            AsyncArrayPartialDecoderTraits => SyncArrayPartialDecoderTraits,
-        )
-    ),
-    async(
-        feature = "async",
-        flavor = async_trait(path = maybe_send_sync::async_trait)
-    )
-)]
+#[ambisync(async(flavor = async_trait(path = maybe_send_sync::async_trait)))]
 impl AsyncArrayCacheOps for NoCache {
     async fn async_cached_partial_decoder(
         &self,

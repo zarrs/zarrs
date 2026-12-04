@@ -33,10 +33,7 @@ pub(super) struct CachedArrayPartialEncoder<TStorage: ?Sized, C: ?Sized, E: ?Siz
     pub(super) chunk_indices: ArrayIndices,
 }
 
-#[ambisync(
-    sync(fns("async_{}"), types("Async{} => Sync{}")),
-    async(feature = "async", flavor = async_trait(path = maybe_send_sync::async_trait))
-)]
+#[ambisync(async(flavor = async_trait(path = maybe_send_sync::async_trait)))]
 impl<TStorage, C, E> AsyncArrayPartialDecoderSubchunkingTraits
     for CachedArrayPartialEncoder<TStorage, C, E>
 where
@@ -53,10 +50,7 @@ where
     }
 }
 
-#[ambisync(
-    sync(fns("async_{}"), types("Async{} => Sync{}")),
-    async(feature = "async", flavor = async_trait(path = maybe_send_sync::async_trait))
-)]
+#[ambisync(async(flavor = async_trait(path = maybe_send_sync::async_trait)))]
 impl<TStorage, C, E> AsyncArrayPartialDecoderTraits for CachedArrayPartialEncoder<TStorage, C, E>
 where
     TStorage: ?Sized + AsyncReadableWritableStorageTraits + 'static,
@@ -103,10 +97,7 @@ where
     }
 }
 
-#[ambisync(
-    sync(fns("async_{}"), types("Async{} => Sync{}")),
-    async(feature = "async", flavor = async_trait(path = maybe_send_sync::async_trait))
-)]
+#[ambisync(async(flavor = async_trait(path = maybe_send_sync::async_trait)))]
 impl<TStorage, C, E> AsyncArrayPartialEncoderTraits for CachedArrayPartialEncoder<TStorage, C, E>
 where
     TStorage: ?Sized + AsyncReadableWritableStorageTraits + 'static,
@@ -145,10 +136,7 @@ where
     }
 }
 
-#[ambisync(
-    sync(fns("async_{}"), types("Async{} => Sync{}"), drop_bounds(MaybeSend)),
-    async(feature = "async")
-)]
+#[ambisync(sync(drop_bounds(MaybeSend)))]
 #[inherent]
 impl<TStorage, C> AsyncArrayUpdateOps for ArrayCached<TStorage, C>
 where
@@ -245,10 +233,7 @@ where
 }
 
 #[cfg(test)]
-#[ambisync::scope(
-    sync(fns("async_{}", "{}_async"), types("Async{} => Sync{}")),
-    async(feature = "async")
-)]
+#[ambisync::scope(sync(fns("{}_async")))]
 mod tests {
     #![expect(clippy::single_range_in_vec_init)]
     use super::*;

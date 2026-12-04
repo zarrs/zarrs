@@ -21,11 +21,8 @@ use super::{AsyncArrayReadOps, AsyncArrayWriteOps, AsyncReadableStorageTraits, M
             /// [`codec_options`](ArrayOps::codec_options).
             pub trait SyncArrayUpdateOps: SyncArrayReadOps + SyncArrayWriteOps {}
         },
-        fns("async_{}"),
-        types("Async{} => Sync{}"),
         drop_bounds(MaybeSend)
-    ),
-    async(feature = "async")
+    )
 )]
 /// Asynchronous array read/write update operations.
 ///

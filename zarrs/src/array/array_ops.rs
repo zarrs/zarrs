@@ -253,10 +253,7 @@ pub(in crate::array) fn validate_partial_chunk_subset(
 /// `shape` must be validated by the caller, since it sizes the output of F order before any retrieval.
 /// If `order` reorders the elements of `shape`, fixed length data is decoded by `retrieve_into` into buffers with an F-ordered layout, and variable length data is retrieved in C order by `retrieve_c_order` and reordered.
 /// Otherwise, the C and F orders of the elements coincide, and the elements retrieved by `retrieve_c_order` are labelled `order`.
-#[ambisync(
-    sync(fns("async_{}"), types("Async{} => Sync{}")),
-    async(feature = "async")
-)]
+#[ambisync]
 async fn async_retrieve_in_order<T, B>(
     data_type: &DataType,
     order: ElementOrder,
@@ -285,10 +282,7 @@ where
 /// Map `f` over the indices of `chunks` with up to `concurrent_limit` concurrent calls, collecting the results in order.
 ///
 /// A `concurrent_limit` of zero is unconstrained.
-#[ambisync(
-    sync(fns("async_{}"), types(Fut => Result<T, ArrayError>)),
-    async(feature = "async")
-)]
+#[ambisync(sync(types(Fut => Result<T, ArrayError>)))]
 async fn async_concurrent_try_map<
     #[sync_bounds(MaybeSend)] T,
     #[sync_bounds(Fn(ArrayIndices) -> Fut + MaybeSend + MaybeSync)] F: Fn(ArrayIndices) -> Fut,
@@ -352,10 +346,7 @@ where
 /// Call `f` on the indices of `chunks` with up to `concurrent_limit` concurrent calls, stopping at the first error.
 ///
 /// A `concurrent_limit` of zero is unconstrained.
-#[ambisync(
-    sync(fns("async_{}"), types(Fut => Result<(), ArrayError>)),
-    async(feature = "async")
-)]
+#[ambisync(sync(types(Fut => Result<(), ArrayError>)))]
 async fn async_concurrent_try_for_each<
     #[sync_bounds(Fn(ArrayIndices) -> Fut + MaybeSend + MaybeSync)] F: Fn(ArrayIndices) -> Fut,
     #[async_only] Fut: Future<Output = Result<(), ArrayError>>,

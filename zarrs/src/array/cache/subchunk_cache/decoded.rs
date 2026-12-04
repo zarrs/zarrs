@@ -60,16 +60,7 @@ impl<D: ?Sized, F> LazyDecoder<D, F> {
     }
 }
 
-#[ambisync(
-    sync(
-        fns("async_{}"),
-        types(
-            "Async{} => Sync{}",
-            Fut => Result<Arc<dyn SyncArrayPartialDecoderTraits>, ArrayError>,
-        )
-    ),
-    async(feature = "async")
-)]
+#[ambisync(sync(types(Fut => Result<Arc<dyn SyncArrayPartialDecoderTraits>, ArrayError>)))]
 impl<F, #[async_only] Fut> LazyDecoder<dyn AsyncArrayPartialDecoderTraits, F>
 where
     F: Fn() -> Fut,
@@ -367,16 +358,7 @@ impl<'a> ChunkSubchunks<'a> {
     }
 }
 
-#[ambisync(
-    sync(
-        fns("async_{}"),
-        types(
-            "Async{} => Sync{}",
-            Fut => Result<Arc<dyn SyncArrayPartialDecoderTraits>, ArrayError>,
-        )
-    ),
-    async(feature = "async")
-)]
+#[ambisync(sync(types(Fut => Result<Arc<dyn SyncArrayPartialDecoderTraits>, ArrayError>)))]
 impl ChunkSubchunks<'_> {
     /// Return the cached value of the subchunk at `subchunk_indices`, decoding it with `decoder` if it is not cached.
     ///
@@ -632,16 +614,7 @@ impl ChunkSubchunks<'_> {
     }
 }
 
-#[ambisync(
-    sync(
-        fns("async_{}"),
-        types("Async{} => Sync{}")
-    ),
-    async(
-        feature = "async",
-        flavor = async_trait(path = maybe_send_sync::async_trait)
-    )
-)]
+#[ambisync(async(flavor = async_trait(path = maybe_send_sync::async_trait)))]
 impl<S, C> AsyncArrayCacheOps for SubchunkCache<S, C>
 where
     S: AsyncChunkCacheTraits<Value = ChunkCacheTypeDecoded> + ?Sized + 'static,
@@ -892,16 +865,7 @@ impl<S: ?Sized, D: ?Sized> SubchunkCachePartialDecoder<S, D> {
     }
 }
 
-#[ambisync(
-    sync(
-        fns("async_{}"),
-        types("Async{} => Sync{}")
-    ),
-    async(
-        feature = "async",
-        flavor = async_trait(path = maybe_send_sync::async_trait)
-    )
-)]
+#[ambisync(async(flavor = async_trait(path = maybe_send_sync::async_trait)))]
 impl<S> AsyncArrayPartialDecoderSubchunkingTraits
     for SubchunkCachePartialDecoder<S, dyn AsyncArrayPartialDecoderTraits>
 where
@@ -916,16 +880,7 @@ where
     }
 }
 
-#[ambisync(
-    sync(
-        fns("async_{}"),
-        types("Async{} => Sync{}")
-    ),
-    async(
-        feature = "async",
-        flavor = async_trait(path = maybe_send_sync::async_trait)
-    )
-)]
+#[ambisync(async(flavor = async_trait(path = maybe_send_sync::async_trait)))]
 impl<S> AsyncArrayPartialDecoderTraits
     for SubchunkCachePartialDecoder<S, dyn AsyncArrayPartialDecoderTraits>
 where
