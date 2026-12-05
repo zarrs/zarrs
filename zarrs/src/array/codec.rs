@@ -67,11 +67,6 @@ pub use bytes_to_bytes::zlib::*;
 #[cfg(feature = "zstd")]
 pub use bytes_to_bytes::zstd::*;
 
-mod array_partial_decoder_cache;
-mod bytes_partial_decoder_cache;
-pub(crate) use array_partial_decoder_cache::ArrayPartialDecoderCache;
-pub(crate) use bytes_partial_decoder_cache::BytesPartialDecoderCache;
-
 /// Re-export the `zarrs_codec` API.
 ///
 /// The API is mostly useful to implementors of custom codecs.
@@ -145,7 +140,7 @@ pub(crate) mod test_helpers {
     use zarrs_codec::{AsyncArrayPartialDecoderTraits, AsyncBytesPartialDecoderTraits};
     use zarrs_data_type::{DataType, FillValue};
 
-    use super::{BytesCodec, CodecChain, CodecChainBound};
+    use super::{BytesCodec, CodecChain};
 
     pub(crate) fn bound_a2b_partial_decoder(
         codec: Arc<dyn ArrayToBytesCodecTraits>,
@@ -154,12 +149,7 @@ pub(crate) mod test_helpers {
         options: &CodecOptions,
         resources: &Resources,
     ) -> Result<Arc<dyn SyncArrayPartialDecoderTraits>, CodecError> {
-        CodecChainBound::from_bound_for_test(vec![], codec, vec![], None).partial_decoder(
-            input_handle,
-            shape,
-            options,
-            resources,
-        )
+        codec.partial_decoder(input_handle, shape, options, resources)
     }
 
     #[cfg(feature = "async")]
@@ -170,7 +160,7 @@ pub(crate) mod test_helpers {
         options: &CodecOptions,
         resources: &Resources,
     ) -> Result<Arc<dyn AsyncArrayPartialDecoderTraits>, CodecError> {
-        CodecChainBound::from_bound_for_test(vec![], codec, vec![], None)
+        codec
             .async_partial_decoder(input_handle, shape, options, resources)
             .await
     }
