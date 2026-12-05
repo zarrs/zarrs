@@ -6,6 +6,7 @@
 //! - `partial_write`: partial writes to uncompressed arrays in memory and on the filesystem.
 //! - `nested_sharding`: reading a shard of shards.
 //! - `sharded_read`: whole reads of 1, 4 and 16 shards of 32 x 32 subchunks, of `uint16` and `optional uint16` data.
+//! - `sharded_write`: whole writes of 4 and 16 shards of 32 x 32 or 128 x 128 subchunks with `store_chunks` and `store_array_subset`, in unordered and C subchunk write order.
 //! - `partial_decoder`: creating a partial decoder of a chunk, and decoding regions with it.
 //! - `partial_decoder_indexer`: decoding generic (coordinate) indexers of a sharded chunk with a partial decoder, directly into a preallocated output.
 //! - `chunk_cache`: reading a region through each type of chunk cache, empty and filled.
@@ -23,13 +24,16 @@ use std::sync::Arc;
 use common::compressible_u16;
 use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
 use unsafe_cell_slice::UnsafeCellSlice;
+use zarrs::array::codec::array_to_bytes::sharding::{ShardingCodecOptions, SubchunkWriteOrder};
 use zarrs::array::codec::{Crc32cCodec, ShardingCodecBuilder, ZstdCodec};
 use zarrs::array::{
     ArrayBuilder, ArrayBytes, ArraySubset, DataType, FillValue, Resources, data_type,
 };
 use zarrs::storage::SyncReadableWritableListableStorageTraits;
 use zarrs::storage::store::MemoryStore;
-use zarrs_codec::{ArrayBytesFixedDisjointView, ArrayBytesTarget, CodecOptions};
+use zarrs_codec::{
+    ArrayBytesFixedDisjointView, ArrayBytesTarget, CodecOptions, CodecSpecificOptions,
+};
 
 /// 100 000 chunks of 64 bytes.
 fn many_small_chunks(c: &mut Criterion) {
@@ -332,6 +336,60 @@ fn sharded_read(c: &mut Criterion) {
                     });
                 },
             );
+        }
+    }
+    group.finish();
+}
+
+/// Whole writes of a 2048 x 2048 `u16` array of 4 or 16 shards of zstd subchunks.
+fn sharded_write(c: &mut Criterion) {
+    let mut group = c.benchmark_group("sharded_write");
+    group.sample_size(20);
+    let shape = [2048u64, 2048];
+    let data = compressible_u16(shape.iter().product::<u64>() as usize);
+    group.throughput(Throughput::Bytes(data.len() as u64 * 2));
+    for shard in [1024u64, 512] {
+        let num_shards = (shape[0] / shard) * (shape[1] / shard);
+        for subchunk in [32u64, 128] {
+            for (order_label, order) in [
+                ("unordered", SubchunkWriteOrder::Unordered),
+                ("c", SubchunkWriteOrder::C),
+            ] {
+                let array =
+                    ArrayBuilder::new(
+                        shape.to_vec(),
+                        vec![shard, shard],
+                        data_type::uint16(),
+                        0u16,
+                    )
+                    .subchunk_shape(vec![subchunk, subchunk])
+                    .bytes_to_bytes_codecs(vec![Arc::new(ZstdCodec::new(1, false))])
+                    .codec_specific_options(CodecSpecificOptions::default().with_option(
+                        ShardingCodecOptions::default().with_subchunk_write_order(order),
+                    ))
+                    .build(Arc::new(MemoryStore::new()), "/")
+                    .unwrap();
+                let id = format!("{num_shards}_shards/{subchunk}/{order_label}");
+                group.bench_function(BenchmarkId::new("store_chunks", &id), |b| {
+                    let chunks = ArraySubset::new_with_shape(array.chunk_grid_shape());
+                    b.iter(|| {
+                        array
+                            .store_chunks(&chunks, data.as_slice(), &Resources::default())
+                            .unwrap();
+                    });
+                });
+                group.bench_function(BenchmarkId::new("store_array_subset", &id), |b| {
+                    b.iter(|| {
+                        array
+                            .store_array_subset(
+                                &array.subset_all(),
+                                data.as_slice(),
+                                &Resources::default(),
+                            )
+                            .unwrap();
+                    });
+                });
+            }
         }
     }
     group.finish();
@@ -912,6 +970,7 @@ criterion_group!(
     partial_write,
     nested_sharding,
     sharded_read,
+    sharded_write,
     partial_decoder,
     partial_decoder_indexer,
     chunk_cache,
