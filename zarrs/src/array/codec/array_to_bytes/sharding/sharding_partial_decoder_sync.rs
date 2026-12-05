@@ -1,6 +1,6 @@
 use std::num::NonZeroU64;
 use std::sync::Arc;
-use zarrs_codec::Resources;
+use zarrs_codec::{Resources, SyncArrayPartialDecoderDecodeIntoExt as _};
 
 #[cfg(not(target_arch = "wasm32"))]
 use rayon::prelude::*;
@@ -221,7 +221,22 @@ impl<T: SyncBytesPartialDecoderTraits + ?Sized + 'static> SyncArrayPartialDecode
         )
     }
 
-    fn partial_decode_into(
+    fn as_direct_decoder(
+        &self,
+    ) -> Option<&dyn zarrs_codec::SyncArrayPartialDecoderDirectDecodeTraits> {
+        Some(self)
+    }
+
+    fn supports_partial_decode(&self) -> bool {
+        self.input_handle.supports_partial_decode()
+    }
+}
+
+// SAFETY: Each subchunk fills its disjoint portion of the selection through checked decoder dispatch or a complete fill.
+unsafe impl<T: SyncBytesPartialDecoderTraits + ?Sized + 'static>
+    zarrs_codec::SyncArrayPartialDecoderDirectDecodeTraits for ShardingPartialDecoder<T>
+{
+    fn partial_decode_into_direct(
         &self,
         indexer: &dyn Indexer,
         output_target: &mut ArrayBytesTarget<'_>,
@@ -237,9 +252,6 @@ impl<T: SyncBytesPartialDecoderTraits + ?Sized + 'static> SyncArrayPartialDecode
         }
         let data_type = self.inner_codecs.data_type();
         let fixed = optional_innermost(data_type).is_fixed();
-        if fixed {
-            indexer.validate(self.subchunk_grid.array_shape())?;
-        }
         match (fixed, indexer.as_array_subset(), output_target) {
             // Fixed length data (including optional data with fixed length inner data)
             // Subchunks are placed by their position in the subset, which needs a target with the subset shape
@@ -275,6 +287,7 @@ impl<T: SyncBytesPartialDecoderTraits + ?Sized + 'static> SyncArrayPartialDecode
                 }
             }
             (true, None, output_target) if !data_type.is_optional() => {
+                indexer.validate(self.subchunk_grid.array_shape())?;
                 partial_decode_fixed_indexer_into(
                     &self.input_handle,
                     &self.subchunk_grid,
@@ -292,10 +305,6 @@ impl<T: SyncBytesPartialDecoderTraits + ?Sized + 'static> SyncArrayPartialDecode
                 decode_into_array_bytes_target(&decoded_value, output_target)
             }
         }
-    }
-
-    fn supports_partial_decode(&self) -> bool {
-        self.input_handle.supports_partial_decode()
     }
 }
 
@@ -346,6 +355,7 @@ fn partial_decode_fixed_array_subset_into<T: SyncBytesPartialDecoderTraits + ?Si
     let fill_value = inner_codecs
         .fill_value()
         .ok_or(CodecError::UndefinedFillValue)?;
+    array_subset.validate(subchunk_grid.array_shape())?;
     if array_subset.len() != output_target.num_elements() {
         return Err(InvalidNumberOfElementsError::new(
             array_subset.len(),
@@ -519,7 +529,7 @@ fn partial_decode_indexer<T: SyncBytesPartialDecoderTraits + ?Sized + 'static>(
     let Some(shard_index) = shard_index else {
         return super::partial_decode_empty_shard(data_type, fill_value, indexer);
     };
-    let groups = super::group_indices_by_subchunk(subchunk_grid, subchunk_shape, indexer);
+    let groups = super::group_indices_by_subchunk(subchunk_grid, subchunk_shape, indexer)?;
     let (subchunk_concurrent_limit, resources) =
         super::get_concurrent_target_and_partial_resources(
             inner_codecs,
@@ -579,7 +589,7 @@ fn partial_decode_fixed_indexer_into<T: SyncBytesPartialDecoderTraits + ?Sized +
     let Some(shard_index) = shard_index else {
         return copy_fill_value_into(data_type, fill_value, output_target);
     };
-    let groups = super::group_indices_by_subchunk(subchunk_grid, subchunk_shape, indexer);
+    let groups = super::group_indices_by_subchunk(subchunk_grid, subchunk_shape, indexer)?;
     let (subchunk_concurrent_limit, resources) =
         super::get_concurrent_target_and_partial_resources(
             inner_codecs,

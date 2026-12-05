@@ -67,7 +67,22 @@ impl SyncArrayPartialDecoderTraits for CachedArrayBytesPartialDecoder {
         }
     }
 
-    fn partial_decode_into(
+    fn as_direct_decoder(
+        &self,
+    ) -> Option<&dyn zarrs_codec::SyncArrayPartialDecoderDirectDecodeTraits> {
+        Some(self)
+    }
+
+    fn supports_partial_decode(&self) -> bool {
+        true
+    }
+}
+
+// SAFETY: The cache copies the complete selection or fill; delegated reads use checked decoder dispatch.
+unsafe impl zarrs_codec::SyncArrayPartialDecoderDirectDecodeTraits
+    for CachedArrayBytesPartialDecoder
+{
+    fn partial_decode_into_direct(
         &self,
         indexer: &dyn Indexer,
         output_target: &mut ArrayBytesTarget<'_>,
@@ -85,10 +100,6 @@ impl SyncArrayPartialDecoderTraits for CachedArrayBytesPartialDecoder {
             indexer,
             output_target,
         )
-    }
-
-    fn supports_partial_decode(&self) -> bool {
-        true
     }
 }
 
@@ -116,24 +127,37 @@ impl AsyncArrayPartialDecoderTraits for CachedArrayBytesPartialDecoder {
         SyncArrayPartialDecoderTraits::partial_decode(self, indexer, options, resources)
     }
 
-    async fn partial_decode_into(
+    fn as_direct_decoder(
+        &self,
+    ) -> Option<&dyn zarrs_codec::AsyncArrayPartialDecoderDirectDecodeTraits> {
+        Some(self)
+    }
+
+    fn supports_partial_decode(&self) -> bool {
+        true
+    }
+}
+
+// SAFETY: The cache copies the complete selection or fill; delegated reads use checked decoder dispatch.
+#[cfg(feature = "async")]
+#[maybe_send_sync::async_trait]
+unsafe impl zarrs_codec::AsyncArrayPartialDecoderDirectDecodeTraits
+    for CachedArrayBytesPartialDecoder
+{
+    async fn partial_decode_into_direct(
         &self,
         indexer: &dyn Indexer,
         output_target: &mut ArrayBytesTarget<'_>,
         options: &CodecOptions,
         resources: &Resources,
     ) -> Result<(), CodecError> {
-        SyncArrayPartialDecoderTraits::partial_decode_into(
+        zarrs_codec::SyncArrayPartialDecoderDirectDecodeTraits::partial_decode_into_direct(
             self,
             indexer,
             output_target,
             options,
             resources,
         )
-    }
-
-    fn supports_partial_decode(&self) -> bool {
-        true
     }
 }
 

@@ -193,7 +193,7 @@ where
         },
     )
     .await?;
-    // SAFETY: decoding covers the array subset and satisfies the target's output requirements
+    // SAFETY: the chunk overlaps cover the subset, and checked decoder dispatch or a complete copy initialises each target.
     Ok(unsafe { buffers.into_array_bytes() }.into())
 }
 

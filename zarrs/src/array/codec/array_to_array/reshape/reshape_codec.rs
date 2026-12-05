@@ -226,6 +226,10 @@ impl zarrs_codec::ArrayToArrayCodecGeometryTraits for ReshapeCodecBound {
 
 #[cfg_attr(feature = "async", maybe_send_sync::async_trait)]
 impl ArrayToArrayCodecTraits for ReshapeCodecBound {
+    fn as_direct_decoder(&self) -> Option<&dyn zarrs_codec::ArrayToArrayCodecDirectDecodeTraits> {
+        Some(self)
+    }
+
     fn into_dyn(self: Arc<Self>) -> Arc<dyn ArrayToArrayCodecTraits> {
         self as Arc<dyn ArrayToArrayCodecTraits>
     }
@@ -256,16 +260,6 @@ impl ArrayToArrayCodecTraits for ReshapeCodecBound {
         _resources: &ComputeResources,
     ) -> Result<ArrayBytes<'a>, CodecError> {
         Ok(bytes)
-    }
-
-    fn encoded_target<'t>(
-        &self,
-        decoded_shape: &[NonZeroU64],
-        target: &'t mut ArrayBytesTarget<'_>,
-    ) -> Option<ArrayBytesTarget<'t>> {
-        // Reshaping keeps elements in C order
-        let encoded_shape = super::get_encoded_shape(&self.shape, decoded_shape).ok()?;
-        target.reshaped(bytemuck::must_cast_slice(&encoded_shape))
     }
 
     fn partial_decoder(
@@ -308,6 +302,19 @@ impl ArrayToArrayCodecTraits for ReshapeCodecBound {
         _resources: &Resources,
     ) -> Result<Arc<dyn AsyncArrayPartialEncoderTraits>, CodecError> {
         Ok(Arc::new(self.new_partial(input_output_handle, shape)?))
+    }
+}
+
+// SAFETY: `encoded_target` reshapes `target`, so it addresses exactly the same data and mask elements.
+unsafe impl zarrs_codec::ArrayToArrayCodecDirectDecodeTraits for ReshapeCodecBound {
+    fn encoded_target<'t>(
+        &self,
+        decoded_shape: &[NonZeroU64],
+        target: &'t mut ArrayBytesTarget<'_>,
+    ) -> Option<ArrayBytesTarget<'t>> {
+        // Reshaping keeps elements in C order
+        let encoded_shape = super::get_encoded_shape(&self.shape, decoded_shape).ok()?;
+        target.reshaped(bytemuck::must_cast_slice(&encoded_shape))
     }
 }
 

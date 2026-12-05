@@ -7,6 +7,8 @@
 
 use std::num::NonZeroU64;
 use std::sync::Arc;
+#[cfg(feature = "async")]
+use zarrs_codec::AsyncArrayPartialDecoderDecodeIntoExt as _;
 
 use unsafe_cell_slice::UnsafeCellSlice;
 use zarrs::array::codec::{
@@ -21,7 +23,8 @@ use zarrs::array::{
 use zarrs::metadata::v3::MetadataV3;
 use zarrs::storage::store::MemoryStore;
 use zarrs_codec::{
-    BytesToBytesCodecTraits, Codec, UnboundArrayToArrayCodecTraits, UnboundArrayToBytesCodecTraits,
+    BytesToBytesCodecTraits, Codec, SyncArrayPartialDecoderDecodeIntoExt as _,
+    UnboundArrayToArrayCodecTraits, UnboundArrayToBytesCodecTraits,
 };
 use zarrs_filesystem::FilesystemStore;
 use zarrs_storage::SyncReadableWritableListableStorage;

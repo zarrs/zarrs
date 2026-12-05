@@ -28,9 +28,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Add `ArrayBytesFixedDisjointView::{copy_elements_from_slice,fill_elements}` for scattering elements into a view
 - Add `ArrayBytesTarget::{with_optional_mask,with_optional_masks,shape,subdivide,permuted_axes,reshaped,reborrow}` to build, subdivide, transform and reborrow targets without depending on their structure
   - `with_optional_mask(s)` return the new `WithOptionalMaskError`, which holds the target and mask(s) and converts to the new `IncompatibleOptionalMaskError` (`CodecError::IncompatibleOptionalMask`), unless each mask has one byte per element and addresses the same elements of its bytes as the data (the same shape, offset and strides)
-- Add `ArrayToArrayCodecTraits::decode_into`, which decodes into an output target (by default with `decode` and a copy), and which a codec chain calls for the outermost array-to-array codec that cannot remap the target
+- Add `ArrayToArrayCodecTraits::as_direct_decoder`, the `unsafe` `ArrayToArrayCodecDirectDecodeTraits` trait, and the blanket-implemented `ArrayToArrayCodecDecodeIntoExt::decode_into`, which decodes into an output target (with `decode` and a copy for codecs without a direct decoder), and which a codec chain calls for the outermost array-to-array codec that cannot remap the target
+  - `ArrayToArrayCodecDirectDecodeTraits::encoded_target` (default `None`) lets a codec that only reorders or relabels elements on decode express its decode as a transform of the output target, so a codec chain decodes the encoded representation directly into it
+  - `ArrayToArrayCodecDirectDecodeTraits::decode_into_direct` defaults to `decode` and a checked copy, so such a codec need not implement it
 - Add the `unsafe` `ArrayBytesFixedDisjointView::for_each_region_mut` for writing the (possibly uninitialised) contiguous regions of a view in order
-- Add `ArrayToArrayCodecTraits::encoded_target` (default `None`), which lets a codec that only reorders or relabels elements on decode express its decode as a transform of the output target, so a codec chain decodes the encoded representation directly into it
 - Add `ArrayBytesFixedDisjointView::{new_strided,offset,strides}` for views of strided grids of elements (e.g. column-major or transposed outputs), and the safe `ArrayBytesFixedDisjointView::{permuted_axes,reshaped}`, which return a view of the same elements with permuted dimensions or another shape
 - Add `ArrayBytesFixedDisjointView::data_type_size`
 - Add `ArrayBytes::extract_runs` for extracting fixed, variable-length, and optional elements along contiguous linearised index runs, and `ArrayBytes::extract_runs_into` for copying fixed and optional elements along runs directly into an `ArrayBytesTarget`
@@ -46,6 +47,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking change.** `CodecTraits` and `Codec` configuration methods return `Result<Option<Configuration>, CodecCreateError>`. Return `Ok(None)` to omit a codec from chain metadata for the requested version or options.
 - **Breaking change.** Replace `CodecChain::create_metadatas` with `try_metadata`. It returns configuration errors and errors for codecs with a configuration but no Zarr V3 name.
 - **Breaking change.** Chunk and subchunk grids in codec APIs use the `ChunkGrid` alias for `Arc<dyn ChunkGridTraits>`. Pass an existing `Arc<ConcreteGrid>` directly or import `zarrs_chunk_grid::ChunkGridExt` to call `ChunkGrid::new(grid)`.
+- **Breaking**: `ArrayToBytesCodecTraits::decode_into` and `{Sync,Async}ArrayPartialDecoderTraits::partial_decode_into` move to the blanket-implemented `ArrayToBytesCodecDecodeIntoExt` and `{Sync,Async}ArrayPartialDecoderDecodeIntoExt` traits, which cannot be overridden and must be in scope to call them
+  - To decode directly into (possibly uninitialised) targets, implement the `unsafe` `ArrayToBytesCodecDirectDecodeTraits::decode_into_direct` or `{Sync,Async}ArrayPartialDecoderDirectDecodeTraits::partial_decode_into_direct` and return `Some(self)` from the new `as_direct_decoder`; otherwise `decode_into` and `partial_decode_into` decode and copy
 - **Breaking**: Async codec and partial codec traits are `?Send` only on single-threaded wasm targets, rather than on every `wasm32` target
   - Implement them with `#[maybe_send_sync::async_trait]`, from a direct `maybe_send_sync` dependency with the `async_trait` feature
   - Replace the `async-trait` dependency with `maybe_send_sync`
@@ -55,7 +58,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking**: `ArrayBytes` and `ArrayBytesTarget` are non-exhaustive, so downstream matches require a wildcard arm
 - **Breaking**: `update_array_bytes` takes `&DataType` instead of `DataTypeSize`, checking fixed, variable, and nested optional layouts against both the original bytes and update bytes
 - **Breaking**: Box `CodecError::CodecCreateError` to retain the error-size limits after `DataType` becomes an enum; conversion from `CodecCreateError` is retained
-- **Breaking**: `ArrayToBytesCodecTraits::decode_into` accepts `BytesDecodeInput`, resolving immediate or deferred encoded bytes without cloning them
+- **Breaking**: `ArrayToBytesCodecDecodeIntoExt::decode_into` accepts `BytesDecodeInput`, resolving immediate or deferred encoded bytes without cloning them
 - **Breaking**: Pass `ComputeResources` after codec options on in-memory operations and `Resources` on storage-capable partial interfaces and factories; remove compute-target control and `chunk_concurrent_minimum` (including its getter, setter, and `with_` method) from `CodecOptions`
 - **Breaking**: Refactor `ArrayTo{Array,Bytes}CodecTraits` into codecs _bound_ to a data type and fill value and validated at array creation time
   - Add `ArrayCodecTraits::{as_any,data_type,fill_value}`, and `ArrayCodecTraits` no longer requires `CodecTraits`
@@ -86,7 +89,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking**: `ArrayBytesOptional` holds an `ArrayBytesMask` rather than `CowBytes`
   - `ArrayBytesOptional::new` and `ArrayBytes::with_optional_mask` take `impl Into<ArrayBytesMask>`, so `bool` masks convert directly and `u8` masks go through `ArrayBytesMask::new`
   - `ArrayBytesOptional::{mask,into_parts}` return `ArrayBytesMask`
-  - Implementations of `decode_into` and `partial_decode_into` must write only 0 or 1 to optional mask targets
+  - Implementations of `decode_into_direct` and `partial_decode_into_direct` must write only 0 or 1 to optional mask targets
 - **Breaking**: Rename `ArrayBytesRawOffsets{Create,OutOfBounds}Error` to `ArrayBytesOffsets{Create,OutOfBounds}Error` and `CodecError::RawBytesOffsets{Create,OutOfBounds}` to `CodecError::ArrayBytesOffsets{Create,OutOfBounds}`
   - Add `ArrayBytesOffsetsCreateError::{ExceedsUsizeMax,InvalidBytesLength}`
 - **Breaking**: `ArrayBytesFixedDisjointView::new` takes `impl Into<UnsafeCellSlice<MaybeUninit<u8>>>` so views can cover uninitialised memory (e.g. `Vec::spare_capacity_mut()`), and `UnsafeCellSlice<u8>` arguments still work
@@ -97,7 +100,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `new` no longer borrows `shape` for the lifetime of the view
 - **Breaking**: Rename `ArrayBytesDecodeIntoTarget` to `ArrayBytesTarget`; its variants own their `ArrayBytesFixedDisjointView`s rather than borrowing them, and `From<ArrayBytesFixedDisjointView>` replaces `From<&mut ArrayBytesFixedDisjointView>`
   - `ArrayBytesTarget::Optional` holds the new `ArrayBytesTargetOptional`, which can only be created with `with_optional_mask` and has read-only `data`/`mask` accessors and `into_parts`
-  - `ArrayToBytesCodecTraits::decode_into`, `{Sync,Async}ArrayPartialDecoderTraits::partial_decode_into`, `copy_fill_value_into`, and `decode_into_array_bytes_target` take `&mut ArrayBytesTarget`, so targets are not moved through each layer of decoding
+  - `ArrayToBytesCodecDecodeIntoExt::decode_into`, `{Sync,Async}ArrayPartialDecoderDecodeIntoExt::partial_decode_into`, `copy_fill_value_into`, and `decode_into_array_bytes_target` take `&mut ArrayBytesTarget`, so targets are not moved through each layer of decoding
 - **Breaking**: Bump `zarrs_chunk_grid` to 0.6.0, `zarrs_data_type` to 0.10.0, `zarrs_plugin` to 0.5.0, and `zarrs_storage` to 0.5.0
 - **Breaking**: Bump MSRV to 1.92 (11 December, 2025)
 - The default array-to-array and array-to-bytes partial encoders do not read the existing chunk if the update replaces the entire chunk

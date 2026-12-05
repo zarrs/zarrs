@@ -5,6 +5,8 @@
 use std::fmt::Debug;
 use std::num::NonZeroU64;
 use std::sync::Arc;
+#[cfg(feature = "async")]
+use zarrs_codec::AsyncArrayPartialDecoderDecodeIntoExt as _;
 
 use unsafe_cell_slice::UnsafeCellSlice;
 use zarrs::array::codec::ShardingCodecBuilder;
@@ -15,6 +17,7 @@ use zarrs::storage::store::MemoryStore;
 use zarrs_codec::{
     ArrayBytes, ArrayBytesFixedDisjointView, ArrayBytesMask, ArrayBytesTarget,
     ArrayToBytesCodecTraits, CodecOptions, CodecSpecificOptions, Resources,
+    SyncArrayPartialDecoderDecodeIntoExt as _,
 };
 
 const SHAPE: [u64; 2] = [8, 6];

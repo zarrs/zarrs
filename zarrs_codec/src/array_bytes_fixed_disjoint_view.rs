@@ -485,7 +485,7 @@ impl<'a> ArrayBytesFixedDisjointView<'a> {
     /// # Safety
     /// The bytes may be uninitialised, so they must be written before they are read.
     /// The caller must never write uninitialised values to the slice, and must initialise all of it before reporting success to the owner of the view's bytes, which may then assume that they are initialised.
-    /// For example, an [`ArrayToBytesCodecTraits::decode_into`](crate::ArrayToBytesCodecTraits::decode_into) implementation must initialise the slice before returning `Ok`.
+    /// For example, an [`ArrayToBytesCodecDirectDecodeTraits::decode_into_direct`](crate::ArrayToBytesCodecDirectDecodeTraits::decode_into_direct) implementation must initialise the slice before returning `Ok`.
     ///
     /// # Panics
     /// Panics if an offset into the internal bytes reference exceeds [`usize::MAX`].

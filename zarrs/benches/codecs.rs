@@ -6,7 +6,10 @@
 )]
 
 use std::sync::Arc;
-use zarrs_codec::ArrayToBytesCodecTraits;
+use zarrs_codec::{
+    ArrayToBytesCodecDecodeIntoExt as _, ArrayToBytesCodecTraits,
+    SyncArrayPartialDecoderDecodeIntoExt as _,
+};
 
 use zarrs::array::{
     ArrayBytes, ArraySubset, CodecSpecificOptions, ComputeResources, CowBytes, Resources,

@@ -33,12 +33,13 @@ use zarrs_chunk_grid::{ArrayIndices, ArraySubset, ChunkGrid};
 use zarrs_chunk_grid::ChunkGridCreateError;
 use zarrs_codec::{
     ArrayBytes, ArrayBytesTarget, ArrayCodecTraits, ArrayToArrayCodecGeometryTraits,
-    ArrayToArrayCodecTraits, ArrayToBytesCodecTraits, BytesDecodeInput, ChunkGridDecoded,
-    ChunkGridDecodedRef, ChunkGridEncoded, ChunkGridEncodedRef, Codec, CodecCreateError,
-    CodecError, CodecMetadataOptions, CodecOptions, CodecPluginV2, CodecPluginV3,
-    CodecSpecificOptions, CodecTraits, CodecTraitsV2, CodecTraitsV3, ComputeResources,
-    PartialDecoderCapability, PartialEncoderCapability, RecommendedConcurrency, Resources,
-    SyncArrayPartialDecoderTraits, SyncArrayPartialEncoderTraits, UnboundArrayToArrayCodecTraits,
+    ArrayToArrayCodecTraits, ArrayToBytesCodecDirectDecodeTraits as _, ArrayToBytesCodecTraits,
+    BytesDecodeInput, ChunkGridDecoded, ChunkGridDecodedRef, ChunkGridEncoded, ChunkGridEncodedRef,
+    Codec, CodecCreateError, CodecError, CodecMetadataOptions, CodecOptions, CodecPluginV2,
+    CodecPluginV3, CodecSpecificOptions, CodecTraits, CodecTraitsV2, CodecTraitsV3,
+    ComputeResources, PartialDecoderCapability, PartialEncoderCapability, RecommendedConcurrency,
+    Resources, SyncArrayPartialDecoderTraits, SyncArrayPartialEncoderTraits,
+    UnboundArrayToArrayCodecTraits,
 };
 #[cfg(feature = "async")]
 use zarrs_codec::{AsyncArrayPartialDecoderTraits, AsyncArrayPartialEncoderTraits};
@@ -306,21 +307,8 @@ impl ArrayToArrayCodecTraits for NumcodecsPackBitsCodecBound {
             .decode(bytes.into_fixed()?, shape, options, resources)
     }
 
-    fn decode_into(
-        &self,
-        bytes: ArrayBytes<'_>,
-        shape: &[NonZeroU64],
-        target: &mut ArrayBytesTarget<'_>,
-        options: &CodecOptions,
-        resources: &ComputeResources,
-    ) -> Result<(), CodecError> {
-        self.packbits.decode_into(
-            BytesDecodeInput::from(bytes.into_fixed()?),
-            shape,
-            target,
-            options,
-            resources,
-        )
+    fn as_direct_decoder(&self) -> Option<&dyn zarrs_codec::ArrayToArrayCodecDirectDecodeTraits> {
+        Some(self)
     }
 
     fn partial_decoder(
@@ -391,6 +379,26 @@ impl ArrayToArrayCodecTraits for NumcodecsPackBitsCodecBound {
             .clone()
             .async_partial_encoder(input_handle, shape, options, resources)
             .await
+    }
+}
+
+// SAFETY: `decode_into_direct` decodes with the trusted `packbits` array-to-bytes codec.
+unsafe impl zarrs_codec::ArrayToArrayCodecDirectDecodeTraits for NumcodecsPackBitsCodecBound {
+    fn decode_into_direct(
+        &self,
+        bytes: ArrayBytes<'_>,
+        shape: &[NonZeroU64],
+        target: &mut ArrayBytesTarget<'_>,
+        options: &CodecOptions,
+        resources: &ComputeResources,
+    ) -> Result<(), CodecError> {
+        self.packbits.decode_into_direct(
+            BytesDecodeInput::from(bytes.into_fixed()?),
+            shape,
+            target,
+            options,
+            resources,
+        )
     }
 }
 

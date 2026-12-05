@@ -23,6 +23,8 @@ use super::{AsyncArrayReadOps, AsyncReadableStorageTraits};
 use crate::array::{ArrayBytes, ArraySubset, ChunkShapeTraits};
 #[ambisync]
 use zarrs_codec::AsyncArrayPartialDecoder;
+#[ambisync]
+use zarrs_codec::AsyncArrayPartialDecoderDecodeIntoExt as _;
 use zarrs_codec::Resources;
 
 #[ambisync]
@@ -556,9 +558,11 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits + 'static> Array<TStorage> {
         let chunk_key = self.chunk_key(chunk_indices)?;
         let storage_transformer = self.async_readable_storage().await?;
         let input_handle = Arc::new((storage_transformer, chunk_key));
-        self.codecs_bound()
+        let decoder = self
+            .codecs_bound()
             .async_partial_decoder(input_handle, chunk_shape, options, resources)
-            .await?
+            .await?;
+        decoder
             .partial_decode_into(indexer, output_target, options, resources)
             .await?;
         Ok(())
@@ -666,7 +670,7 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits + 'static> Array<TStorage> {
             },
         )
         .await?;
-        // SAFETY: decoding covers the array subset and satisfies the target's output requirements
+        // SAFETY: the chunk overlaps cover the subset, and checked decoder dispatch or a complete copy initialises each target.
         Ok(unsafe { buffers.into_array_bytes() })
     }
 }

@@ -8,8 +8,9 @@ use unsafe_cell_slice::UnsafeCellSlice;
 use zarrs::array::codec::CodecChain;
 use zarrs::array::{DataType, FillValue, data_type};
 use zarrs_codec::{
-    ArrayBytes, ArrayBytesFixedDisjointView, ArrayBytesTarget, ArrayToBytesCodecTraits,
-    CodecOptions, CodecSpecificOptions, ComputeResources, decode_into_array_bytes_target,
+    ArrayBytes, ArrayBytesFixedDisjointView, ArrayBytesTarget, ArrayToBytesCodecDecodeIntoExt as _,
+    ArrayToBytesCodecTraits, CodecOptions, CodecSpecificOptions, ComputeResources,
+    decode_into_array_bytes_target,
 };
 use zarrs_metadata::v3::MetadataV3;
 

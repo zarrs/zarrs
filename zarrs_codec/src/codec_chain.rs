@@ -1,5 +1,6 @@
 //! An array to bytes codec formed by joining an array to array sequence, array to bytes, and bytes to bytes sequence of codecs.
 
+use crate::ArrayToBytesCodecDecodeIntoExt as _;
 use std::num::NonZeroU64;
 use std::sync::Arc;
 
@@ -417,7 +418,10 @@ impl CodecChainBound {
                 resources,
             );
         };
-        if let Some(mut encoded_target) = codec.encoded_target(decoded_shape, target) {
+        let decoder = codec.as_direct_decoder();
+        if let Some(decoder) = decoder
+            && let Some(mut encoded_target) = decoder.encoded_target(decoded_shape, target)
+        {
             return self.decode_into_array_to_array(
                 index + 1,
                 array_representations,
@@ -434,7 +438,18 @@ impl CodecChainBound {
             options,
             resources,
         )?;
-        codec.decode_into(bytes, decoded_shape, target, options, resources)
+        if let Some(decoder) = decoder {
+            decoder.decode_into_direct(bytes, decoded_shape, target, options, resources)
+        } else {
+            crate::codec_traits::array_to_array::decode_and_copy(
+                codec.as_ref(),
+                bytes,
+                decoded_shape,
+                target,
+                options,
+                resources,
+            )
+        }
     }
 
     /// Decode into `target` through the bytes-to-bytes and array-to-bytes codecs, where `shape` is the decoded shape of the array-to-bytes codec.
@@ -704,66 +719,8 @@ impl ArrayToBytesCodecTraits for CodecChainBound {
         self.decode_from(0, &array_representations, bytes, options, resources)
     }
 
-    fn decode_into(
-        &self,
-        input: BytesDecodeInput<'_>,
-        shape: &[NonZeroU64],
-        output_target: &mut ArrayBytesTarget<'_>,
-        options: &CodecOptions,
-        resources: &ComputeResources,
-    ) -> Result<(), CodecError> {
-        if self.array_to_array.is_empty() {
-            let shape_u64 = bytemuck::must_cast_slice(shape);
-            if output_target.shape() != shape_u64
-                && let Some(mut target) = output_target.reshaped(shape_u64)
-            {
-                return self.decode_into_array_to_bytes(
-                    input,
-                    shape,
-                    &mut target,
-                    options,
-                    resources,
-                );
-            }
-            return self.decode_into_array_to_bytes(
-                input,
-                shape,
-                output_target,
-                options,
-                resources,
-            );
-        }
-        let array_representations = self.get_array_representations(shape)?;
-        let shape_u64 = bytemuck::must_cast_slice(shape);
-        if output_target.shape() == shape_u64 {
-            return self.decode_into_array_to_array(
-                0,
-                &array_representations,
-                input,
-                output_target,
-                options,
-                resources,
-            );
-        }
-        // The target has a different shape with the same elements, so express it in the decoded shape
-        let Some(mut target) = output_target.reshaped(shape_u64) else {
-            let bytes = self.decode_from(
-                0,
-                &array_representations,
-                input.into_bytes(options, resources)?,
-                options,
-                resources,
-            )?;
-            return decode_into_array_bytes_target(&bytes, output_target);
-        };
-        self.decode_into_array_to_array(
-            0,
-            &array_representations,
-            input,
-            &mut target,
-            options,
-            resources,
-        )
+    fn as_direct_decoder(&self) -> Option<&dyn crate::ArrayToBytesCodecDirectDecodeTraits> {
+        Some(self)
     }
 
     fn compact<'a>(
@@ -1077,6 +1034,71 @@ impl ArrayToBytesCodecTraits for CodecChainBound {
             bytes_representation = codec.encoded_representation(&bytes_representation);
         }
         Ok(bytes_representation)
+    }
+}
+
+// SAFETY: the chain uses the returned direct decoder for each target transform and write, or copies the complete decoded value.
+unsafe impl crate::ArrayToBytesCodecDirectDecodeTraits for CodecChainBound {
+    fn decode_into_direct(
+        &self,
+        input: BytesDecodeInput<'_>,
+        shape: &[NonZeroU64],
+        output_target: &mut ArrayBytesTarget<'_>,
+        options: &CodecOptions,
+        resources: &ComputeResources,
+    ) -> Result<(), CodecError> {
+        if self.array_to_array.is_empty() {
+            let shape_u64 = bytemuck::must_cast_slice(shape);
+            if output_target.shape() != shape_u64
+                && let Some(mut target) = output_target.reshaped(shape_u64)
+            {
+                return self.decode_into_array_to_bytes(
+                    input,
+                    shape,
+                    &mut target,
+                    options,
+                    resources,
+                );
+            }
+            return self.decode_into_array_to_bytes(
+                input,
+                shape,
+                output_target,
+                options,
+                resources,
+            );
+        }
+        let array_representations = self.get_array_representations(shape)?;
+        let shape_u64 = bytemuck::must_cast_slice(shape);
+        if output_target.shape() == shape_u64 {
+            return self.decode_into_array_to_array(
+                0,
+                &array_representations,
+                input,
+                output_target,
+                options,
+                resources,
+            );
+        }
+        // The target has a different shape with the same elements, so express it in the decoded shape
+        let Some(mut target) = output_target.reshaped(shape_u64) else {
+            let bytes = self.decode_from(
+                0,
+                &array_representations,
+                input.into_bytes(options, resources)?,
+                options,
+                resources,
+            )?;
+            return decode_into_array_bytes_target(&bytes, output_target);
+        };
+        self.decode_into_array_to_array(
+            0,
+            &array_representations,
+            input,
+            &mut target,
+            options,
+            resources,
+        )
     }
 }
 

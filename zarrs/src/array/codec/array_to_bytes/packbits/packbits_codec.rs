@@ -435,7 +435,50 @@ impl ArrayToBytesCodecTraits for PackBitsCodecBound {
         Ok(ArrayBytes::Fixed(self.components_to_bytes(bytes_dec)?))
     }
 
-    fn decode_into(
+    fn as_direct_decoder(&self) -> Option<&dyn zarrs_codec::ArrayToBytesCodecDirectDecodeTraits> {
+        Some(self)
+    }
+
+    fn partial_decoder(
+        self: Arc<Self>,
+        input_handle: Arc<dyn SyncBytesPartialDecoderTraits>,
+        shape: &[NonZeroU64],
+        _options: &CodecOptions,
+        _resources: &Resources,
+    ) -> Result<Arc<dyn SyncArrayPartialDecoderTraits>, CodecError> {
+        Ok(Arc::new(PackBitsPartialDecoder::new(
+            input_handle,
+            shape.to_vec(),
+            self,
+        )))
+    }
+
+    #[cfg(feature = "async")]
+    async fn async_partial_decoder(
+        self: Arc<Self>,
+        input_handle: Arc<dyn AsyncBytesPartialDecoderTraits>,
+        shape: &[NonZeroU64],
+        _options: &CodecOptions,
+        _resources: &Resources,
+    ) -> Result<Arc<dyn AsyncArrayPartialDecoderTraits>, CodecError> {
+        Ok(Arc::new(PackBitsPartialDecoder::new(
+            input_handle,
+            shape.to_vec(),
+            self,
+        )))
+    }
+
+    fn encoded_representation(
+        &self,
+        shape: &[NonZeroU64],
+    ) -> Result<BytesRepresentation, CodecError> {
+        Ok(BytesRepresentation::FixedSize(self.encoded_size(shape)?))
+    }
+}
+
+// SAFETY: `decode_into_direct` unpacks every region of a target from the packed bits of its elements, after checking the element count, or copies decoded elements with `decode_into_array_bytes_target`.
+unsafe impl zarrs_codec::ArrayToBytesCodecDirectDecodeTraits for PackBitsCodecBound {
+    fn decode_into_direct(
         &self,
         input: BytesDecodeInput<'_>,
         shape: &[NonZeroU64],
@@ -495,41 +538,5 @@ impl ArrayToBytesCodecTraits for PackBitsCodecBound {
                 Ok::<_, CodecError>(())
             })
         }
-    }
-
-    fn partial_decoder(
-        self: Arc<Self>,
-        input_handle: Arc<dyn SyncBytesPartialDecoderTraits>,
-        shape: &[NonZeroU64],
-        _options: &CodecOptions,
-        _resources: &Resources,
-    ) -> Result<Arc<dyn SyncArrayPartialDecoderTraits>, CodecError> {
-        Ok(Arc::new(PackBitsPartialDecoder::new(
-            input_handle,
-            shape.to_vec(),
-            self,
-        )))
-    }
-
-    #[cfg(feature = "async")]
-    async fn async_partial_decoder(
-        self: Arc<Self>,
-        input_handle: Arc<dyn AsyncBytesPartialDecoderTraits>,
-        shape: &[NonZeroU64],
-        _options: &CodecOptions,
-        _resources: &Resources,
-    ) -> Result<Arc<dyn AsyncArrayPartialDecoderTraits>, CodecError> {
-        Ok(Arc::new(PackBitsPartialDecoder::new(
-            input_handle,
-            shape.to_vec(),
-            self,
-        )))
-    }
-
-    fn encoded_representation(
-        &self,
-        shape: &[NonZeroU64],
-    ) -> Result<BytesRepresentation, CodecError> {
-        Ok(BytesRepresentation::FixedSize(self.encoded_size(shape)?))
     }
 }

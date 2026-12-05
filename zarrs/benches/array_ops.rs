@@ -33,6 +33,7 @@ use zarrs::storage::SyncReadableWritableListableStorageTraits;
 use zarrs::storage::store::MemoryStore;
 use zarrs_codec::{
     ArrayBytesFixedDisjointView, ArrayBytesTarget, CodecOptions, CodecSpecificOptions,
+    SyncArrayPartialDecoderDecodeIntoExt as _,
 };
 
 /// 100 000 chunks of 64 bytes.

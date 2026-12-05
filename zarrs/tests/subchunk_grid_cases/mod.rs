@@ -7,6 +7,8 @@
 
 use std::num::NonZeroU64;
 use std::sync::Arc;
+#[cfg(feature = "transpose")]
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use zarrs::array::builder::ArrayBuilderFillValue;
 #[cfg(feature = "bitround")]
@@ -22,14 +24,15 @@ use zarrs::array::{
     RecommendedConcurrency, UnboundArrayToArrayCodecTraits, data_type,
 };
 use zarrs::metadata::Configuration;
+#[cfg(feature = "transpose")]
+use zarrs_codec::{
+    ArrayBytesTarget, ArrayToArrayCodecDecodeIntoExt, ArrayToArrayCodecDirectDecodeTraits,
+    ArrayToArrayCodecGeometryTraits, ChunkGridDecoded, ChunkGridDecodedRef, ChunkGridEncoded,
+    ChunkGridEncodedRef,
+};
 use zarrs_codec::{
     ArrayCodecTraits, ArrayToArrayCodecGeometryIdentityTraits, CodecError, CodecSpecificOptions,
     PartialDecoderCapability, PartialEncoderCapability,
-};
-#[cfg(feature = "transpose")]
-use zarrs_codec::{
-    ArrayToArrayCodecGeometryTraits, ChunkGridDecoded, ChunkGridDecodedRef, ChunkGridEncoded,
-    ChunkGridEncodedRef,
 };
 use zarrs_plugin::ZarrVersion;
 
@@ -157,16 +160,77 @@ impl ArrayToArrayCodecTraits for IdentityCodecBound {
 /// [`CodecPartialDefault`](zarrs_codec::CodecPartialDefault), verifying that
 /// [`CodecPartialDefault`](zarrs_codec::CodecPartialDefault) maps chunk-local subchunk grids
 /// through [`ArrayToArrayCodecGeometryTraits::decoded_local_subchunk_grids`].
+///
+/// Its direct decoder is a separate object that forwards to the transpose codec's, and it counts
+/// decode calls so tests can check which decode path a codec chain took.
 #[cfg(feature = "transpose")]
 #[derive(Debug)]
 pub(crate) struct DefaultPartialTransposeCodec {
     inner: TransposeCodec,
+    calls: Arc<DecodeCalls>,
+}
+
+#[cfg(feature = "transpose")]
+impl DefaultPartialTransposeCodec {
+    pub(crate) fn new(order: TransposeOrder) -> Self {
+        Self {
+            inner: TransposeCodec::new(order),
+            calls: Arc::default(),
+        }
+    }
+
+    /// The decode calls made by codecs bound from this codec.
+    pub(crate) fn calls(&self) -> &DecodeCalls {
+        &self.calls
+    }
+}
+
+/// Counts of the decode calls made through a [`DefaultPartialTransposeCodec`].
+#[cfg(feature = "transpose")]
+#[derive(Debug, Default)]
+pub(crate) struct DecodeCalls {
+    decode: AtomicUsize,
+    encoded_target: AtomicUsize,
+    decode_into_direct: AtomicUsize,
+}
+
+#[cfg(feature = "transpose")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct DecodeCallCounts {
+    /// Calls of `ArrayToArrayCodecTraits::decode`, as made by a decode-and-copy fallback.
+    pub(crate) decode: usize,
+    /// Calls of the direct decoder's `encoded_target`.
+    pub(crate) encoded_target: usize,
+    /// Calls of the direct decoder's `decode_into_direct`.
+    pub(crate) decode_into_direct: usize,
+}
+
+#[cfg(feature = "transpose")]
+impl DecodeCalls {
+    /// Return the counts since the last call, and reset them.
+    pub(crate) fn take(&self) -> DecodeCallCounts {
+        DecodeCallCounts {
+            decode: self.decode.swap(0, Ordering::Relaxed),
+            encoded_target: self.encoded_target.swap(0, Ordering::Relaxed),
+            decode_into_direct: self.decode_into_direct.swap(0, Ordering::Relaxed),
+        }
+    }
 }
 
 #[cfg(feature = "transpose")]
 #[derive(Debug)]
 struct DefaultPartialTransposeCodecBound {
     inner: Arc<dyn ArrayToArrayCodecTraits>,
+    calls: Arc<DecodeCalls>,
+    direct: ForwardedTransposeDirectDecoder,
+}
+
+/// The direct decoder of [`DefaultPartialTransposeCodecBound`], forwarding to the transpose codec's.
+#[cfg(feature = "transpose")]
+#[derive(Debug)]
+struct ForwardedTransposeDirectDecoder {
+    inner: Arc<dyn ArrayToArrayCodecTraits>,
+    calls: Arc<DecodeCalls>,
 }
 
 #[cfg(feature = "transpose")]
@@ -211,120 +275,178 @@ impl UnboundArrayToArrayCodecTraits for DefaultPartialTransposeCodec {
         fill_value: Option<FillValue>,
         codec_specific_options: &CodecSpecificOptions,
     ) -> Result<Arc<dyn ArrayToArrayCodecTraits>, CodecCreateError> {
+        let inner = self
+            .inner
+            .with_context(data_type, fill_value, codec_specific_options)?;
         Ok(Arc::new(DefaultPartialTransposeCodecBound {
-            inner: self
-                .inner
-                .with_context(data_type, fill_value, codec_specific_options)?,
+            inner: inner.clone(),
+            calls: self.calls.clone(),
+            direct: ForwardedTransposeDirectDecoder {
+                inner,
+                calls: self.calls.clone(),
+            },
         }))
     }
 }
 
+/// Implement the codec traits of `$codec` by forwarding to its `inner` codec, counting `decode` calls.
 #[cfg(feature = "transpose")]
-impl ArrayCodecTraits for DefaultPartialTransposeCodecBound {
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
-    }
+macro_rules! forward_to_inner_transpose {
+    ($codec:ty, |$this:ident| $as_direct_decoder:expr) => {
+        impl ArrayCodecTraits for $codec {
+            fn as_any(&self) -> &dyn std::any::Any {
+                self
+            }
 
-    fn data_type(&self) -> &DataType {
-        self.inner.data_type()
-    }
+            fn data_type(&self) -> &DataType {
+                self.inner.data_type()
+            }
 
-    fn fill_value(&self) -> Option<&FillValue> {
-        self.inner.fill_value()
-    }
+            fn fill_value(&self) -> Option<&FillValue> {
+                self.inner.fill_value()
+            }
 
-    fn recommended_concurrency(
-        &self,
-        shape: &[NonZeroU64],
-    ) -> Result<RecommendedConcurrency, CodecError> {
-        self.inner.recommended_concurrency(shape)
-    }
+            fn recommended_concurrency(
+                &self,
+                shape: &[NonZeroU64],
+            ) -> Result<RecommendedConcurrency, CodecError> {
+                self.inner.recommended_concurrency(shape)
+            }
+        }
+
+        impl ArrayToArrayCodecGeometryTraits for $codec {
+            fn encoded_shape(
+                &self,
+                decoded_shape: &[NonZeroU64],
+            ) -> Result<zarrs::array::ChunkShape, CodecError> {
+                self.inner.encoded_shape(decoded_shape)
+            }
+
+            fn encoded_chunk_grid(
+                &self,
+                decoded_chunk_grid: ChunkGridDecodedRef<'_>,
+            ) -> Result<ChunkGridEncoded, zarrs_chunk_grid::ChunkGridCreateError> {
+                self.inner.encoded_chunk_grid(decoded_chunk_grid)
+            }
+
+            fn decoded_subchunk_grid(
+                &self,
+                decoded_chunk_grid: ChunkGridDecodedRef<'_>,
+                encoded_subchunk_grid: ChunkGridEncodedRef<'_>,
+            ) -> Result<ChunkGridDecoded, zarrs_chunk_grid::ChunkGridCreateError> {
+                self.inner
+                    .decoded_subchunk_grid(decoded_chunk_grid, encoded_subchunk_grid)
+            }
+
+            fn decoded_local_subchunk_grid(
+                &self,
+                decoded_shape: &[NonZeroU64],
+                encoded_subchunk_grid: &ChunkGrid,
+            ) -> Result<Option<ChunkGrid>, CodecError> {
+                self.inner
+                    .decoded_local_subchunk_grid(decoded_shape, encoded_subchunk_grid)
+            }
+
+            fn encoded_element_indices(
+                &self,
+                decoded_shape: &[NonZeroU64],
+                decoded_element_indices: &[u64],
+            ) -> Result<Option<zarrs::array::ArrayIndices>, CodecError> {
+                self.inner
+                    .encoded_element_indices(decoded_shape, decoded_element_indices)
+            }
+
+            fn encoded_subset(
+                &self,
+                decoded_shape: &[NonZeroU64],
+                decoded_subset: &zarrs::array::ArraySubset,
+            ) -> Result<Option<zarrs::array::ArraySubset>, CodecError> {
+                self.inner.encoded_subset(decoded_shape, decoded_subset)
+            }
+        }
+
+        impl ArrayToArrayCodecTraits for $codec {
+            fn as_direct_decoder(&self) -> Option<&dyn ArrayToArrayCodecDirectDecodeTraits> {
+                let $this = self;
+                $as_direct_decoder
+            }
+
+            fn into_dyn(self: Arc<Self>) -> Arc<dyn ArrayToArrayCodecTraits> {
+                self
+            }
+
+            fn encoded_data_type(&self) -> &DataType {
+                self.inner.encoded_data_type()
+            }
+
+            fn encoded_fill_value(&self) -> Option<&FillValue> {
+                self.inner.encoded_fill_value()
+            }
+
+            fn encode<'a>(
+                &self,
+                bytes: ArrayBytes<'a>,
+                shape: &[NonZeroU64],
+                options: &CodecOptions,
+                resources: &ComputeResources,
+            ) -> Result<ArrayBytes<'a>, CodecError> {
+                self.inner.encode(bytes, shape, options, resources)
+            }
+
+            fn decode<'a>(
+                &self,
+                bytes: ArrayBytes<'a>,
+                shape: &[NonZeroU64],
+                options: &CodecOptions,
+                resources: &ComputeResources,
+            ) -> Result<ArrayBytes<'a>, CodecError> {
+                self.calls.decode.fetch_add(1, Ordering::Relaxed);
+                self.inner.decode(bytes, shape, options, resources)
+            }
+        }
+    };
 }
 
 #[cfg(feature = "transpose")]
-impl ArrayToArrayCodecGeometryTraits for DefaultPartialTransposeCodecBound {
-    fn encoded_shape(
-        &self,
-        decoded_shape: &[NonZeroU64],
-    ) -> Result<zarrs::array::ChunkShape, CodecError> {
-        self.inner.encoded_shape(decoded_shape)
-    }
-
-    fn encoded_chunk_grid(
-        &self,
-        decoded_chunk_grid: ChunkGridDecodedRef<'_>,
-    ) -> Result<ChunkGridEncoded, zarrs_chunk_grid::ChunkGridCreateError> {
-        self.inner.encoded_chunk_grid(decoded_chunk_grid)
-    }
-
-    fn decoded_subchunk_grid(
-        &self,
-        decoded_chunk_grid: ChunkGridDecodedRef<'_>,
-        encoded_subchunk_grid: ChunkGridEncodedRef<'_>,
-    ) -> Result<ChunkGridDecoded, zarrs_chunk_grid::ChunkGridCreateError> {
-        self.inner
-            .decoded_subchunk_grid(decoded_chunk_grid, encoded_subchunk_grid)
-    }
-
-    fn decoded_local_subchunk_grid(
-        &self,
-        decoded_shape: &[NonZeroU64],
-        encoded_subchunk_grid: &ChunkGrid,
-    ) -> Result<Option<ChunkGrid>, CodecError> {
-        self.inner
-            .decoded_local_subchunk_grid(decoded_shape, encoded_subchunk_grid)
-    }
-
-    fn encoded_element_indices(
-        &self,
-        decoded_shape: &[NonZeroU64],
-        decoded_element_indices: &[u64],
-    ) -> Result<Option<zarrs::array::ArrayIndices>, CodecError> {
-        self.inner
-            .encoded_element_indices(decoded_shape, decoded_element_indices)
-    }
-
-    fn encoded_subset(
-        &self,
-        decoded_shape: &[NonZeroU64],
-        decoded_subset: &zarrs::array::ArraySubset,
-    ) -> Result<Option<zarrs::array::ArraySubset>, CodecError> {
-        self.inner.encoded_subset(decoded_shape, decoded_subset)
-    }
-}
+forward_to_inner_transpose!(DefaultPartialTransposeCodecBound, |this| Some(&this.direct));
 
 #[cfg(feature = "transpose")]
-impl ArrayToArrayCodecTraits for DefaultPartialTransposeCodecBound {
-    fn into_dyn(self: Arc<Self>) -> Arc<dyn ArrayToArrayCodecTraits> {
-        self
-    }
+forward_to_inner_transpose!(ForwardedTransposeDirectDecoder, |this| Some(this));
 
-    fn encoded_data_type(&self) -> &DataType {
-        self.inner.encoded_data_type()
-    }
-
-    fn encoded_fill_value(&self) -> Option<&FillValue> {
-        self.inner.encoded_fill_value()
-    }
-
-    fn encode<'a>(
+// SAFETY: `encoded_target` and `decode_into_direct` forward to the transpose codec's direct decoder unchanged, or to the defaults if it has none.
+#[cfg(feature = "transpose")]
+unsafe impl ArrayToArrayCodecDirectDecodeTraits for ForwardedTransposeDirectDecoder {
+    fn decode_into_direct(
         &self,
-        bytes: ArrayBytes<'a>,
+        bytes: ArrayBytes<'_>,
         shape: &[NonZeroU64],
+        target: &mut ArrayBytesTarget<'_>,
         options: &CodecOptions,
         resources: &ComputeResources,
-    ) -> Result<ArrayBytes<'a>, CodecError> {
-        self.inner.encode(bytes, shape, options, resources)
+    ) -> Result<(), CodecError> {
+        self.calls
+            .decode_into_direct
+            .fetch_add(1, Ordering::Relaxed);
+        // Dispatches to the transpose codec's `decode_into_direct`, or decodes and copies without one.
+        ArrayToArrayCodecDecodeIntoExt::decode_into(
+            self.inner.as_ref(),
+            bytes,
+            shape,
+            target,
+            options,
+            resources,
+        )
     }
 
-    fn decode<'a>(
+    fn encoded_target<'t>(
         &self,
-        bytes: ArrayBytes<'a>,
-        shape: &[NonZeroU64],
-        options: &CodecOptions,
-        resources: &ComputeResources,
-    ) -> Result<ArrayBytes<'a>, CodecError> {
-        self.inner.decode(bytes, shape, options, resources)
+        decoded_shape: &[NonZeroU64],
+        target: &'t mut ArrayBytesTarget<'_>,
+    ) -> Option<ArrayBytesTarget<'t>> {
+        self.calls.encoded_target.fetch_add(1, Ordering::Relaxed);
+        self.inner
+            .as_direct_decoder()?
+            .encoded_target(decoded_shape, target)
     }
 }
 
@@ -504,9 +626,9 @@ pub(crate) fn cases() -> Vec<Case> {
         #[cfg(feature = "transpose")]
         Case {
             name: "default_partial_transpose",
-            codec: Some(Arc::new(DefaultPartialTransposeCodec {
-                inner: TransposeCodec::new(TransposeOrder::new(&[1, 0]).unwrap()),
-            })),
+            codec: Some(Arc::new(DefaultPartialTransposeCodec::new(
+                TransposeOrder::new(&[1, 0]).unwrap(),
+            ))),
             data_type: data_type::uint16(),
             fill_value: 1u16.into(),
             encoded_data_type: data_type::uint16(),

@@ -161,6 +161,10 @@ impl ArrayToArrayCodecGeometryIdentityTraits for BitroundCodecBound {}
 
 #[cfg_attr(feature = "async", maybe_send_sync::async_trait)]
 impl ArrayToArrayCodecTraits for BitroundCodecBound {
+    fn as_direct_decoder(&self) -> Option<&dyn zarrs_codec::ArrayToArrayCodecDirectDecodeTraits> {
+        Some(self)
+    }
+
     fn into_dyn(self: Arc<Self>) -> Arc<dyn ArrayToArrayCodecTraits> {
         self as Arc<dyn ArrayToArrayCodecTraits>
     }
@@ -193,15 +197,6 @@ impl ArrayToArrayCodecTraits for BitroundCodecBound {
         _resources: &ComputeResources,
     ) -> Result<ArrayBytes<'a>, CodecError> {
         Ok(bytes)
-    }
-
-    fn encoded_target<'t>(
-        &self,
-        _decoded_shape: &[NonZeroU64],
-        target: &'t mut ArrayBytesTarget<'_>,
-    ) -> Option<ArrayBytesTarget<'t>> {
-        // Decoding is the identity
-        Some(target.reborrow())
     }
 
     fn partial_decoder(
@@ -264,5 +259,17 @@ impl ArrayToArrayCodecTraits for BitroundCodecBound {
             self.bitround.clone(),
             self.keepbits,
         )))
+    }
+}
+
+// SAFETY: `encoded_target` is `target` itself, since decoding is the identity.
+unsafe impl zarrs_codec::ArrayToArrayCodecDirectDecodeTraits for BitroundCodecBound {
+    fn encoded_target<'t>(
+        &self,
+        _decoded_shape: &[NonZeroU64],
+        target: &'t mut ArrayBytesTarget<'_>,
+    ) -> Option<ArrayBytesTarget<'t>> {
+        // Decoding is the identity
+        Some(target.reborrow())
     }
 }

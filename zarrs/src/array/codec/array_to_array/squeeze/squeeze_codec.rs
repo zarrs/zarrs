@@ -277,6 +277,10 @@ impl zarrs_codec::ArrayToArrayCodecGeometryTraits for SqueezeCodecBound {
 
 #[cfg_attr(feature = "async", maybe_send_sync::async_trait)]
 impl ArrayToArrayCodecTraits for SqueezeCodecBound {
+    fn as_direct_decoder(&self) -> Option<&dyn zarrs_codec::ArrayToArrayCodecDirectDecodeTraits> {
+        Some(self)
+    }
+
     fn into_dyn(self: Arc<Self>) -> Arc<dyn ArrayToArrayCodecTraits> {
         self as Arc<dyn ArrayToArrayCodecTraits>
     }
@@ -307,20 +311,6 @@ impl ArrayToArrayCodecTraits for SqueezeCodecBound {
         _resources: &ComputeResources,
     ) -> Result<ArrayBytes<'a>, CodecError> {
         Ok(bytes)
-    }
-
-    fn encoded_target<'t>(
-        &self,
-        decoded_shape: &[NonZeroU64],
-        target: &'t mut ArrayBytesTarget<'_>,
-    ) -> Option<ArrayBytesTarget<'t>> {
-        // Squeezing keeps elements in C order
-        let encoded_shape: ArrayIndices = super::squeeze_dims(
-            decoded_shape.iter().map(|size| size.get()),
-            decoded_shape,
-            1,
-        );
-        target.reshaped(&encoded_shape)
     }
 
     fn partial_decoder(
@@ -391,6 +381,23 @@ impl ArrayToArrayCodecTraits for SqueezeCodecBound {
                 &self.data_type,
             ),
         ))
+    }
+}
+
+// SAFETY: `encoded_target` reshapes `target`, so it addresses exactly the same data and mask elements.
+unsafe impl zarrs_codec::ArrayToArrayCodecDirectDecodeTraits for SqueezeCodecBound {
+    fn encoded_target<'t>(
+        &self,
+        decoded_shape: &[NonZeroU64],
+        target: &'t mut ArrayBytesTarget<'_>,
+    ) -> Option<ArrayBytesTarget<'t>> {
+        // Squeezing keeps elements in C order
+        let encoded_shape: ArrayIndices = super::squeeze_dims(
+            decoded_shape.iter().map(|size| size.get()),
+            decoded_shape,
+            1,
+        );
+        target.reshaped(&encoded_shape)
     }
 }
 
