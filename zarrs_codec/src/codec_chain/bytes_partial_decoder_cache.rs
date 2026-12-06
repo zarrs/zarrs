@@ -1,9 +1,8 @@
 //! A cache for partial decoders.
 
-use crate::array::CowBytes;
 #[cfg(feature = "async")]
-use zarrs_codec::AsyncBytesPartialDecoderTraits;
-use zarrs_codec::{CodecError, CodecOptions, Resources, SyncBytesPartialDecoderTraits};
+use crate::AsyncBytesPartialDecoderTraits;
+use crate::{CodecError, CodecOptions, CowBytes, Resources, SyncBytesPartialDecoderTraits};
 use zarrs_storage::StorageError;
 use zarrs_storage::byte_range::{ByteRange, ByteRangeIterator, extract_byte_ranges};
 

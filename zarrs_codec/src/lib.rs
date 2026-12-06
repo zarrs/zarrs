@@ -7,6 +7,9 @@
 //!
 //! Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in the work by you, as defined in the Apache-2.0 license, shall be dual licensed as above, without any additional terms or conditions.
 
+pub mod codec_chain;
+pub use codec_chain::{CodecChain, CodecChainBound};
+
 mod codec_specific_options;
 mod options;
 mod resources;
