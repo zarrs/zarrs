@@ -4,6 +4,7 @@ use zarrs_codec::CodecCreateError;
 use zarrs_plugin::ZarrVersion;
 
 use super::{Adler32CodecConfiguration, Adler32CodecConfigurationV1, CHECKSUM_SIZE};
+use crate::array::codec::bytes_to_bytes::checksum_partial_decoder::ChecksumPartialDecoder;
 use crate::array::codec::bytes_to_bytes::into_owned_with_spare_capacity;
 use crate::array::codec::bytes_to_bytes::strip_prefix_partial_decoder::StripPrefixPartialDecoder;
 use crate::array::codec::bytes_to_bytes::strip_suffix_partial_decoder::StripSuffixPartialDecoder;
@@ -163,36 +164,50 @@ impl BytesToBytesCodecTraits for Adler32Codec {
     fn partial_decoder(
         self: Arc<Self>,
         input_handle: Arc<dyn SyncBytesPartialDecoderTraits>,
-        _decoded_representation: &BytesRepresentation,
+        decoded_representation: &BytesRepresentation,
         _options: &CodecOptions,
         _resources: &Resources,
     ) -> Result<Arc<dyn SyncBytesPartialDecoderTraits>, CodecError> {
-        match self.location {
-            Adler32CodecConfigurationChecksumLocation::Start => Ok(Arc::new(
-                StripPrefixPartialDecoder::new(input_handle, CHECKSUM_SIZE),
-            )),
-            Adler32CodecConfigurationChecksumLocation::End => Ok(Arc::new(
-                StripSuffixPartialDecoder::new(input_handle, CHECKSUM_SIZE),
-            )),
-        }
+        let checked: Arc<dyn SyncBytesPartialDecoderTraits> =
+            Arc::new(zarrs_codec::CodecPartialDefault::new_bytes(
+                input_handle.clone(),
+                *decoded_representation,
+                self.clone().into_dyn(),
+            ));
+        let unchecked: Arc<dyn SyncBytesPartialDecoderTraits> = match self.location {
+            Adler32CodecConfigurationChecksumLocation::Start => {
+                Arc::new(StripPrefixPartialDecoder::new(input_handle, CHECKSUM_SIZE))
+            }
+            Adler32CodecConfigurationChecksumLocation::End => {
+                Arc::new(StripSuffixPartialDecoder::new(input_handle, CHECKSUM_SIZE))
+            }
+        };
+        Ok(Arc::new(ChecksumPartialDecoder::new(checked, unchecked)))
     }
 
     #[cfg(feature = "async")]
     async fn async_partial_decoder(
         self: Arc<Self>,
         input_handle: Arc<dyn AsyncBytesPartialDecoderTraits>,
-        _decoded_representation: &BytesRepresentation,
+        decoded_representation: &BytesRepresentation,
         _options: &CodecOptions,
         _resources: &Resources,
     ) -> Result<Arc<dyn AsyncBytesPartialDecoderTraits>, CodecError> {
-        match self.location {
-            Adler32CodecConfigurationChecksumLocation::Start => Ok(Arc::new(
-                StripPrefixPartialDecoder::new(input_handle, CHECKSUM_SIZE),
-            )),
-            Adler32CodecConfigurationChecksumLocation::End => Ok(Arc::new(
-                StripSuffixPartialDecoder::new(input_handle, CHECKSUM_SIZE),
-            )),
-        }
+        let checked: Arc<dyn AsyncBytesPartialDecoderTraits> =
+            Arc::new(zarrs_codec::CodecPartialDefault::new_bytes(
+                input_handle.clone(),
+                *decoded_representation,
+                self.clone().into_dyn(),
+            ));
+        let unchecked: Arc<dyn AsyncBytesPartialDecoderTraits> = match self.location {
+            Adler32CodecConfigurationChecksumLocation::Start => {
+                Arc::new(StripPrefixPartialDecoder::new(input_handle, CHECKSUM_SIZE))
+            }
+            Adler32CodecConfigurationChecksumLocation::End => {
+                Arc::new(StripSuffixPartialDecoder::new(input_handle, CHECKSUM_SIZE))
+            }
+        };
+        Ok(Arc::new(ChecksumPartialDecoder::new(checked, unchecked)))
     }
 
     fn encoded_representation(
