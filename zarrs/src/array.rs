@@ -68,20 +68,26 @@ pub use zarrs_codec::{
     ArrayBytesOffsetsIter, ArrayBytesOffsetsOutOfBoundsError, ArrayBytesOffsetsRangesIter,
     ArrayBytesOffsetsSlice, ArrayBytesOptional, ArrayBytesTarget, ArrayBytesTargetOptional,
     ArrayBytesVariableLength, ArrayCodecTraits, ArrayPartialDecoderNoSubchunkingTraits,
-    ArrayToArrayCodecTraits, ArrayToBytesCodecSubchunkingTraits, ArrayToBytesCodecTraits,
-    BytesDecodeInput, BytesDecodeSource, BytesRepresentation, BytesToBytesCodecTraits,
+    ArrayToArrayCodec, ArrayToArrayCodecTraits, ArrayToBytesCodec,
+    ArrayToBytesCodecSubchunkingTraits, ArrayToBytesCodecTraits, BytesDecodeInput,
+    BytesDecodeSource, BytesRepresentation, BytesToBytesCodec, BytesToBytesCodecTraits,
     ChunkGridDecoded, ChunkGridDecodedRef, Codec, CodecCreateError, CodecError,
     CodecMetadataOptions, CodecOptions, CodecSpecificOptions, CodecTraits, CodecTraitsV2,
     CodecTraitsV3, ComputeResources, CowBytes, IncompatibleOptionalMaskError,
-    RecommendedConcurrency, Resources, SyncArrayPartialDecoderSubchunkingTraits,
-    SyncArrayPartialDecoderTraits, SyncArrayPartialEncoderTraits, SyncBytesPartialDecoderTraits,
-    SyncBytesPartialEncoderTraits, UnboundArrayToArrayCodecTraits, UnboundArrayToBytesCodecTraits,
-    WithOptionalMaskError, copy_fill_value_into, update_array_bytes,
+    RecommendedConcurrency, Resources, SyncArrayPartialDecoder,
+    SyncArrayPartialDecoderSubchunkingTraits, SyncArrayPartialDecoderTraits,
+    SyncArrayPartialEncoder, SyncArrayPartialEncoderTraits, SyncBytesPartialDecoder,
+    SyncBytesPartialDecoderTraits, SyncBytesPartialEncoder, SyncBytesPartialEncoderTraits,
+    UnboundArrayToArrayCodec, UnboundArrayToArrayCodecTraits, UnboundArrayToBytesCodec,
+    UnboundArrayToBytesCodecTraits, WithOptionalMaskError, copy_fill_value_into,
+    update_array_bytes,
 };
 #[cfg(feature = "async")]
 pub use zarrs_codec::{
-    AsyncArrayPartialDecoderSubchunkingTraits, AsyncArrayPartialDecoderTraits,
-    AsyncArrayPartialEncoderTraits, AsyncBytesPartialDecoderTraits, AsyncBytesPartialEncoderTraits,
+    AsyncArrayPartialDecoder, AsyncArrayPartialDecoderSubchunkingTraits,
+    AsyncArrayPartialDecoderTraits, AsyncArrayPartialEncoder, AsyncArrayPartialEncoderTraits,
+    AsyncBytesPartialDecoder, AsyncBytesPartialDecoderTraits, AsyncBytesPartialEncoder,
+    AsyncBytesPartialEncoderTraits,
 };
 pub use zarrs_data_type::{
     DataType, DataTypeTraits, DataTypeTraitsV2, DataTypeTraitsV3, FillValue,
@@ -444,7 +450,7 @@ pub struct Array<TStorage: ?Sized> {
     /// The subchunk grid hierarchy exposed by the codec chain, outermost first.
     subchunk_grids: Vec<zarrs_codec::ChunkGridDecoded>,
     /// The subchunk codec hierarchy exposed by the codec chain, outermost first.
-    subchunk_codecs: Vec<Arc<dyn ArrayToBytesCodecTraits>>,
+    subchunk_codecs: Vec<ArrayToBytesCodec>,
     /// The mapping from chunk grid cell coordinates to keys in the underlying store.
     chunk_key_encoding: ChunkKeyEncoding,
     /// Provides an element value to use for uninitialised portions of the Zarr array. It encodes the underlying data type.
@@ -1099,9 +1105,9 @@ fn create_codec_chain_from_v2(
 ) -> Result<CodecChain, crate::convert::ArrayMetadataV2ToV3Error> {
     use crate::convert::ArrayMetadataV2ToV3Error;
 
-    let mut array_to_array: Vec<Arc<dyn UnboundArrayToArrayCodecTraits>> = vec![];
-    let mut array_to_bytes: Option<Arc<dyn UnboundArrayToBytesCodecTraits>> = None;
-    let mut bytes_to_bytes: Vec<Arc<dyn BytesToBytesCodecTraits>> = vec![];
+    let mut array_to_array: Vec<UnboundArrayToArrayCodec> = vec![];
+    let mut array_to_bytes: Option<UnboundArrayToBytesCodec> = None;
+    let mut bytes_to_bytes: Vec<BytesToBytesCodec> = vec![];
 
     // Insert transpose for F-order arrays
     #[cfg(feature = "transpose")]

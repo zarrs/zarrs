@@ -9,9 +9,15 @@ use crate::{
     ArrayBytes, ArrayBytesTarget, ArrayCodecTraits, BytesDecodeInput, BytesRepresentation,
     ChunkGridDecoded, ChunkGridDecodedRef, CodecCreateError, CodecError, CodecOptions,
     CodecSpecificOptions, CodecTraits, ComputeResources, CowBytes, Resources,
-    SyncArrayPartialDecoderTraits, SyncArrayPartialEncoderTraits, SyncBytesPartialDecoderTraits,
-    SyncBytesPartialEncoderTraits, decode_into_array_bytes_target,
+    SyncArrayPartialDecoder, SyncArrayPartialEncoder, SyncBytesPartialDecoder,
+    SyncBytesPartialEncoder, decode_into_array_bytes_target,
 };
+
+/// A shared array-to-bytes codec awaiting its data type and fill value.
+pub type UnboundArrayToBytesCodec = Arc<dyn UnboundArrayToBytesCodecTraits>;
+
+/// A shared array-to-bytes codec bound to a data type and fill value.
+pub type ArrayToBytesCodec = Arc<dyn ArrayToBytesCodecTraits>;
 
 /// Subchunking traits for an array-to-bytes codec bound to a data type and fill value.
 ///
@@ -84,7 +90,7 @@ pub trait ArrayToBytesCodecSubchunkingTraits: ArrayToBytesCodecTraits {
     /// shape; callers pass the concrete shape (which may vary across edge or rectilinear subchunks)
     /// when encoding or decoding. See [Subchunk Domains](Self#subchunk-domains) for the domain each
     /// codec operates in.
-    fn subchunk_codecs(&self) -> Vec<Arc<dyn ArrayToBytesCodecTraits>>;
+    fn subchunk_codecs(&self) -> Vec<ArrayToBytesCodec>;
 
     /// Return the outermost decoded subchunk grid created by this codec.
     ///
@@ -107,15 +113,15 @@ pub trait ArrayToBytesCodecSubchunkingTraits: ArrayToBytesCodecTraits {
 
 #[cfg(feature = "async")]
 use crate::{
-    AsyncArrayPartialDecoderTraits, AsyncArrayPartialEncoderTraits, AsyncBytesPartialDecoderTraits,
-    AsyncBytesPartialEncoderTraits,
+    AsyncArrayPartialDecoder, AsyncArrayPartialEncoder, AsyncBytesPartialDecoder,
+    AsyncBytesPartialEncoder,
 };
 
 /// Traits for array to bytes codecs.
 #[cfg_attr(feature = "async", maybe_send_sync::async_trait)]
 pub trait UnboundArrayToBytesCodecTraits: CodecTraits + core::fmt::Debug {
     /// Return a dynamic version of the codec.
-    fn into_dyn(self: Arc<Self>) -> Arc<dyn UnboundArrayToBytesCodecTraits>;
+    fn into_dyn(self: Arc<Self>) -> UnboundArrayToBytesCodec;
 
     /// Bind this codec to a decoded data type, fill value, and codec-specific options.
     ///
@@ -132,14 +138,14 @@ pub trait UnboundArrayToBytesCodecTraits: CodecTraits + core::fmt::Debug {
         data_type: DataType,
         fill_value: Option<FillValue>,
         codec_specific_options: &CodecSpecificOptions,
-    ) -> Result<Arc<dyn ArrayToBytesCodecTraits>, CodecCreateError>;
+    ) -> Result<ArrayToBytesCodec, CodecCreateError>;
 }
 
 /// Runtime traits for an array-to-bytes codec bound to a data type and fill value.
 #[cfg_attr(feature = "async", maybe_send_sync::async_trait)]
 pub trait ArrayToBytesCodecTraits: ArrayCodecTraits + core::fmt::Debug {
     /// Return a dynamic version of the bound codec.
-    fn into_dyn(self: Arc<Self>) -> Arc<dyn ArrayToBytesCodecTraits>;
+    fn into_dyn(self: Arc<Self>) -> ArrayToBytesCodec;
 
     /// Return this codec as a subchunking codec, if supported.
     ///
@@ -250,11 +256,11 @@ pub trait ArrayToBytesCodecTraits: ArrayCodecTraits + core::fmt::Debug {
     /// Returns a [`CodecError`] if initialisation fails.
     fn partial_decoder(
         self: Arc<Self>,
-        input_handle: Arc<dyn SyncBytesPartialDecoderTraits>,
+        input_handle: SyncBytesPartialDecoder,
         shape: &[NonZeroU64],
         options: &CodecOptions,
         resources: &Resources,
-    ) -> Result<Arc<dyn SyncArrayPartialDecoderTraits>, CodecError> {
+    ) -> Result<SyncArrayPartialDecoder, CodecError> {
         _ = options;
         _ = resources;
         Ok(Arc::new(ArrayToBytesCodecPartialDefault::new(
@@ -272,11 +278,11 @@ pub trait ArrayToBytesCodecTraits: ArrayCodecTraits + core::fmt::Debug {
     /// Returns a [`CodecError`] if initialisation fails.
     fn partial_encoder(
         self: Arc<Self>,
-        input_output_handle: Arc<dyn SyncBytesPartialEncoderTraits>,
+        input_output_handle: SyncBytesPartialEncoder,
         shape: &[NonZeroU64],
         options: &CodecOptions,
         resources: &Resources,
-    ) -> Result<Arc<dyn SyncArrayPartialEncoderTraits>, CodecError> {
+    ) -> Result<SyncArrayPartialEncoder, CodecError> {
         _ = options;
         _ = resources;
         Ok(Arc::new(ArrayToBytesCodecPartialDefault::new(
@@ -295,11 +301,11 @@ pub trait ArrayToBytesCodecTraits: ArrayCodecTraits + core::fmt::Debug {
     /// Returns a [`CodecError`] if initialisation fails.
     async fn async_partial_decoder(
         self: Arc<Self>,
-        input_handle: Arc<dyn AsyncBytesPartialDecoderTraits>,
+        input_handle: AsyncBytesPartialDecoder,
         shape: &[NonZeroU64],
         options: &CodecOptions,
         resources: &Resources,
-    ) -> Result<Arc<dyn AsyncArrayPartialDecoderTraits>, CodecError> {
+    ) -> Result<AsyncArrayPartialDecoder, CodecError> {
         _ = options;
         _ = resources;
         Ok(Arc::new(ArrayToBytesCodecPartialDefault::new(
@@ -318,11 +324,11 @@ pub trait ArrayToBytesCodecTraits: ArrayCodecTraits + core::fmt::Debug {
     /// Returns a [`CodecError`] if initialisation fails.
     async fn async_partial_encoder(
         self: Arc<Self>,
-        input_output_handle: Arc<dyn AsyncBytesPartialEncoderTraits>,
+        input_output_handle: AsyncBytesPartialEncoder,
         shape: &[NonZeroU64],
         options: &CodecOptions,
         resources: &Resources,
-    ) -> Result<Arc<dyn AsyncArrayPartialEncoderTraits>, CodecError> {
+    ) -> Result<AsyncArrayPartialEncoder, CodecError> {
         _ = options;
         _ = resources;
         Ok(Arc::new(ArrayToBytesCodecPartialDefault::new(

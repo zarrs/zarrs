@@ -84,7 +84,7 @@ pub use zarrs_codec as api;
 #[must_use]
 pub fn default_array_to_bytes_codec(
     data_type: &zarrs_data_type::DataType,
-) -> Arc<dyn zarrs_codec::UnboundArrayToBytesCodecTraits> {
+) -> zarrs_codec::UnboundArrayToBytesCodec {
     match data_type {
         zarrs_data_type::DataType::Fixed(_) => Arc::<BytesCodec>::default(),
         zarrs_data_type::DataType::Variable(variable) => {

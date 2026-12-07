@@ -20,8 +20,8 @@ use crate::node::NodePath;
 use zarrs_chunk_grid::ChunkGridCreateError;
 use zarrs_chunk_key_encoding::ChunkKeyEncoding;
 use zarrs_codec::{
-    ArrayToBytesCodecTraits, BytesToBytesCodecTraits, CodecOptions, CodecSpecificOptions,
-    UnboundArrayToArrayCodecTraits, UnboundArrayToBytesCodecTraits,
+    ArrayToBytesCodecTraits, BytesToBytesCodec, CodecOptions, CodecSpecificOptions,
+    UnboundArrayToArrayCodec, UnboundArrayToBytesCodec,
 };
 use zarrs_metadata::v3::{AdditionalFieldsV3, MetadataV3};
 use zarrs_metadata::{ChunkKeySeparator, IntoDimensionName};
@@ -110,11 +110,11 @@ pub struct ArrayBuilder {
     /// Fill value.
     fill_value: ArrayBuilderFillValue,
     /// The array-to-array codecs.
-    array_to_array_codecs: Vec<Arc<dyn UnboundArrayToArrayCodecTraits>>,
+    array_to_array_codecs: Vec<UnboundArrayToArrayCodec>,
     /// The array-to-bytes codec.
-    array_to_bytes_codec: Option<Arc<dyn UnboundArrayToBytesCodecTraits>>,
+    array_to_bytes_codec: Option<UnboundArrayToBytesCodec>,
     /// The bytes-to-bytes codecs. If [`None`], chooses a default based on the data type.
-    bytes_to_bytes_codecs: Vec<Arc<dyn BytesToBytesCodecTraits>>,
+    bytes_to_bytes_codecs: Vec<BytesToBytesCodec>,
     /// Storage transformer chain.
     storage_transformers: StorageTransformerChain,
     /// Attributes.
@@ -320,7 +320,7 @@ impl ArrayBuilder {
     /// If left unmodified, the array will have no array-to-array codecs.
     pub fn array_to_array_codecs(
         &mut self,
-        array_to_array_codecs: Vec<Arc<dyn UnboundArrayToArrayCodecTraits>>,
+        array_to_array_codecs: Vec<UnboundArrayToArrayCodec>,
     ) -> &mut Self {
         self.array_to_array_codecs = array_to_array_codecs;
         self
@@ -331,7 +331,7 @@ impl ArrayBuilder {
     /// If left unmodified, the array will default to using the `bytes` codec with native endian encoding.
     pub fn array_to_bytes_codec(
         &mut self,
-        array_to_bytes_codec: Arc<dyn UnboundArrayToBytesCodecTraits>,
+        array_to_bytes_codec: UnboundArrayToBytesCodec,
     ) -> &mut Self {
         self.array_to_bytes_codec = Some(array_to_bytes_codec);
         self
@@ -342,7 +342,7 @@ impl ArrayBuilder {
     /// If left unmodified, the array will have no bytes-to-bytes codecs.
     pub fn bytes_to_bytes_codecs(
         &mut self,
-        bytes_to_bytes_codecs: Vec<Arc<dyn BytesToBytesCodecTraits>>,
+        bytes_to_bytes_codecs: Vec<BytesToBytesCodec>,
     ) -> &mut Self {
         self.bytes_to_bytes_codecs = bytes_to_bytes_codecs;
         self

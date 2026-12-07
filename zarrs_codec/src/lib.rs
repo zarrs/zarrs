@@ -29,34 +29,38 @@ pub use array_bytes_fixed_disjoint_view::{
 mod codec_traits;
 pub use codec_traits::array::ArrayCodecTraits;
 pub use codec_traits::array_partial_sync::{
-    ArrayPartialDecoderNoSubchunkingTraits, SyncArrayPartialDecoderSubchunkingTraits,
-    SyncArrayPartialDecoderTraits, SyncArrayPartialEncoderTraits,
+    ArrayPartialDecoderNoSubchunkingTraits, SyncArrayPartialDecoder,
+    SyncArrayPartialDecoderSubchunkingTraits, SyncArrayPartialDecoderTraits,
+    SyncArrayPartialEncoder, SyncArrayPartialEncoderTraits,
 };
 pub use codec_traits::array_to_array::{
-    ArrayToArrayCodecGeometryIdentityTraits, ArrayToArrayCodecGeometryTraits,
-    ArrayToArrayCodecTraits, UnboundArrayToArrayCodecTraits, validate_chunk_element_indices,
-    validate_chunk_subset,
+    ArrayToArrayCodec, ArrayToArrayCodecGeometryIdentityTraits, ArrayToArrayCodecGeometryTraits,
+    ArrayToArrayCodecTraits, UnboundArrayToArrayCodec, UnboundArrayToArrayCodecTraits,
+    validate_chunk_element_indices, validate_chunk_subset,
 };
 pub use codec_traits::array_to_bytes::{
-    ArrayToBytesCodecSubchunkingTraits, ArrayToBytesCodecTraits, UnboundArrayToBytesCodecTraits,
+    ArrayToBytesCodec, ArrayToBytesCodecSubchunkingTraits, ArrayToBytesCodecTraits,
+    UnboundArrayToBytesCodec, UnboundArrayToBytesCodecTraits,
 };
 pub use codec_traits::bytes_partial_sync::{
-    SyncBytesPartialDecoderTraits, SyncBytesPartialEncoderTraits,
+    SyncBytesPartialDecoder, SyncBytesPartialDecoderTraits, SyncBytesPartialEncoder,
+    SyncBytesPartialEncoderTraits,
 };
 pub use codec_traits::bytes_to_bytes::{
-    BytesToBytesCodecDecodeInto, BytesToBytesCodecTraits, copy_decoded_bytes_into,
-    read_decoded_bytes_into,
+    BytesToBytesCodec, BytesToBytesCodecDecodeInto, BytesToBytesCodecTraits,
+    copy_decoded_bytes_into, read_decoded_bytes_into,
 };
 pub use codec_traits::{CodecTraits, CodecTraitsV2, CodecTraitsV3};
 
 #[cfg(feature = "async")]
 pub use codec_traits::array_partial_async::{
-    AsyncArrayPartialDecoderSubchunkingTraits, AsyncArrayPartialDecoderTraits,
-    AsyncArrayPartialEncoderTraits,
+    AsyncArrayPartialDecoder, AsyncArrayPartialDecoderSubchunkingTraits,
+    AsyncArrayPartialDecoderTraits, AsyncArrayPartialEncoder, AsyncArrayPartialEncoderTraits,
 };
 #[cfg(feature = "async")]
 pub use codec_traits::bytes_partial_async::{
-    AsyncBytesPartialDecoderTraits, AsyncBytesPartialEncoderTraits,
+    AsyncBytesPartialDecoder, AsyncBytesPartialDecoderTraits, AsyncBytesPartialEncoder,
+    AsyncBytesPartialEncoderTraits,
 };
 
 mod recommended_concurrency;
@@ -641,11 +645,11 @@ pub fn unregister_codec_v2(handle: &CodecRuntimeRegistryHandleV2) -> bool {
 #[derive(Debug)]
 pub enum Codec {
     /// An array to array codec.
-    ArrayToArray(Arc<dyn UnboundArrayToArrayCodecTraits>),
+    ArrayToArray(UnboundArrayToArrayCodec),
     /// An array to bytes codec.
-    ArrayToBytes(Arc<dyn UnboundArrayToBytesCodecTraits>),
+    ArrayToBytes(UnboundArrayToBytesCodec),
     /// A bytes to bytes codec.
-    BytesToBytes(Arc<dyn BytesToBytesCodecTraits>),
+    BytesToBytes(BytesToBytesCodec),
 }
 
 /// Codec metadata for different Zarr versions.

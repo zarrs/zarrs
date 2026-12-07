@@ -3,7 +3,7 @@ use std::sync::Arc;
 use ambisync::ambisync;
 use inherent::inherent;
 #[ambisync]
-use zarrs_codec::AsyncArrayPartialEncoderTraits;
+use zarrs_codec::AsyncArrayPartialEncoder;
 use zarrs_codec::{ArrayToBytesCodecTraits, CodecError, CodecTraits, Resources};
 
 use super::super::concurrency::concurrency_chunks_and_codec;
@@ -201,7 +201,7 @@ impl<TStorage: ?Sized + AsyncReadableWritableStorageTraits + 'static> AsyncArray
         &self,
         chunk_indices: &[u64],
         resources: &Resources,
-    ) -> Result<Arc<dyn AsyncArrayPartialEncoderTraits>, ArrayError> {
+    ) -> Result<AsyncArrayPartialEncoder, ArrayError> {
         self.async_partial_encoder_with_options(chunk_indices, self.codec_options(), resources)
             .await
     }
@@ -328,7 +328,7 @@ impl<TStorage: ?Sized + AsyncReadableWritableStorageTraits + 'static> Array<TSto
         chunk_indices: &[u64],
         options: &CodecOptions,
         resources: &Resources,
-    ) -> Result<Arc<dyn AsyncArrayPartialEncoderTraits>, ArrayError> {
+    ) -> Result<AsyncArrayPartialEncoder, ArrayError> {
         let chunk_shape = self.chunk_shape(chunk_indices)?;
 
         // Input/output

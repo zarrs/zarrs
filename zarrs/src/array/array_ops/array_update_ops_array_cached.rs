@@ -6,7 +6,7 @@ use zarrs_codec::{ArrayBytesTarget, CodecError};
 #[ambisync]
 use zarrs_codec::{
     AsyncArrayPartialDecoderSubchunkingTraits, AsyncArrayPartialDecoderTraits,
-    AsyncArrayPartialEncoderTraits,
+    AsyncArrayPartialEncoder, AsyncArrayPartialEncoderTraits,
 };
 use zarrs_storage::StorageError;
 
@@ -214,7 +214,7 @@ where
         &self,
         chunk_indices: &[u64],
         resources: &Resources,
-    ) -> Result<Arc<dyn AsyncArrayPartialEncoderTraits>, ArrayError> {
+    ) -> Result<AsyncArrayPartialEncoder, ArrayError> {
         let encoder = self
             .array()
             .async_partial_encoder(chunk_indices, resources)

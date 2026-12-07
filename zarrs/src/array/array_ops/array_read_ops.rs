@@ -1,13 +1,13 @@
 use ambisync::ambisync;
 #[ambisync]
-use zarrs_codec::AsyncArrayPartialDecoderTraits;
+use zarrs_codec::AsyncArrayPartialDecoder;
 use zarrs_codec::{ArrayBytesTarget, CodecError, Resources};
 use zarrs_storage::{Bytes, MaybeSync};
 
 #[cfg(doc)]
 use super::ArraySubset;
 use super::{
-    Arc, ArrayError, ArrayIndices, ArrayOps, ArraySubsetTraits, ChunkGrid, FromArrayBytes, Indexer,
+    ArrayError, ArrayIndices, ArrayOps, ArraySubsetTraits, ChunkGrid, FromArrayBytes, Indexer,
 };
 
 #[ambisync(
@@ -301,7 +301,7 @@ pub trait AsyncArrayReadOps: ArrayOps {
         &self,
         chunk_indices: &[u64],
         resources: &Resources,
-    ) -> Result<Arc<dyn AsyncArrayPartialDecoderTraits>, ArrayError>;
+    ) -> Result<AsyncArrayPartialDecoder, ArrayError>;
 
     /// Return the chunk-local subchunk grid for a chunk, if available.
     ///

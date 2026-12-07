@@ -1,11 +1,14 @@
 use ambisync::ambisync;
 #[ambisync]
+use zarrs_codec::AsyncArrayPartialEncoder;
+#[cfg(doc)]
+#[ambisync]
 use zarrs_codec::AsyncArrayPartialEncoderTraits;
 use zarrs_codec::Resources;
 
 #[cfg(feature = "async")]
 use super::MaybeSend;
-use super::{Arc, Array, ArrayError, ArraySubsetTraits, Indexer, IntoArrayBytes};
+use super::{Array, ArrayError, ArraySubsetTraits, Indexer, IntoArrayBytes};
 #[cfg(doc)]
 use super::{ArrayOps, ArraySubset};
 #[ambisync]
@@ -96,5 +99,5 @@ pub trait AsyncArrayUpdateOps: AsyncArrayReadOps + AsyncArrayWriteOps {
         &self,
         chunk_indices: &[u64],
         resources: &Resources,
-    ) -> Result<Arc<dyn AsyncArrayPartialEncoderTraits>, ArrayError>;
+    ) -> Result<AsyncArrayPartialEncoder, ArrayError>;
 }
