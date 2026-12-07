@@ -9,11 +9,17 @@ use crate::codec_partial_default::ArrayToArrayCodecPartialDefault;
 use crate::{
     ArrayBytes, ArrayBytesTarget, ArrayCodecTraits, ChunkGridDecoded, ChunkGridDecodedRef,
     ChunkGridEncoded, ChunkGridEncodedRef, CodecCreateError, CodecError, CodecOptions,
-    CodecSpecificOptions, CodecTraits, ComputeResources, Resources, SyncArrayPartialDecoderTraits,
-    SyncArrayPartialEncoderTraits,
+    CodecSpecificOptions, CodecTraits, ComputeResources, Resources, SyncArrayPartialDecoder,
+    SyncArrayPartialEncoder,
 };
 #[cfg(feature = "async")]
-use crate::{AsyncArrayPartialDecoderTraits, AsyncArrayPartialEncoderTraits};
+use crate::{AsyncArrayPartialDecoder, AsyncArrayPartialEncoder};
+
+/// A shared array-to-array codec awaiting its data type and fill value.
+pub type UnboundArrayToArrayCodec = Arc<dyn UnboundArrayToArrayCodecTraits>;
+
+/// A shared array-to-array codec bound to a data type and fill value.
+pub type ArrayToArrayCodec = Arc<dyn ArrayToArrayCodecTraits>;
 
 /// Geometry traits for an array-to-array codec bound to a data type and fill value.
 ///
@@ -231,7 +237,7 @@ where
 #[cfg_attr(feature = "async", maybe_send_sync::async_trait)]
 pub trait UnboundArrayToArrayCodecTraits: CodecTraits + core::fmt::Debug {
     /// Return a dynamic version of the codec.
-    fn into_dyn(self: Arc<Self>) -> Arc<dyn UnboundArrayToArrayCodecTraits>;
+    fn into_dyn(self: Arc<Self>) -> UnboundArrayToArrayCodec;
 
     /// Bind this codec to a decoded data type, fill value, and codec-specific options.
     ///
@@ -249,14 +255,14 @@ pub trait UnboundArrayToArrayCodecTraits: CodecTraits + core::fmt::Debug {
         data_type: DataType,
         fill_value: Option<FillValue>,
         codec_specific_options: &CodecSpecificOptions,
-    ) -> Result<Arc<dyn ArrayToArrayCodecTraits>, CodecCreateError>;
+    ) -> Result<ArrayToArrayCodec, CodecCreateError>;
 }
 
 /// Runtime traits for an array-to-array codec bound to a data type and fill value.
 #[cfg_attr(feature = "async", maybe_send_sync::async_trait)]
 pub trait ArrayToArrayCodecTraits: ArrayToArrayCodecGeometryTraits + core::fmt::Debug {
     /// Return a dynamic version of the bound codec.
-    fn into_dyn(self: Arc<Self>) -> Arc<dyn ArrayToArrayCodecTraits>;
+    fn into_dyn(self: Arc<Self>) -> ArrayToArrayCodec;
 
     /// Return the encoded data type.
     fn encoded_data_type(&self) -> &DataType;
@@ -351,11 +357,11 @@ pub trait ArrayToArrayCodecTraits: ArrayToArrayCodecGeometryTraits + core::fmt::
     /// Returns a [`CodecError`] if initialisation fails.
     fn partial_decoder(
         self: Arc<Self>,
-        input_handle: Arc<dyn SyncArrayPartialDecoderTraits>,
+        input_handle: SyncArrayPartialDecoder,
         shape: &[NonZeroU64],
         options: &CodecOptions,
         resources: &Resources,
-    ) -> Result<Arc<dyn SyncArrayPartialDecoderTraits>, CodecError> {
+    ) -> Result<SyncArrayPartialDecoder, CodecError> {
         _ = options;
         _ = resources;
         Ok(Arc::new(ArrayToArrayCodecPartialDefault::new(
@@ -373,11 +379,11 @@ pub trait ArrayToArrayCodecTraits: ArrayToArrayCodecGeometryTraits + core::fmt::
     /// Returns a [`CodecError`] if initialisation fails.
     fn partial_encoder(
         self: Arc<Self>,
-        input_output_handle: Arc<dyn SyncArrayPartialEncoderTraits>,
+        input_output_handle: SyncArrayPartialEncoder,
         shape: &[NonZeroU64],
         options: &CodecOptions,
         resources: &Resources,
-    ) -> Result<Arc<dyn SyncArrayPartialEncoderTraits>, CodecError> {
+    ) -> Result<SyncArrayPartialEncoder, CodecError> {
         _ = options;
         _ = resources;
         Ok(Arc::new(ArrayToArrayCodecPartialDefault::new(
@@ -396,11 +402,11 @@ pub trait ArrayToArrayCodecTraits: ArrayToArrayCodecGeometryTraits + core::fmt::
     /// Returns a [`CodecError`] if initialisation fails.
     async fn async_partial_decoder(
         self: Arc<Self>,
-        input_handle: Arc<dyn AsyncArrayPartialDecoderTraits>,
+        input_handle: AsyncArrayPartialDecoder,
         shape: &[NonZeroU64],
         options: &CodecOptions,
         resources: &Resources,
-    ) -> Result<Arc<dyn AsyncArrayPartialDecoderTraits>, CodecError> {
+    ) -> Result<AsyncArrayPartialDecoder, CodecError> {
         _ = options;
         _ = resources;
         Ok(Arc::new(ArrayToArrayCodecPartialDefault::new(
@@ -419,11 +425,11 @@ pub trait ArrayToArrayCodecTraits: ArrayToArrayCodecGeometryTraits + core::fmt::
     /// Returns a [`CodecError`] if initialisation fails.
     async fn async_partial_encoder(
         self: Arc<Self>,
-        input_output_handle: Arc<dyn AsyncArrayPartialEncoderTraits>,
+        input_output_handle: AsyncArrayPartialEncoder,
         shape: &[NonZeroU64],
         options: &CodecOptions,
         resources: &Resources,
-    ) -> Result<Arc<dyn AsyncArrayPartialEncoderTraits>, CodecError> {
+    ) -> Result<AsyncArrayPartialEncoder, CodecError> {
         _ = options;
         _ = resources;
         Ok(Arc::new(ArrayToArrayCodecPartialDefault::new(

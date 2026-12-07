@@ -4,7 +4,7 @@ use ambisync::ambisync;
 use inherent::inherent;
 use zarrs_codec::ArrayBytesTarget;
 #[ambisync]
-use zarrs_codec::AsyncArrayPartialDecoderTraits;
+use zarrs_codec::AsyncArrayPartialDecoder;
 use zarrs_storage::Bytes;
 
 #[ambisync]
@@ -540,7 +540,7 @@ where
         &self,
         chunk_indices: &[u64],
         resources: &Resources,
-    ) -> Result<Arc<dyn AsyncArrayPartialDecoderTraits>, ArrayError> {
+    ) -> Result<AsyncArrayPartialDecoder, ArrayError> {
         self.cache()
             .async_cached_partial_decoder(
                 self.array().as_ref(),

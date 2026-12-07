@@ -1,4 +1,5 @@
 use std::any::Any;
+use std::sync::Arc;
 
 use zarrs_chunk_grid::{ChunkGrid, Indexer};
 use zarrs_data_type::DataType;
@@ -67,6 +68,9 @@ where
         Ok(Vec::new())
     }
 }
+
+/// A shared synchronous partial array decoder.
+pub type SyncArrayPartialDecoder = Arc<dyn SyncArrayPartialDecoderTraits>;
 
 /// Partial array decoder traits.
 pub trait SyncArrayPartialDecoderTraits:
@@ -142,6 +146,9 @@ pub trait SyncArrayPartialDecoderTraits:
     /// If this returns `false`, partial decoding will fall back to a full decode operation.
     fn supports_partial_decode(&self) -> bool;
 }
+
+/// A shared synchronous partial array encoder.
+pub type SyncArrayPartialEncoder = Arc<dyn SyncArrayPartialEncoderTraits>;
 
 /// Partial array encoder traits.
 pub trait SyncArrayPartialEncoderTraits:

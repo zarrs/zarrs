@@ -95,11 +95,11 @@ pub type ChunkCacheTypeEncoded = Option<Bytes>;
 pub type ChunkCacheTypeDecoded = Option<Arc<ArrayBytes<'static>>>;
 
 /// The chunk type of a partial decoder chunk cache.
-pub type SyncChunkCacheTypePartialDecoder = Arc<dyn SyncArrayPartialDecoderTraits>;
+pub type SyncChunkCacheTypePartialDecoder = zarrs_codec::SyncArrayPartialDecoder;
 
 /// The chunk type of an asynchronous partial decoder chunk cache.
 #[cfg(feature = "async")]
-pub type AsyncChunkCacheTypePartialDecoder = Arc<dyn AsyncArrayPartialDecoderTraits>;
+pub type AsyncChunkCacheTypePartialDecoder = zarrs_codec::AsyncArrayPartialDecoder;
 
 /// A chunk cache type ([`ChunkCacheTypeEncoded`], [`ChunkCacheTypeDecoded`], [`SyncChunkCacheTypePartialDecoder`], or `AsyncChunkCacheTypePartialDecoder`).
 ///

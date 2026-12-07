@@ -5,9 +5,7 @@ use super::{ShardingCodec, ShardingIndexLocation};
 use crate::array::codec::Crc32cCodec;
 use crate::array::codec::{BytesCodec, CodecChain, default_array_to_bytes_codec};
 use crate::array::{ChunkShape, DataType};
-use zarrs_codec::{
-    BytesToBytesCodecTraits, UnboundArrayToArrayCodecTraits, UnboundArrayToBytesCodecTraits,
-};
+use zarrs_codec::{BytesToBytesCodec, UnboundArrayToArrayCodec, UnboundArrayToBytesCodec};
 
 /// A [`ShardingCodec`] builder.
 ///
@@ -18,11 +16,11 @@ use zarrs_codec::{
 #[derive(Debug)]
 pub struct ShardingCodecBuilder {
     subchunk_shape: ChunkShape,
-    index_array_to_bytes_codec: Arc<dyn UnboundArrayToBytesCodecTraits>,
-    index_bytes_to_bytes_codecs: Vec<Arc<dyn BytesToBytesCodecTraits>>,
-    array_to_array_codecs: Vec<Arc<dyn UnboundArrayToArrayCodecTraits>>,
-    array_to_bytes_codec: Arc<dyn UnboundArrayToBytesCodecTraits>,
-    bytes_to_bytes_codecs: Vec<Arc<dyn BytesToBytesCodecTraits>>,
+    index_array_to_bytes_codec: UnboundArrayToBytesCodec,
+    index_bytes_to_bytes_codecs: Vec<BytesToBytesCodec>,
+    array_to_array_codecs: Vec<UnboundArrayToArrayCodec>,
+    array_to_bytes_codec: UnboundArrayToBytesCodec,
+    bytes_to_bytes_codecs: Vec<BytesToBytesCodec>,
     index_location: ShardingIndexLocation,
 }
 
@@ -52,7 +50,7 @@ impl ShardingCodecBuilder {
     /// If left unmodified, the index will be encoded with the `bytes` codec with native endian encoding.
     pub fn index_array_to_bytes_codec(
         &mut self,
-        index_array_to_bytes_codec: Arc<dyn UnboundArrayToBytesCodecTraits>,
+        index_array_to_bytes_codec: UnboundArrayToBytesCodec,
     ) -> &mut Self {
         self.index_array_to_bytes_codec = index_array_to_bytes_codec;
         self
@@ -63,7 +61,7 @@ impl ShardingCodecBuilder {
     /// If left unmodified, the index will be encoded with the `crc32c checksum` codec (if supported).
     pub fn index_bytes_to_bytes_codecs(
         &mut self,
-        index_bytes_to_bytes_codecs: Vec<Arc<dyn BytesToBytesCodecTraits>>,
+        index_bytes_to_bytes_codecs: Vec<BytesToBytesCodec>,
     ) -> &mut Self {
         self.index_bytes_to_bytes_codecs = index_bytes_to_bytes_codecs;
         self
@@ -74,7 +72,7 @@ impl ShardingCodecBuilder {
     /// If left unmodified, no array to array codecs will be applied for the subchunks.
     pub fn array_to_array_codecs(
         &mut self,
-        array_to_array_codecs: Vec<Arc<dyn UnboundArrayToArrayCodecTraits>>,
+        array_to_array_codecs: Vec<UnboundArrayToArrayCodec>,
     ) -> &mut Self {
         self.array_to_array_codecs = array_to_array_codecs;
         self
@@ -86,7 +84,7 @@ impl ShardingCodecBuilder {
     /// (see [`default_array_to_bytes_codec`]).
     pub fn array_to_bytes_codec(
         &mut self,
-        array_to_bytes_codec: Arc<dyn UnboundArrayToBytesCodecTraits>,
+        array_to_bytes_codec: UnboundArrayToBytesCodec,
     ) -> &mut Self {
         self.array_to_bytes_codec = array_to_bytes_codec;
         self
@@ -97,7 +95,7 @@ impl ShardingCodecBuilder {
     /// If left unmodified, no bytes to bytes codecs will be applied for the subchunks.
     pub fn bytes_to_bytes_codecs(
         &mut self,
-        bytes_to_bytes_codecs: Vec<Arc<dyn BytesToBytesCodecTraits>>,
+        bytes_to_bytes_codecs: Vec<BytesToBytesCodec>,
     ) -> &mut Self {
         self.bytes_to_bytes_codecs = bytes_to_bytes_codecs;
         self

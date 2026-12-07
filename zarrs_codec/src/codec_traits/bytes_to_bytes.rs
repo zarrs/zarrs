@@ -2,19 +2,22 @@ use std::mem::MaybeUninit;
 use std::sync::Arc;
 
 #[cfg(feature = "async")]
-use crate::{AsyncBytesPartialDecoderTraits, AsyncBytesPartialEncoderTraits};
+use crate::{AsyncBytesPartialDecoder, AsyncBytesPartialEncoder};
 use crate::{
     BytesRepresentation, BytesToBytesCodecPartialDefault, CodecCreateError, CodecError,
     CodecOptions, CodecSpecificOptions, CodecTraits, ComputeResources, CowBytes,
-    InvalidBytesLengthError, RecommendedConcurrency, Resources, SyncBytesPartialDecoderTraits,
-    SyncBytesPartialEncoderTraits, slice_assume_init_mut, write_copy_of_slice,
+    InvalidBytesLengthError, RecommendedConcurrency, Resources, SyncBytesPartialDecoder,
+    SyncBytesPartialEncoder, slice_assume_init_mut, write_copy_of_slice,
 };
+
+/// A shared bytes-to-bytes codec.
+pub type BytesToBytesCodec = Arc<dyn BytesToBytesCodecTraits>;
 
 /// Traits for bytes to bytes codecs.
 #[cfg_attr(feature = "async", maybe_send_sync::async_trait)]
 pub trait BytesToBytesCodecTraits: CodecTraits + core::fmt::Debug {
     /// Return a dynamic version of the codec.
-    fn into_dyn(self: Arc<Self>) -> Arc<dyn BytesToBytesCodecTraits>;
+    fn into_dyn(self: Arc<Self>) -> BytesToBytesCodec;
 
     /// Return a version of this codec reconfigured with the provided codec-specific options.
     ///
@@ -28,7 +31,7 @@ pub trait BytesToBytesCodecTraits: CodecTraits + core::fmt::Debug {
     fn with_codec_specific_options(
         self: Arc<Self>,
         opts: &CodecSpecificOptions,
-    ) -> Result<Arc<dyn BytesToBytesCodecTraits>, CodecCreateError> {
+    ) -> Result<BytesToBytesCodec, CodecCreateError> {
         Ok(self.into_dyn())
     }
 
@@ -90,11 +93,11 @@ pub trait BytesToBytesCodecTraits: CodecTraits + core::fmt::Debug {
     #[allow(unused_variables)]
     fn partial_decoder(
         self: Arc<Self>,
-        input_handle: Arc<dyn SyncBytesPartialDecoderTraits>,
+        input_handle: SyncBytesPartialDecoder,
         decoded_representation: &BytesRepresentation,
         options: &CodecOptions,
         resources: &Resources,
-    ) -> Result<Arc<dyn SyncBytesPartialDecoderTraits>, CodecError> {
+    ) -> Result<SyncBytesPartialDecoder, CodecError> {
         Ok(Arc::new(BytesToBytesCodecPartialDefault::new_bytes(
             input_handle,
             *decoded_representation,
@@ -111,11 +114,11 @@ pub trait BytesToBytesCodecTraits: CodecTraits + core::fmt::Debug {
     #[allow(unused_variables)]
     fn partial_encoder(
         self: Arc<Self>,
-        input_output_handle: Arc<dyn SyncBytesPartialEncoderTraits>,
+        input_output_handle: SyncBytesPartialEncoder,
         decoded_representation: &BytesRepresentation,
         options: &CodecOptions,
         resources: &Resources,
-    ) -> Result<Arc<dyn SyncBytesPartialEncoderTraits>, CodecError> {
+    ) -> Result<SyncBytesPartialEncoder, CodecError> {
         Ok(Arc::new(BytesToBytesCodecPartialDefault::new_bytes(
             input_output_handle,
             *decoded_representation,
@@ -133,11 +136,11 @@ pub trait BytesToBytesCodecTraits: CodecTraits + core::fmt::Debug {
     #[allow(unused_variables)]
     async fn async_partial_decoder(
         self: Arc<Self>,
-        input_handle: Arc<dyn AsyncBytesPartialDecoderTraits>,
+        input_handle: AsyncBytesPartialDecoder,
         decoded_representation: &BytesRepresentation,
         options: &CodecOptions,
         resources: &Resources,
-    ) -> Result<Arc<dyn AsyncBytesPartialDecoderTraits>, CodecError> {
+    ) -> Result<AsyncBytesPartialDecoder, CodecError> {
         Ok(Arc::new(BytesToBytesCodecPartialDefault::new_bytes(
             input_handle,
             *decoded_representation,
@@ -155,11 +158,11 @@ pub trait BytesToBytesCodecTraits: CodecTraits + core::fmt::Debug {
     #[allow(unused_variables)]
     async fn async_partial_encoder(
         self: Arc<Self>,
-        input_output_handle: Arc<dyn AsyncBytesPartialEncoderTraits>,
+        input_output_handle: AsyncBytesPartialEncoder,
         decoded_representation: &BytesRepresentation,
         options: &CodecOptions,
         resources: &Resources,
-    ) -> Result<Arc<dyn AsyncBytesPartialEncoderTraits>, CodecError> {
+    ) -> Result<AsyncBytesPartialEncoder, CodecError> {
         Ok(Arc::new(BytesToBytesCodecPartialDefault::new_bytes(
             input_output_handle,
             *decoded_representation,

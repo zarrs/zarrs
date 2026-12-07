@@ -9,20 +9,20 @@ use zarrs_plugin::{ExtensionName, ZarrVersion};
 mod array_partial_decoder_cache;
 mod bytes_partial_decoder_cache;
 use crate::{
-    ArrayBytes, ArrayBytesTarget, ArrayCodecTraits, ArrayToArrayCodecTraits,
+    ArrayBytes, ArrayBytesTarget, ArrayCodecTraits, ArrayToArrayCodec, ArrayToBytesCodec,
     ArrayToBytesCodecSubchunkingTraits, ArrayToBytesCodecTraits, BytesDecodeInput,
-    BytesDecodeSource, BytesRepresentation, BytesToBytesCodecTraits, ChunkGridDecoded,
+    BytesDecodeSource, BytesRepresentation, BytesToBytesCodec, ChunkGridDecoded,
     ChunkGridDecodedRef, ChunkGridEncoded, Codec, CodecCreateError, CodecError,
     CodecMetadataOptions, CodecOptions, CodecSpecificOptions, CodecTraits, ComputeResources,
     CowBytes, PartialDecoderCapability, PartialEncoderCapability, RecommendedConcurrency,
-    Resources, SyncArrayPartialDecoderTraits, SyncArrayPartialEncoderTraits,
-    SyncBytesPartialDecoderTraits, SyncBytesPartialEncoderTraits, UnboundArrayToArrayCodecTraits,
+    Resources, SyncArrayPartialDecoder, SyncArrayPartialEncoder, SyncBytesPartialDecoder,
+    SyncBytesPartialEncoder, UnboundArrayToArrayCodec, UnboundArrayToBytesCodec,
     UnboundArrayToBytesCodecTraits, decode_into_array_bytes_target,
 };
 #[cfg(feature = "async")]
 use crate::{
-    AsyncArrayPartialDecoderTraits, AsyncArrayPartialEncoderTraits, AsyncBytesPartialDecoderTraits,
-    AsyncBytesPartialEncoderTraits,
+    AsyncArrayPartialDecoder, AsyncArrayPartialEncoder, AsyncBytesPartialDecoder,
+    AsyncBytesPartialEncoder,
 };
 use array_partial_decoder_cache::ArrayPartialDecoderCache;
 use bytes_partial_decoder_cache::BytesPartialDecoderCache;
@@ -87,17 +87,17 @@ fn validate_subchunk_grid_refines_chunk_grid(
 ///    - preceding the first codec with `partial_decode` true and `partial_read` false.
 #[derive(Debug, Clone)]
 pub struct CodecChain {
-    array_to_array: Vec<Arc<dyn UnboundArrayToArrayCodecTraits>>,
-    array_to_bytes: Arc<dyn UnboundArrayToBytesCodecTraits>,
-    bytes_to_bytes: Vec<Arc<dyn BytesToBytesCodecTraits>>,
+    array_to_array: Vec<UnboundArrayToArrayCodec>,
+    array_to_bytes: UnboundArrayToBytesCodec,
+    bytes_to_bytes: Vec<BytesToBytesCodec>,
 }
 
 /// A codec chain bound to an array data type and fill value.
 #[derive(Debug, Clone)]
 pub struct CodecChainBound {
-    array_to_array: Vec<Arc<dyn ArrayToArrayCodecTraits>>,
-    array_to_bytes: Arc<dyn ArrayToBytesCodecTraits>,
-    bytes_to_bytes: Vec<Arc<dyn BytesToBytesCodecTraits>>,
+    array_to_array: Vec<ArrayToArrayCodec>,
+    array_to_bytes: ArrayToBytesCodec,
+    bytes_to_bytes: Vec<BytesToBytesCodec>,
     cache_index: Option<usize>, // for partial decoders
 }
 
@@ -193,9 +193,9 @@ impl CodecChain {
     /// Create a new codec chain.
     #[must_use]
     pub fn new(
-        array_to_array: Vec<Arc<dyn UnboundArrayToArrayCodecTraits>>,
-        array_to_bytes: Arc<dyn UnboundArrayToBytesCodecTraits>,
-        bytes_to_bytes: Vec<Arc<dyn BytesToBytesCodecTraits>>,
+        array_to_array: Vec<UnboundArrayToArrayCodec>,
+        array_to_bytes: UnboundArrayToBytesCodec,
+        bytes_to_bytes: Vec<BytesToBytesCodec>,
     ) -> Self {
         Self {
             array_to_array,
@@ -212,9 +212,9 @@ impl CodecChain {
     ///  - no array to bytes codec is supplied, or
     ///  - more than one array to bytes codec is supplied.
     pub fn from_metadata(metadatas: &[MetadataV3]) -> Result<Self, CodecCreateError> {
-        let mut array_to_array: Vec<Arc<dyn UnboundArrayToArrayCodecTraits>> = vec![];
-        let mut array_to_bytes: Option<Arc<dyn UnboundArrayToBytesCodecTraits>> = None;
-        let mut bytes_to_bytes: Vec<Arc<dyn BytesToBytesCodecTraits>> = vec![];
+        let mut array_to_array: Vec<UnboundArrayToArrayCodec> = vec![];
+        let mut array_to_bytes: Option<UnboundArrayToBytesCodec> = None;
+        let mut bytes_to_bytes: Vec<BytesToBytesCodec> = vec![];
         for metadata in metadatas {
             let codec = match Codec::from_metadata(metadata) {
                 Ok(codec) => Ok(codec),
@@ -291,19 +291,19 @@ impl CodecChain {
 
     /// Get the array to array codecs
     #[must_use]
-    pub fn array_to_array_codecs(&self) -> &[Arc<dyn UnboundArrayToArrayCodecTraits>] {
+    pub fn array_to_array_codecs(&self) -> &[UnboundArrayToArrayCodec] {
         &self.array_to_array
     }
 
     /// Get the array to bytes codec
     #[must_use]
-    pub fn array_to_bytes_codec(&self) -> &Arc<dyn UnboundArrayToBytesCodecTraits> {
+    pub fn array_to_bytes_codec(&self) -> &UnboundArrayToBytesCodec {
         &self.array_to_bytes
     }
 
     /// Get the bytes to bytes codecs
     #[must_use]
-    pub fn bytes_to_bytes_codecs(&self) -> &[Arc<dyn BytesToBytesCodecTraits>] {
+    pub fn bytes_to_bytes_codecs(&self) -> &[BytesToBytesCodec] {
         &self.bytes_to_bytes
     }
 }
@@ -489,19 +489,19 @@ impl CodecChainBound {
 
     /// Get the array to array codecs
     #[must_use]
-    pub fn array_to_array_codecs(&self) -> &[Arc<dyn ArrayToArrayCodecTraits>] {
+    pub fn array_to_array_codecs(&self) -> &[ArrayToArrayCodec] {
         &self.array_to_array
     }
 
     /// Get the array to bytes codec
     #[must_use]
-    pub fn array_to_bytes_codec(&self) -> &Arc<dyn ArrayToBytesCodecTraits> {
+    pub fn array_to_bytes_codec(&self) -> &ArrayToBytesCodec {
         &self.array_to_bytes
     }
 
     /// Get the bytes to bytes codecs
     #[must_use]
-    pub fn bytes_to_bytes_codecs(&self) -> &[Arc<dyn BytesToBytesCodecTraits>] {
+    pub fn bytes_to_bytes_codecs(&self) -> &[BytesToBytesCodec] {
         &self.bytes_to_bytes
     }
 }
@@ -572,8 +572,8 @@ impl CodecTraits for CodecChain {
 
 #[cfg_attr(feature = "async", maybe_send_sync::async_trait)]
 impl UnboundArrayToBytesCodecTraits for CodecChain {
-    fn into_dyn(self: Arc<Self>) -> Arc<dyn UnboundArrayToBytesCodecTraits> {
-        self as Arc<dyn UnboundArrayToBytesCodecTraits>
+    fn into_dyn(self: Arc<Self>) -> UnboundArrayToBytesCodec {
+        self as UnboundArrayToBytesCodec
     }
 
     fn with_context(
@@ -581,7 +581,7 @@ impl UnboundArrayToBytesCodecTraits for CodecChain {
         data_type: DataType,
         fill_value: Option<FillValue>,
         codec_specific_options: &CodecSpecificOptions,
-    ) -> Result<Arc<dyn ArrayToBytesCodecTraits>, CodecCreateError> {
+    ) -> Result<ArrayToBytesCodec, CodecCreateError> {
         Ok(CodecChain::with_context(
             self,
             data_type,
@@ -652,7 +652,7 @@ impl ArrayToBytesCodecSubchunkingTraits for CodecChainBound {
         Ok(decoded_subchunk_grids)
     }
 
-    fn subchunk_codecs(&self) -> Vec<Arc<dyn ArrayToBytesCodecTraits>> {
+    fn subchunk_codecs(&self) -> Vec<ArrayToBytesCodec> {
         self.array_to_bytes
             .as_subchunking()
             .map_or_else(Vec::new, |codec| codec.subchunk_codecs())
@@ -661,7 +661,7 @@ impl ArrayToBytesCodecSubchunkingTraits for CodecChainBound {
 
 #[cfg_attr(feature = "async", maybe_send_sync::async_trait)]
 impl ArrayToBytesCodecTraits for CodecChainBound {
-    fn into_dyn(self: Arc<Self>) -> Arc<dyn ArrayToBytesCodecTraits> {
+    fn into_dyn(self: Arc<Self>) -> ArrayToBytesCodec {
         self
     }
 
@@ -813,11 +813,11 @@ impl ArrayToBytesCodecTraits for CodecChainBound {
 
     fn partial_decoder(
         self: Arc<Self>,
-        mut input_handle: Arc<dyn SyncBytesPartialDecoderTraits>,
+        mut input_handle: SyncBytesPartialDecoder,
         shape: &[NonZeroU64],
         options: &CodecOptions,
         resources: &Resources,
-    ) -> Result<Arc<dyn SyncArrayPartialDecoderTraits>, CodecError> {
+    ) -> Result<SyncArrayPartialDecoder, CodecError> {
         let (array_representations, bytes_representations) = self.get_representations(shape)?;
         let mut codec_index = 0;
         for (codec, bytes_representation) in std::iter::zip(
@@ -896,11 +896,11 @@ impl ArrayToBytesCodecTraits for CodecChainBound {
 
     fn partial_encoder(
         self: Arc<Self>,
-        mut input_output_handle: Arc<dyn SyncBytesPartialEncoderTraits>,
+        mut input_output_handle: SyncBytesPartialEncoder,
         shape: &[NonZeroU64],
         options: &CodecOptions,
         resources: &Resources,
-    ) -> Result<Arc<dyn SyncArrayPartialEncoderTraits>, CodecError> {
+    ) -> Result<SyncArrayPartialEncoder, CodecError> {
         let (array_representations, bytes_representations) = self.get_representations(shape)?;
 
         for (codec, bytes_representation) in std::iter::zip(
@@ -938,11 +938,11 @@ impl ArrayToBytesCodecTraits for CodecChainBound {
     #[cfg(feature = "async")]
     async fn async_partial_decoder(
         self: Arc<Self>,
-        mut input_handle: Arc<dyn AsyncBytesPartialDecoderTraits>,
+        mut input_handle: AsyncBytesPartialDecoder,
         shape: &[NonZeroU64],
         options: &CodecOptions,
         resources: &Resources,
-    ) -> Result<Arc<dyn AsyncArrayPartialDecoderTraits>, CodecError> {
+    ) -> Result<AsyncArrayPartialDecoder, CodecError> {
         let (array_representations, bytes_representations) = self.get_representations(shape)?;
         let mut codec_index = 0;
         for (codec, bytes_representation) in std::iter::zip(
@@ -1023,11 +1023,11 @@ impl ArrayToBytesCodecTraits for CodecChainBound {
     #[cfg(feature = "async")]
     async fn async_partial_encoder(
         self: Arc<Self>,
-        mut input_output_handle: Arc<dyn AsyncBytesPartialEncoderTraits>,
+        mut input_output_handle: AsyncBytesPartialEncoder,
         shape: &[NonZeroU64],
         options: &CodecOptions,
         resources: &Resources,
-    ) -> Result<Arc<dyn AsyncArrayPartialEncoderTraits>, CodecError> {
+    ) -> Result<AsyncArrayPartialEncoder, CodecError> {
         let (array_representations, bytes_representations) = self.get_representations(shape)?;
 
         for (codec, bytes_representation) in std::iter::zip(

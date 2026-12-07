@@ -22,7 +22,7 @@ use super::{
 use super::{AsyncArrayReadOps, AsyncReadableStorageTraits};
 use crate::array::{ArrayBytes, ArraySubset, ChunkShapeTraits};
 #[ambisync]
-use zarrs_codec::AsyncArrayPartialDecoderTraits;
+use zarrs_codec::AsyncArrayPartialDecoder;
 use zarrs_codec::Resources;
 
 #[ambisync]
@@ -305,7 +305,7 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits + 'static> AsyncArrayReadOps
         &self,
         chunk_indices: &[u64],
         resources: &Resources,
-    ) -> Result<Arc<dyn AsyncArrayPartialDecoderTraits>, ArrayError> {
+    ) -> Result<AsyncArrayPartialDecoder, ArrayError> {
         self.async_partial_decoder_with_options(chunk_indices, self.codec_options(), resources)
             .await
     }
@@ -584,7 +584,7 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits + 'static> Array<TStorage> {
         chunk_indices: &[u64],
         options: &CodecOptions,
         resources: &Resources,
-    ) -> Result<Arc<dyn AsyncArrayPartialDecoderTraits>, ArrayError> {
+    ) -> Result<AsyncArrayPartialDecoder, ArrayError> {
         let chunk_key = self.chunk_key(chunk_indices)?;
         let storage_transformer = self.async_readable_storage().await?;
         let input_handle = Arc::new((storage_transformer, chunk_key));

@@ -1,5 +1,5 @@
 use inherent::inherent;
-use zarrs_codec::ArrayToBytesCodecTraits;
+use zarrs_codec::ArrayToBytesCodec;
 
 use super::{
     Arc, ArrayBuilder, ArrayCached, ArrayError, ArrayIndices, ArrayMetadata, ArrayMetadataOptions,
@@ -180,18 +180,15 @@ impl<TStorage: ?Sized, C: ?Sized> ArrayOps for ArrayCached<TStorage, C> {
     }
 
     #[must_use]
-    pub fn subchunk_codec(&self) -> Option<&Arc<dyn ArrayToBytesCodecTraits>>;
+    pub fn subchunk_codec(&self) -> Option<&ArrayToBytesCodec>;
 
     #[allow(clippy::must_use_candidate)]
-    pub fn subchunk_codecs(&self) -> &[Arc<dyn ArrayToBytesCodecTraits>] {
+    pub fn subchunk_codecs(&self) -> &[ArrayToBytesCodec] {
         self.array().subchunk_codecs()
     }
 
     #[must_use]
-    pub fn subchunk_codec_at_level(
-        &self,
-        level: usize,
-    ) -> Option<&Arc<dyn ArrayToBytesCodecTraits>>;
+    pub fn subchunk_codec_at_level(&self, level: usize) -> Option<&ArrayToBytesCodec>;
 
     #[allow(clippy::missing_errors_doc)]
     pub fn chunk_key(&self, chunk_indices: &[u64]) -> Result<StoreKey, ArrayError> {
