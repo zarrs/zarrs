@@ -106,7 +106,7 @@ mod tests {
     use super::*;
     use crate::array::BytesRepresentation;
     use zarrs_codec::{
-        BytesToBytesCodecDecodeInto, BytesToBytesCodecTraits, CodecError, CodecOptions,
+        BytesToBytesCodecDirectDecodeTraits, BytesToBytesCodecTraits, CodecError, CodecOptions,
     };
 
     const JSON_VALID: &str = r#"{
@@ -412,7 +412,7 @@ mod tests {
     }
 
     #[test]
-    fn decode_into() {
+    fn decode_into_direct() {
         let codec = ZstdCodec::new(1, false);
         crate::array::codec::bytes_to_bytes::check_bytes_decode_into(
             &codec,
@@ -433,7 +433,7 @@ mod tests {
         let len = decoded.len();
         let encoded = encode_without_content_size(&decoded);
         let decode_into = |output: &mut [MaybeUninit<u8>]| {
-            codec.decode_into(
+            codec.decode_into_direct(
                 CowBytes::from(encoded.as_slice()),
                 &BytesRepresentation::UnboundedSize,
                 output,
@@ -444,7 +444,7 @@ mod tests {
 
         let mut output = vec![MaybeUninit::uninit(); len];
         decode_into(&mut output).unwrap();
-        // SAFETY: a successful `decode_into` initialises the output.
+        // SAFETY: a successful `decode_into_direct` initialises the output.
         assert_eq!(
             unsafe { crate::slice_assume_init_mut(&mut output) },
             decoded
@@ -480,7 +480,7 @@ mod tests {
             // The old allocating retry returned UnexpectedChunkDecodedSize only after expanding the entire 8 MiB
             // frame. A size in the frame header is compared without decompressing, otherwise decompressing fails
             // once the output is full.
-            let result = codec.decode_into(
+            let result = codec.decode_into_direct(
                 encoded,
                 &BytesRepresentation::FixedSize(8),
                 &mut output,

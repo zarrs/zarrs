@@ -15,7 +15,7 @@ use crate::array::{BytesRepresentation, CowBytes};
 #[cfg(feature = "async")]
 use zarrs_codec::AsyncBytesPartialDecoderTraits;
 use zarrs_codec::{
-    BytesToBytesCodecDecodeInto, BytesToBytesCodecTraits, CodecCreateError, CodecError,
+    BytesToBytesCodecDirectDecodeTraits, BytesToBytesCodecTraits, CodecCreateError, CodecError,
     CodecMetadataOptions, CodecOptions, CodecTraits, ComputeResources, PartialDecoderCapability,
     PartialEncoderCapability, RecommendedConcurrency, Resources, SyncBytesPartialDecoderTraits,
 };
@@ -259,7 +259,7 @@ impl BytesToBytesCodecTraits for BloscCodec {
         )))
     }
 
-    fn as_decode_into(&self) -> Option<&dyn BytesToBytesCodecDecodeInto> {
+    fn as_direct_decoder(&self) -> Option<&dyn BytesToBytesCodecDirectDecodeTraits> {
         Some(self)
     }
 

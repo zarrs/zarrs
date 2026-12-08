@@ -118,7 +118,7 @@ pub(crate) fn decompress_stream_into(
 
 #[cfg(test)]
 pub(crate) fn check_bytes_decode_into(
-    codec: &dyn zarrs_codec::BytesToBytesCodecDecodeInto,
+    codec: &dyn zarrs_codec::BytesToBytesCodecDirectDecodeTraits,
     decoded: &[u8],
     length_step: usize,
     invalid: impl Fn(&[u8]) -> Vec<Vec<u8>>,
@@ -129,12 +129,12 @@ pub(crate) fn check_bytes_decode_into(
     let options = CodecOptions::default();
     let resources = ComputeResources::default();
     let len = decoded.len();
-    assert!(codec.as_decode_into().is_some());
+    assert!(codec.as_direct_decoder().is_some());
     let encoded = codec
         .encode(CowBytes::Borrowed(decoded), &options, &resources)
         .unwrap();
     let decode_into = |encoded: CowBytes<'_>, output: &mut [MaybeUninit<u8>]| {
-        codec.decode_into(
+        codec.decode_into_direct(
             encoded,
             &BytesRepresentation::FixedSize(len as u64),
             output,
@@ -145,7 +145,7 @@ pub(crate) fn check_bytes_decode_into(
 
     let mut output = vec![MaybeUninit::uninit(); len];
     decode_into(encoded.clone(), &mut output).unwrap();
-    // SAFETY: a successful `decode_into` initialises the output.
+    // SAFETY: a successful `decode_into_direct` initialises the output.
     assert_eq!(
         unsafe { crate::slice_assume_init_mut(&mut output) },
         decoded
@@ -172,7 +172,7 @@ pub(crate) fn check_bytes_decode_into(
 /// Check that `codec` reports a stream that decodes to far more than the output as a length error, and ignores bytes after the end of a stream.
 #[cfg(all(test, any(feature = "bz2", feature = "gzip", feature = "zlib")))]
 pub(crate) fn check_stream_decode_into_bounds(
-    codec: &dyn zarrs_codec::BytesToBytesCodecDecodeInto,
+    codec: &dyn zarrs_codec::BytesToBytesCodecDirectDecodeTraits,
 ) {
     use std::mem::MaybeUninit;
     use zarrs_codec::{BytesRepresentation, CodecError, CodecOptions, ComputeResources, CowBytes};
@@ -180,7 +180,7 @@ pub(crate) fn check_stream_decode_into_bounds(
     let options = CodecOptions::default();
     let resources = ComputeResources::default();
     let decode_into = |encoded: &[u8], output: &mut [MaybeUninit<u8>]| {
-        codec.decode_into(
+        codec.decode_into_direct(
             CowBytes::from(encoded),
             &BytesRepresentation::FixedSize(output.len() as u64),
             output,
@@ -207,7 +207,7 @@ pub(crate) fn check_stream_decode_into_bounds(
     encoded.extend_from_slice(b"trailing");
     let mut output = vec![MaybeUninit::uninit(); decoded.len()];
     decode_into(&encoded, &mut output).unwrap();
-    // SAFETY: a successful `decode_into` initialises the output.
+    // SAFETY: a successful `decode_into_direct` initialises the output.
     assert_eq!(
         unsafe { crate::slice_assume_init_mut(&mut output) },
         decoded

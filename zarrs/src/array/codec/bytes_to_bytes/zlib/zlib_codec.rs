@@ -8,7 +8,7 @@ use zarrs_plugin::ZarrVersion;
 use super::{ZlibCodecConfiguration, ZlibCodecConfigurationV1, ZlibCompressionLevel};
 use crate::array::{BytesRepresentation, CowBytes};
 use zarrs_codec::{
-    BytesToBytesCodecDecodeInto, BytesToBytesCodecTraits, CodecError, CodecMetadataOptions,
+    BytesToBytesCodecDirectDecodeTraits, BytesToBytesCodecTraits, CodecError, CodecMetadataOptions,
     CodecOptions, CodecTraits, ComputeResources, PartialDecoderCapability,
     PartialEncoderCapability, RecommendedConcurrency,
 };
@@ -110,7 +110,7 @@ impl BytesToBytesCodecTraits for ZlibCodec {
         Ok(CowBytes::from(out))
     }
 
-    fn as_decode_into(&self) -> Option<&dyn BytesToBytesCodecDecodeInto> {
+    fn as_direct_decoder(&self) -> Option<&dyn BytesToBytesCodecDirectDecodeTraits> {
         Some(self)
     }
 
@@ -130,8 +130,8 @@ impl BytesToBytesCodecTraits for ZlibCodec {
 }
 
 // SAFETY: `decompress_stream_into` fails unless the decompressor reports that it initialised all of `output`.
-unsafe impl BytesToBytesCodecDecodeInto for ZlibCodec {
-    fn decode_into(
+unsafe impl BytesToBytesCodecDirectDecodeTraits for ZlibCodec {
+    fn decode_into_direct(
         &self,
         encoded_value: CowBytes<'_>,
         _decoded_representation: &BytesRepresentation,

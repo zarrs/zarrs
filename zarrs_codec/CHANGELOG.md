@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Name shared `Arc<dyn ...Traits>` codec and partial codec handles with type aliases such as `BytesToBytesCodec` and `SyncArrayPartialDecoder`
 - Expose `CodecChain` and `CodecChainBound` from `zarrs_codec`, retaining the existing `zarrs` re-exports
 - Add `read_decoded_bytes_into` for exact-length streaming decoding, stopping after the first extra decoded byte
-- Add the `unsafe` `BytesToBytesCodecDecodeInto` trait, `BytesToBytesCodecTraits::as_decode_into`, `BytesDecodeSource::decode_into`, `copy_decoded_bytes_into`, and the `unsafe` `ArrayBytesFixedDisjointView::as_mut_slice` for exact-length decoding into (possibly uninitialised) output views
+- Add the `unsafe` `BytesToBytesCodecDirectDecodeTraits` trait, `BytesToBytesCodecTraits::as_direct_decoder`, `BytesDecodeSource::decode_into`, `copy_decoded_bytes_into`, and the `unsafe` `ArrayBytesFixedDisjointView::as_mut_slice` for exact-length decoding into (possibly uninitialised) output views
 - Add `BytesDecodeInput` and `BytesDecodeSource` for single-use deferred decoding into array targets
 - Add `ArrayBytesFixedDisjointView::copy_from_slice_with` to transform each region of a view once it is copied
 - Add per-operation `Resources` and `ComputeResources`

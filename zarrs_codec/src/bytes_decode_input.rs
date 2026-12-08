@@ -88,7 +88,7 @@ impl<'a> BytesDecodeSource<'a> {
 
     /// Consume this source and decode into `output`, which may be uninitialised.
     ///
-    /// This decodes with the producer's [`BytesToBytesCodecDecodeInto`](crate::BytesToBytesCodecDecodeInto) implementation if it has one.
+    /// This decodes with the producer's [`BytesToBytesCodecDirectDecodeTraits`](crate::BytesToBytesCodecDirectDecodeTraits) implementation if it has one.
     /// Otherwise, it decodes normally and copies the decoded bytes into `output`.
     ///
     /// Every byte of `output` is initialised on success.
@@ -102,8 +102,8 @@ impl<'a> BytesDecodeSource<'a> {
         options: &CodecOptions,
         resources: &ComputeResources,
     ) -> Result<(), CodecError> {
-        if let Some(codec) = self.codec.as_decode_into() {
-            codec.decode_into(
+        if let Some(codec) = self.codec.as_direct_decoder() {
+            codec.decode_into_direct(
                 self.bytes,
                 &self.decoded_representation,
                 output,
@@ -257,6 +257,6 @@ mod tests {
             );
         }
         assert_eq!(producer.normal.load(Ordering::Relaxed), 3);
-        assert!(producer.as_decode_into().is_none());
+        assert!(producer.as_direct_decoder().is_none());
     }
 }

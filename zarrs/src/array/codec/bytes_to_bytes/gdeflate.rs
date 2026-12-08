@@ -218,7 +218,7 @@ fn gdeflate_decode_into(
         remaining = rest;
     }
     // `gdeflate_decode_header` ensures there are enough pages for the decoded length, but check
-    // anyway: the `BytesToBytesCodecDecodeInto` implementation relies on every byte being decoded.
+    // anyway: the `BytesToBytesCodecDirectDecodeTraits` implementation relies on every byte being decoded.
     if remaining.is_empty() {
         Ok(())
     } else {

@@ -10,7 +10,7 @@ use super::{
 };
 use crate::array::{BytesRepresentation, CowBytes, RecommendedConcurrency};
 use zarrs_codec::{
-    BytesToBytesCodecDecodeInto, BytesToBytesCodecTraits, CodecError, CodecMetadataOptions,
+    BytesToBytesCodecDirectDecodeTraits, BytesToBytesCodecTraits, CodecError, CodecMetadataOptions,
     CodecOptions, CodecTraits, ComputeResources, PartialDecoderCapability,
     PartialEncoderCapability,
 };
@@ -137,7 +137,7 @@ impl BytesToBytesCodecTraits for GDeflateCodec {
         )?))
     }
 
-    fn as_decode_into(&self) -> Option<&dyn BytesToBytesCodecDecodeInto> {
+    fn as_direct_decoder(&self) -> Option<&dyn BytesToBytesCodecDirectDecodeTraits> {
         Some(self)
     }
 
@@ -159,8 +159,8 @@ impl BytesToBytesCodecTraits for GDeflateCodec {
 }
 
 // SAFETY: each page of `output` is decompressed in turn, and each page fails unless it is filled exactly.
-unsafe impl BytesToBytesCodecDecodeInto for GDeflateCodec {
-    fn decode_into(
+unsafe impl BytesToBytesCodecDirectDecodeTraits for GDeflateCodec {
+    fn decode_into_direct(
         &self,
         encoded_value: CowBytes<'_>,
         _decoded_representation: &BytesRepresentation,

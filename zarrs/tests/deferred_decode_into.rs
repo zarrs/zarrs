@@ -11,9 +11,10 @@ use zarrs::array::codec::{BytesCodec, CodecChain};
 use zarrs::array::{ArraySubset, Endianness, data_type};
 use zarrs_codec::{
     ArrayBytes, ArrayBytesFixedDisjointView, ArrayBytesTarget, ArrayToBytesCodecTraits,
-    BytesDecodeInput, BytesRepresentation, BytesToBytesCodecDecodeInto, BytesToBytesCodecTraits,
-    CodecCreateError, CodecError, CodecMetadataOptions, CodecOptions, CodecSpecificOptions,
-    CodecTraits, ComputeResources, CowBytes, Resources, UnboundArrayToBytesCodecTraits,
+    BytesDecodeInput, BytesRepresentation, BytesToBytesCodecDirectDecodeTraits,
+    BytesToBytesCodecTraits, CodecCreateError, CodecError, CodecMetadataOptions, CodecOptions,
+    CodecSpecificOptions, CodecTraits, ComputeResources, CowBytes, Resources,
+    UnboundArrayToBytesCodecTraits,
 };
 use zarrs_data_type::FillValue;
 use zarrs_metadata::Configuration;
@@ -136,14 +137,14 @@ impl BytesToBytesCodecTraits for Producer {
         );
         result.map(Into::into)
     }
-    fn as_decode_into(&self) -> Option<&dyn BytesToBytesCodecDecodeInto> {
+    fn as_direct_decoder(&self) -> Option<&dyn BytesToBytesCodecDirectDecodeTraits> {
         self.efficient.then_some(self)
     }
 }
 
 // SAFETY: every byte of `output` is written from the equal-length payload before returning `Ok`.
-unsafe impl BytesToBytesCodecDecodeInto for Producer {
-    fn decode_into(
+unsafe impl BytesToBytesCodecDirectDecodeTraits for Producer {
+    fn decode_into_direct(
         &self,
         bytes: CowBytes<'_>,
         repr: &BytesRepresentation,

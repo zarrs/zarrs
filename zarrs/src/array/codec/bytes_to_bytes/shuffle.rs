@@ -84,7 +84,7 @@ mod tests {
 
     use super::*;
     use crate::array::BytesRepresentation;
-    use zarrs_codec::{BytesToBytesCodecDecodeInto, BytesToBytesCodecTraits, CodecOptions};
+    use zarrs_codec::{BytesToBytesCodecDirectDecodeTraits, BytesToBytesCodecTraits, CodecOptions};
 
     const JSON_VALID: &str = r#"{"elementsize":2}"#;
 
@@ -325,7 +325,7 @@ mod tests {
         // The input must be a multiple of the element size
         assert!(
             codec
-                .decode_into(
+                .decode_into_direct(
                     CowBytes::from(vec![0u8; 3]),
                     &BytesRepresentation::FixedSize(3),
                     &mut [MaybeUninit::uninit(); 3],
@@ -351,7 +351,7 @@ mod tests {
                     .unwrap();
                 let mut output = vec![MaybeUninit::uninit(); data.len()];
                 codec
-                    .decode_into(
+                    .decode_into_direct(
                         encoded,
                         &BytesRepresentation::FixedSize(data.len() as u64),
                         &mut output,
@@ -359,14 +359,14 @@ mod tests {
                         &resources,
                     )
                     .unwrap();
-                // SAFETY: a successful `decode_into` initialises the output.
+                // SAFETY: a successful `decode_into_direct` initialises the output.
                 let output = unsafe { crate::slice_assume_init_mut(&mut output) };
                 assert_eq!(output, data, "{elementsize}x{count}");
             }
         }
         assert!(
             ShuffleCodec::new(0)
-                .decode_into(
+                .decode_into_direct(
                     CowBytes::Borrowed(&[]),
                     &BytesRepresentation::FixedSize(0),
                     &mut [],

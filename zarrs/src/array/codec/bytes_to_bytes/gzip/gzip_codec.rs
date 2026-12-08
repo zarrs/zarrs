@@ -10,7 +10,7 @@ use super::{
 };
 use crate::array::{BytesRepresentation, CowBytes};
 use zarrs_codec::{
-    BytesToBytesCodecDecodeInto, BytesToBytesCodecTraits, CodecCreateError, CodecError,
+    BytesToBytesCodecDirectDecodeTraits, BytesToBytesCodecTraits, CodecCreateError, CodecError,
     CodecMetadataOptions, CodecOptions, CodecTraits, ComputeResources, PartialDecoderCapability,
     PartialEncoderCapability, RecommendedConcurrency,
 };
@@ -118,7 +118,7 @@ impl BytesToBytesCodecTraits for GzipCodec {
         Ok(CowBytes::from(out))
     }
 
-    fn as_decode_into(&self) -> Option<&dyn BytesToBytesCodecDecodeInto> {
+    fn as_direct_decoder(&self) -> Option<&dyn BytesToBytesCodecDirectDecodeTraits> {
         Some(self)
     }
 
@@ -140,8 +140,8 @@ impl BytesToBytesCodecTraits for GzipCodec {
 }
 
 // SAFETY: `read_decoded_bytes_into` zero-initialises `output` before reading into it.
-unsafe impl BytesToBytesCodecDecodeInto for GzipCodec {
-    fn decode_into(
+unsafe impl BytesToBytesCodecDirectDecodeTraits for GzipCodec {
+    fn decode_into_direct(
         &self,
         encoded_value: CowBytes<'_>,
         _decoded_representation: &BytesRepresentation,
