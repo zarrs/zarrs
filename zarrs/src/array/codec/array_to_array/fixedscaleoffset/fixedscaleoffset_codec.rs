@@ -571,7 +571,14 @@ impl ArrayToArrayCodecTraits for FixedScaleOffsetCodecBound {
         )
     }
 
-    fn decode_into(
+    fn as_direct_decoder(&self) -> Option<&dyn zarrs_codec::ArrayToArrayCodecDirectDecodeTraits> {
+        Some(self)
+    }
+}
+
+// SAFETY: `decode_into_direct` decodes every element of a fixed target with `decode_into_view` from a checked number of encoded elements, or copies decoded elements with `decode_into_array_bytes_target`.
+unsafe impl zarrs_codec::ArrayToArrayCodecDirectDecodeTraits for FixedScaleOffsetCodecBound {
+    fn decode_into_direct(
         &self,
         bytes: ArrayBytes<'_>,
         shape: &[NonZeroU64],

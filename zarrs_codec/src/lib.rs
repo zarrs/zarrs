@@ -30,31 +30,35 @@ mod codec_traits;
 pub use codec_traits::array::ArrayCodecTraits;
 pub use codec_traits::array_partial_sync::{
     ArrayPartialDecoderNoSubchunkingTraits, SyncArrayPartialDecoder,
+    SyncArrayPartialDecoderDecodeIntoExt, SyncArrayPartialDecoderDirectDecodeTraits,
     SyncArrayPartialDecoderSubchunkingTraits, SyncArrayPartialDecoderTraits,
     SyncArrayPartialEncoder, SyncArrayPartialEncoderTraits,
 };
 pub use codec_traits::array_to_array::{
-    ArrayToArrayCodec, ArrayToArrayCodecGeometryIdentityTraits, ArrayToArrayCodecGeometryTraits,
+    ArrayToArrayCodec, ArrayToArrayCodecDecodeIntoExt, ArrayToArrayCodecDirectDecodeTraits,
+    ArrayToArrayCodecGeometryIdentityTraits, ArrayToArrayCodecGeometryTraits,
     ArrayToArrayCodecTraits, UnboundArrayToArrayCodec, UnboundArrayToArrayCodecTraits,
     validate_chunk_element_indices, validate_chunk_subset,
 };
 pub use codec_traits::array_to_bytes::{
-    ArrayToBytesCodec, ArrayToBytesCodecSubchunkingTraits, ArrayToBytesCodecTraits,
-    UnboundArrayToBytesCodec, UnboundArrayToBytesCodecTraits,
+    ArrayToBytesCodec, ArrayToBytesCodecDecodeIntoExt, ArrayToBytesCodecDirectDecodeTraits,
+    ArrayToBytesCodecSubchunkingTraits, ArrayToBytesCodecTraits, UnboundArrayToBytesCodec,
+    UnboundArrayToBytesCodecTraits,
 };
 pub use codec_traits::bytes_partial_sync::{
     SyncBytesPartialDecoder, SyncBytesPartialDecoderTraits, SyncBytesPartialEncoder,
     SyncBytesPartialEncoderTraits,
 };
 pub use codec_traits::bytes_to_bytes::{
-    BytesToBytesCodec, BytesToBytesCodecDecodeInto, BytesToBytesCodecTraits,
+    BytesToBytesCodec, BytesToBytesCodecDirectDecodeTraits, BytesToBytesCodecTraits,
     copy_decoded_bytes_into, read_decoded_bytes_into,
 };
 pub use codec_traits::{CodecTraits, CodecTraitsV2, CodecTraitsV3};
 
 #[cfg(feature = "async")]
 pub use codec_traits::array_partial_async::{
-    AsyncArrayPartialDecoder, AsyncArrayPartialDecoderSubchunkingTraits,
+    AsyncArrayPartialDecoder, AsyncArrayPartialDecoderDecodeIntoExt,
+    AsyncArrayPartialDecoderDirectDecodeTraits, AsyncArrayPartialDecoderSubchunkingTraits,
     AsyncArrayPartialDecoderTraits, AsyncArrayPartialEncoder, AsyncArrayPartialEncoderTraits,
 };
 #[cfg(feature = "async")]

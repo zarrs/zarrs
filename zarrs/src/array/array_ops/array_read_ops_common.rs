@@ -4,8 +4,9 @@ use std::num::NonZeroU64;
 
 use ambisync::ambisync;
 use zarrs_codec::{
-    ArrayBytesTarget, ArrayToBytesCodecTraits, CodecError, CodecOptions, CowBytes,
-    InvalidNumberOfElementsError, copy_fill_value_into, decode_into_array_bytes_target,
+    ArrayBytesTarget, ArrayToBytesCodecDecodeIntoExt as _, ArrayToBytesCodecTraits, CodecError,
+    CodecOptions, CowBytes, InvalidNumberOfElementsError, copy_fill_value_into,
+    decode_into_array_bytes_target,
 };
 use zarrs_storage::{Bytes, MaybeSync};
 
@@ -185,7 +186,7 @@ where
                 )
                 .await?;
                 drop(buffers_target);
-                // SAFETY: decoding covers the array subset and satisfies the target's output requirements
+                // SAFETY: the chunk overlaps cover the subset, and checked decoder dispatch or a complete copy initialises each target.
                 let bytes = unsafe { buffers.into_array_bytes() };
                 decode_into_array_bytes_target(&bytes, output_target)?;
                 Ok(())

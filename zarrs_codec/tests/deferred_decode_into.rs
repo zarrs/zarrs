@@ -86,14 +86,14 @@ impl BytesToBytesCodecTraits for Producer {
             Ok(bytes)
         }
     }
-    fn as_decode_into(&self) -> Option<&dyn BytesToBytesCodecDecodeInto> {
+    fn as_direct_decoder(&self) -> Option<&dyn BytesToBytesCodecDirectDecodeTraits> {
         Some(self)
     }
 }
 
 // SAFETY: `copy_decoded_bytes_into` initialises all of `output` on success.
-unsafe impl BytesToBytesCodecDecodeInto for Producer {
-    fn decode_into(
+unsafe impl BytesToBytesCodecDirectDecodeTraits for Producer {
+    fn decode_into_direct(
         &self,
         bytes: CowBytes<'_>,
         repr: &BytesRepresentation,

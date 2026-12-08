@@ -3,8 +3,8 @@
 use std::sync::Arc;
 
 use zarrs_codec::{
-    ArrayBytes, ArrayBytesTarget, ArrayToArrayCodecGeometryTraits, CodecError, CodecOptions,
-    CowBytes, InvalidBytesLengthError, Resources, SyncArrayPartialDecoderSubchunkingTraits,
+    ArrayBytes, ArrayToArrayCodecGeometryTraits, CodecError, CodecOptions, CowBytes,
+    InvalidBytesLengthError, Resources, SyncArrayPartialDecoderSubchunkingTraits,
     SyncArrayPartialDecoderTraits, SyncArrayPartialEncoderTraits, SyncBytesPartialDecoderTraits,
     SyncBytesPartialEncoderTraits,
 };
@@ -312,15 +312,10 @@ impl<T: SyncArrayPartialDecoderTraits + ?Sized, D: SyncArrayPartialDecoderTraits
         self.inner.partial_decode(indexer, options, resources)
     }
 
-    fn partial_decode_into(
+    fn as_direct_decoder(
         &self,
-        indexer: &dyn Indexer,
-        output_target: &mut ArrayBytesTarget<'_>,
-        options: &CodecOptions,
-        resources: &Resources,
-    ) -> Result<(), CodecError> {
-        self.inner
-            .partial_decode_into(indexer, output_target, options, resources)
+    ) -> Option<&dyn zarrs_codec::SyncArrayPartialDecoderDirectDecodeTraits> {
+        self.inner.as_direct_decoder()
     }
 
     fn supports_partial_decode(&self) -> bool {
@@ -375,16 +370,10 @@ impl<T: AsyncArrayPartialDecoderTraits + ?Sized, D: AsyncArrayPartialDecoderTrai
         self.inner.partial_decode(indexer, options, resources).await
     }
 
-    async fn partial_decode_into(
+    fn as_direct_decoder(
         &self,
-        indexer: &dyn Indexer,
-        output_target: &mut ArrayBytesTarget<'_>,
-        options: &CodecOptions,
-        resources: &Resources,
-    ) -> Result<(), CodecError> {
-        self.inner
-            .partial_decode_into(indexer, output_target, options, resources)
-            .await
+    ) -> Option<&dyn zarrs_codec::AsyncArrayPartialDecoderDirectDecodeTraits> {
+        self.inner.as_direct_decoder()
     }
 
     fn supports_partial_decode(&self) -> bool {

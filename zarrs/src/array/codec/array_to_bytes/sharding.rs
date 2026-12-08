@@ -110,7 +110,8 @@ pub(crate) use sharding_options::RequireDivisibleSubchunks;
 pub use sharding_options::{ShardingCodecOptions, SubchunkWriteOrder};
 use zarrs_codec::{
     ArrayCodecTraits, ArrayToBytesCodecTraits, ChunkGridDecoded, Codec, CodecError, CodecOptions,
-    CodecPluginV3, CodecTraitsV3, Resources, SyncBytesPartialDecoderTraits,
+    CodecPluginV3, CodecTraitsV3, InvalidNumberOfElementsError, Resources,
+    SyncBytesPartialDecoderTraits,
 };
 use zarrs_metadata::v3::MetadataV3;
 pub use zarrs_metadata_ext::codec::sharding::{
@@ -481,13 +482,16 @@ impl Indexer for SubchunkIndices {
 /// Group a validated shard indexer by subchunk, retaining duplicate coordinates.
 ///
 /// Groups are ordered by raveled subchunk index.
+/// Returns an error if the indexer yields a number of elements other than its length.
 fn group_indices_by_subchunk(
     subchunk_grid: &RegularBoundedChunkGrid,
     subchunk_shape: &[NonZeroU64],
     indexer: &dyn Indexer,
-) -> BTreeMap<u64, SubchunkIndices> {
+) -> Result<BTreeMap<u64, SubchunkIndices>, CodecError> {
     let mut groups: BTreeMap<u64, SubchunkIndices> = BTreeMap::new();
+    let mut num_elements = 0;
     for (position, indices) in indexer.iter_indices().enumerate() {
+        num_elements = position + 1;
         let subchunk_indices: ArrayIndices = std::iter::zip(&indices, subchunk_shape)
             .map(|(&i, &cs)| i / cs)
             .collect();
@@ -506,7 +510,11 @@ fn group_indices_by_subchunk(
             .extend(std::iter::zip(&indices, subchunk_shape).map(|(&i, &cs)| i % cs));
         group.positions.push(position);
     }
-    groups
+    let num_elements = num_elements as u64;
+    if num_elements != indexer.len() {
+        return Err(InvalidNumberOfElementsError::new(num_elements, indexer.len()).into());
+    }
+    Ok(groups)
 }
 
 /// Restore indexer order after independently decoding each subchunk's selected elements.
@@ -662,7 +670,7 @@ fn subchunk_updates<'a>(
             })
             .collect()
     } else {
-        let groups = group_indices_by_subchunk(chunk_grid, subchunk_shape, indexer);
+        let groups = group_indices_by_subchunk(chunk_grid, subchunk_shape, indexer)?;
         let bytes_shape = [indexer.len()];
         groups
             .into_iter()
@@ -802,6 +810,8 @@ async fn decode_shard_index_async_partial_decoder(
 #[allow(clippy::cast_possible_truncation)]
 mod tests {
     use std::sync::{Arc, Mutex};
+
+    use zarrs_codec::ArrayToBytesCodecDecodeIntoExt as _;
 
     use super::*;
     use crate::array::codec::bytes_to_bytes::test_unbounded::TestUnboundedCodec;

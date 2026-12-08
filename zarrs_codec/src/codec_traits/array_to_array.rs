@@ -311,43 +311,12 @@ pub trait ArrayToArrayCodecTraits: ArrayToArrayCodecGeometryTraits + core::fmt::
         resources: &ComputeResources,
     ) -> Result<ArrayBytes<'a>, CodecError>;
 
-    /// Decode `bytes`, the encoded representation of a chunk with the decoded `shape`, into `target`.
+    /// Return the direct decoder of this codec if it initialises decode targets itself.
     ///
-    /// `target` has the decoded `shape`.
-    /// The default implementation decodes with [`decode`](Self::decode) and copies the result into `target`.
-    /// Codecs that transform the bytes of elements on decode can write into `target` directly instead.
-    ///
-    /// Implementations must satisfy the target's [output requirements](ArrayBytesTarget#output-requirements).
-    ///
-    /// # Errors
-    /// Returns [`CodecError`] if a codec fails or `bytes` is incompatible with the encoded representation or `target`.
-    /// `target` may have been partially written.
-    fn decode_into(
-        &self,
-        bytes: ArrayBytes<'_>,
-        shape: &[NonZeroU64],
-        target: &mut ArrayBytesTarget<'_>,
-        options: &CodecOptions,
-        resources: &ComputeResources,
-    ) -> Result<(), CodecError> {
-        let decoded = self.decode(bytes, shape, options, resources)?;
-        crate::decode_into_array_bytes_target(&decoded, target)
-    }
-
-    /// Return a target for the encoded representation that places each element where [`decode`](Self::decode) would place it in `target`.
-    ///
-    /// A codec that does not change the bytes of elements on decode, and only reorders or relabels them (e.g. `reshape` or `transpose`), can express its decode as a view transform of the target (see [`ArrayBytesTarget::reshaped`] and [`ArrayBytesTarget::permuted_axes`]).
-    /// A codec chain then decodes the encoded representation directly into the returned target, skipping this codec's [`decode`](Self::decode).
-    ///
-    /// `target` has the `decoded_shape`, and the returned target must have the encoded shape and the encoded data type.
-    /// Returns [`None`] if decoding changes the bytes of elements or the transform is not expressible for `target`, which is the default.
-    fn encoded_target<'t>(
-        &self,
-        decoded_shape: &[NonZeroU64],
-        target: &'t mut ArrayBytesTarget<'_>,
-    ) -> Option<ArrayBytesTarget<'t>> {
-        _ = decoded_shape;
-        _ = target;
+    /// The default implementation returns [`None`].
+    /// A codec chain then decodes targets with a copy (see [`ArrayToArrayCodecDecodeIntoExt::decode_into`]) and ignores [`ArrayToArrayCodecDirectDecodeTraits::encoded_target`].
+    /// Implement [`ArrayToArrayCodecDirectDecodeTraits`] and return `Some(self)` to decode directly into targets.
+    fn as_direct_decoder(&self) -> Option<&dyn ArrayToArrayCodecDirectDecodeTraits> {
         None
     }
 
@@ -439,5 +408,107 @@ pub trait ArrayToArrayCodecTraits: ArrayToArrayCodecGeometryTraits + core::fmt::
             self.fill_value().cloned(),
             self.into_dyn(),
         )))
+    }
+}
+
+/// Direct decoding of an array-to-array codec into a preallocated target.
+///
+/// Return a codec from [`ArrayToArrayCodecTraits::as_direct_decoder`] to use it.
+/// The default [`decode_into_direct`](Self::decode_into_direct) decodes with [`ArrayToArrayCodecTraits::decode`] and a checked copy, which meets the contract below for any codec.
+/// A codec that only reorders or relabels elements on decode can keep it and implement [`encoded_target`](Self::encoded_target) instead.
+/// Decode with [`ArrayToArrayCodecDecodeIntoExt::decode_into`], which falls back to [`ArrayToArrayCodecTraits::decode`] and a copy for codecs without a direct decoder.
+///
+/// # Safety
+/// Callers may assume that a successful decode initialises the target.
+/// Implementations must:
+/// - never write uninitialised values to a target, and write only mask bytes with the representation defined by [`ArrayBytesMask`](crate::ArrayBytesMask);
+/// - initialise every element of `target` (the data and every optional mask) before [`decode_into_direct`](Self::decode_into_direct) returns `Ok`.
+/// - return from [`encoded_target`](Self::encoded_target) a target that addresses exactly the elements of `target`, so that initialising it initialises `target`.
+pub unsafe trait ArrayToArrayCodecDirectDecodeTraits: ArrayToArrayCodecTraits {
+    /// Decode `bytes`, the encoded representation of a chunk with the decoded `shape`, into `target`, which may be uninitialised.
+    ///
+    /// `target` has the decoded `shape`.
+    ///
+    /// # Errors
+    /// Returns [`CodecError`] if a codec fails or `bytes` is incompatible with the encoded representation or `target`.
+    /// `target` may have been partially written.
+    fn decode_into_direct(
+        &self,
+        bytes: ArrayBytes<'_>,
+        shape: &[NonZeroU64],
+        target: &mut ArrayBytesTarget<'_>,
+        options: &CodecOptions,
+        resources: &ComputeResources,
+    ) -> Result<(), CodecError> {
+        // This meets the trait's safety contract for any codec: `decode` returns safe `ArrayBytes`,
+        // and the checked copy initialises every element of `target` with valid masks or returns an error.
+        decode_and_copy(self, bytes, shape, target, options, resources)
+    }
+
+    /// Return a target for the encoded representation that places each element where [`decode`](ArrayToArrayCodecTraits::decode) would place it in `target`.
+    ///
+    /// A codec that does not change the bytes of elements on decode, and only reorders or relabels them (e.g. `reshape` or `transpose`), can express its decode as a view transform of the target (see [`ArrayBytesTarget::reshaped`] and [`ArrayBytesTarget::permuted_axes`]).
+    /// A codec chain then decodes the encoded representation directly into the returned target, skipping this codec's [`decode`](ArrayToArrayCodecTraits::decode).
+    ///
+    /// `target` has the `decoded_shape`, and the returned target must have the encoded shape and the encoded data type.
+    /// Returns [`None`] if decoding changes the bytes of elements or the transform is not expressible for `target`, which is the default.
+    fn encoded_target<'t>(
+        &self,
+        decoded_shape: &[NonZeroU64],
+        target: &'t mut ArrayBytesTarget<'_>,
+    ) -> Option<ArrayBytesTarget<'t>> {
+        _ = decoded_shape;
+        _ = target;
+        None
+    }
+}
+
+/// Decode `bytes` with `codec` and copy the decoded elements into `target`.
+pub(crate) fn decode_and_copy<C: ArrayToArrayCodecTraits + ?Sized>(
+    codec: &C,
+    bytes: ArrayBytes<'_>,
+    shape: &[NonZeroU64],
+    target: &mut ArrayBytesTarget<'_>,
+    options: &CodecOptions,
+    resources: &ComputeResources,
+) -> Result<(), CodecError> {
+    let decoded = codec.decode(bytes, shape, options, resources)?;
+    crate::decode_into_array_bytes_target(&decoded, target)
+}
+
+/// Decoding of an array-to-array codec into a preallocated target.
+///
+/// This is implemented for every [`ArrayToArrayCodecTraits`] and cannot be overridden, so unsafe code can rely on it.
+pub trait ArrayToArrayCodecDecodeIntoExt: ArrayToArrayCodecTraits {
+    /// Decode `bytes` into `target` with [`ArrayToArrayCodecDirectDecodeTraits::decode_into_direct`], or with [`ArrayToArrayCodecTraits::decode`] and a copy if the codec has no direct decoder.
+    ///
+    /// Every element of `target` is initialised on success.
+    ///
+    /// # Errors
+    /// Returns [`CodecError`] if decoding fails (see [`ArrayToArrayCodecDirectDecodeTraits::decode_into_direct`]).
+    fn decode_into(
+        &self,
+        bytes: ArrayBytes<'_>,
+        shape: &[NonZeroU64],
+        target: &mut ArrayBytesTarget<'_>,
+        options: &CodecOptions,
+        resources: &ComputeResources,
+    ) -> Result<(), CodecError>;
+}
+
+impl<T: ArrayToArrayCodecTraits + ?Sized> ArrayToArrayCodecDecodeIntoExt for T {
+    fn decode_into(
+        &self,
+        bytes: ArrayBytes<'_>,
+        shape: &[NonZeroU64],
+        target: &mut ArrayBytesTarget<'_>,
+        options: &CodecOptions,
+        resources: &ComputeResources,
+    ) -> Result<(), CodecError> {
+        if let Some(codec) = self.as_direct_decoder() {
+            codec.decode_into_direct(bytes, shape, target, options, resources)
+        } else {
+            decode_and_copy(self, bytes, shape, target, options, resources)
+        }
     }
 }

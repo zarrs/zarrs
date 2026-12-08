@@ -206,36 +206,12 @@ pub trait ArrayToBytesCodecTraits: ArrayCodecTraits + core::fmt::Debug {
         Ok(None)
     }
 
-    /// Decode into a subset of a preallocated output.
+    /// Return the direct decoder of this codec if it initialises decode targets itself.
     ///
-    /// This method is intended for internal use by Array.
-    /// It works for fixed length data types and optional data types.
-    ///
-    /// The input may contain immediate bytes or a deferred bytes-to-bytes decode. The default
-    /// implementation resolves it without cloning its bytes, then decodes and copies into the target.
-    /// On error, the target may have been partially written.
-    ///
-    /// The decoded representation shape and dimensionality does not need to match the output target, but the number of elements must match.
-    /// Chunk elements are written to the subset of the output in C order.
-    ///
-    /// For optional data types, wrap the data target in one [`ArrayBytesTarget::Optional`] layer per optional nesting level (see [`ArrayBytesTarget::with_optional_mask`]).
-    /// For non-optional data types, convert a fixed view into a target using `.into()`.
-    ///
-    /// Implementations must satisfy the target's [output requirements](ArrayBytesTarget#output-requirements).
-    ///
-    /// # Errors
-    /// Returns [`CodecError`] if a codec fails or the number of elements in the decoded representation does not match the number of elements in the output target.
-    fn decode_into(
-        &self,
-        input: BytesDecodeInput<'_>,
-        shape: &[NonZeroU64],
-        output_target: &mut ArrayBytesTarget<'_>,
-        options: &CodecOptions,
-        resources: &ComputeResources,
-    ) -> Result<(), CodecError> {
-        let bytes = input.into_bytes(options, resources)?;
-        let bytes = self.decode(bytes, shape, options, resources)?;
-        decode_into_array_bytes_target(&bytes, output_target)
+    /// The default implementation returns [`None`], and callers then decode targets with a copy (see [`ArrayToBytesCodecDecodeIntoExt::decode_into`]).
+    /// Implement [`ArrayToBytesCodecDirectDecodeTraits`] and return `Some(self)` to decode directly into targets.
+    fn as_direct_decoder(&self) -> Option<&dyn ArrayToBytesCodecDirectDecodeTraits> {
+        None
     }
 
     /// Returns whether decoding valid encoded bytes produces identical fixed bytes in native
@@ -338,5 +314,78 @@ pub trait ArrayToBytesCodecTraits: ArrayCodecTraits + core::fmt::Debug {
             self.fill_value().cloned(),
             self.into_dyn(),
         )))
+    }
+}
+
+/// Direct decoding of an array-to-bytes codec into a preallocated target.
+///
+/// Return a codec from [`ArrayToBytesCodecTraits::as_direct_decoder`] to use it.
+/// Decode with [`ArrayToBytesCodecDecodeIntoExt::decode_into`], which falls back to [`ArrayToBytesCodecTraits::decode`] and a copy for codecs without a direct decoder.
+///
+/// # Safety
+/// Callers may assume that a successful decode initialises the target.
+/// Implementations must:
+/// - never write uninitialised values to a target, and write only mask bytes with the representation defined by [`ArrayBytesMask`](crate::ArrayBytesMask);
+/// - initialise every element of `output_target` (the data and every optional mask) before [`decode_into_direct`](Self::decode_into_direct) returns `Ok`.
+pub unsafe trait ArrayToBytesCodecDirectDecodeTraits: ArrayToBytesCodecTraits {
+    /// Decode into a preallocated target, which may be uninitialised.
+    ///
+    /// The input may contain immediate bytes or a deferred bytes-to-bytes decode.
+    /// On error, the target may have been partially written.
+    ///
+    /// The decoded representation shape and dimensionality does not need to match the output target, but the number of elements must match.
+    /// Chunk elements are written to the target in C order.
+    ///
+    /// For optional data types, wrap the data target in one [`ArrayBytesTarget::Optional`] layer per optional nesting level (see [`ArrayBytesTarget::with_optional_mask`]).
+    /// For non-optional data types, convert a fixed view into a target using `.into()`.
+    ///
+    /// # Errors
+    /// Returns [`CodecError`] if a codec fails or the number of elements in the decoded representation does not match the number of elements in the output target.
+    fn decode_into_direct(
+        &self,
+        input: BytesDecodeInput<'_>,
+        shape: &[NonZeroU64],
+        output_target: &mut ArrayBytesTarget<'_>,
+        options: &CodecOptions,
+        resources: &ComputeResources,
+    ) -> Result<(), CodecError>;
+}
+
+/// Decoding of an array-to-bytes codec into a preallocated target.
+///
+/// This is implemented for every [`ArrayToBytesCodecTraits`] and cannot be overridden, so unsafe code can rely on it.
+pub trait ArrayToBytesCodecDecodeIntoExt: ArrayToBytesCodecTraits {
+    /// Decode `input` into a preallocated target with [`ArrayToBytesCodecDirectDecodeTraits::decode_into_direct`], or with [`ArrayToBytesCodecTraits::decode`] and a copy if the codec has no direct decoder.
+    ///
+    /// Every element of `output_target` is initialised on success.
+    ///
+    /// # Errors
+    /// Returns [`CodecError`] if decoding fails (see [`ArrayToBytesCodecDirectDecodeTraits::decode_into_direct`]).
+    fn decode_into(
+        &self,
+        input: BytesDecodeInput<'_>,
+        shape: &[NonZeroU64],
+        output_target: &mut ArrayBytesTarget<'_>,
+        options: &CodecOptions,
+        resources: &ComputeResources,
+    ) -> Result<(), CodecError>;
+}
+
+impl<T: ArrayToBytesCodecTraits + ?Sized> ArrayToBytesCodecDecodeIntoExt for T {
+    fn decode_into(
+        &self,
+        input: BytesDecodeInput<'_>,
+        shape: &[NonZeroU64],
+        output_target: &mut ArrayBytesTarget<'_>,
+        options: &CodecOptions,
+        resources: &ComputeResources,
+    ) -> Result<(), CodecError> {
+        if let Some(codec) = self.as_direct_decoder() {
+            codec.decode_into_direct(input, shape, output_target, options, resources)
+        } else {
+            let bytes = input.into_bytes(options, resources)?;
+            let bytes = self.decode(bytes, shape, options, resources)?;
+            decode_into_array_bytes_target(&bytes, output_target)
+        }
     }
 }

@@ -350,26 +350,8 @@ impl ArrayToBytesCodecTraits for PcodecCodecBound {
         Ok(ArrayBytes::from(bytes))
     }
 
-    fn decode_into(
-        &self,
-        input: BytesDecodeInput<'_>,
-        shape: &[NonZeroU64],
-        output_target: &mut ArrayBytesTarget<'_>,
-        options: &CodecOptions,
-        resources: &ComputeResources,
-    ) -> Result<(), CodecError> {
-        let bytes = input.into_bytes(options, resources)?;
-        // Decompress directly into an output that is one contiguous region
-        // SAFETY: `decompress_into` only writes initialised bytes, and initialises all of `output` if it returns `true`.
-        if let ArrayBytesTarget::Fixed(output) = output_target
-            && let Some(output) = unsafe { output.as_mut_slice() }
-            && self.decompress_into(&bytes, shape, output)?
-        {
-            return Ok(());
-        }
-
-        let bytes = self.decode(bytes, shape, options, resources)?;
-        decode_into_array_bytes_target(&bytes, output_target)
+    fn as_direct_decoder(&self) -> Option<&dyn zarrs_codec::ArrayToBytesCodecDirectDecodeTraits> {
+        Some(self)
     }
 
     fn encoded_representation(
@@ -395,5 +377,30 @@ impl ArrayToBytesCodecTraits for PcodecCodecBound {
         Ok(BytesRepresentation::BoundedSize(
             u64::try_from(size).unwrap(),
         ))
+    }
+}
+
+// SAFETY: `decode_into_direct` initialises a contiguous target with `decompress_into` (see its SAFETY comment), or copies decoded elements with `decode_into_array_bytes_target`.
+unsafe impl zarrs_codec::ArrayToBytesCodecDirectDecodeTraits for PcodecCodecBound {
+    fn decode_into_direct(
+        &self,
+        input: BytesDecodeInput<'_>,
+        shape: &[NonZeroU64],
+        output_target: &mut ArrayBytesTarget<'_>,
+        options: &CodecOptions,
+        resources: &ComputeResources,
+    ) -> Result<(), CodecError> {
+        let bytes = input.into_bytes(options, resources)?;
+        // Decompress directly into an output that is one contiguous region
+        // SAFETY: `decompress_into` only writes initialised bytes, and initialises all of `output` if it returns `true`.
+        if let ArrayBytesTarget::Fixed(output) = output_target
+            && let Some(output) = unsafe { output.as_mut_slice() }
+            && self.decompress_into(&bytes, shape, output)?
+        {
+            return Ok(());
+        }
+
+        let bytes = self.decode(bytes, shape, options, resources)?;
+        decode_into_array_bytes_target(&bytes, output_target)
     }
 }

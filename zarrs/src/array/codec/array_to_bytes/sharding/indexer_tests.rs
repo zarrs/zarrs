@@ -2,6 +2,8 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+#[cfg(feature = "async")]
+use zarrs_codec::AsyncArrayPartialDecoderDecodeIntoExt as _;
 
 use super::*;
 use crate::array::codec::default_array_to_bytes_codec;
@@ -10,8 +12,8 @@ use unsafe_cell_slice::UnsafeCellSlice;
 use zarrs_codec::{
     ArrayBytesTarget, ArrayPartialDecoderNoSubchunkingTraits, CodecCreateError,
     CodecMetadataOptions, CodecSpecificOptions, CodecTraits, ComputeResources,
-    PartialDecoderCapability, PartialEncoderCapability, SyncArrayPartialDecoderTraits,
-    UnboundArrayToBytesCodecTraits,
+    PartialDecoderCapability, PartialEncoderCapability, SyncArrayPartialDecoderDecodeIntoExt as _,
+    SyncArrayPartialDecoderTraits, UnboundArrayToBytesCodecTraits,
 };
 #[cfg(feature = "async")]
 use zarrs_codec::{AsyncArrayPartialDecoderTraits, AsyncBytesPartialDecoderTraits};

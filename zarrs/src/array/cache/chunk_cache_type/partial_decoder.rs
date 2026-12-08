@@ -12,7 +12,9 @@ use crate::array::{
     ArrayBytes, ArrayError, ArraySubset, ChunkShapeTraits, CodecOptions, Indexer, Resources,
     chunk_shape_to_array_shape,
 };
-use zarrs_codec::{ArrayBytesTarget, SyncArrayPartialDecoderTraits};
+use zarrs_codec::{
+    ArrayBytesTarget, SyncArrayPartialDecoderDecodeIntoExt as _, SyncArrayPartialDecoderTraits,
+};
 
 impl ChunkCacheType for SyncChunkCacheTypePartialDecoder {
     fn size(&self) -> usize {
@@ -139,7 +141,8 @@ impl SealedSync for SyncChunkCacheTypePartialDecoder {
         C: SyncChunkCacheTraits<Value = Self> + ?Sized,
     {
         validate_partial_chunk_indexer(array, chunk_indices, indexer, output_target)?;
-        retrieve_partial_decoder(cache, array, chunk_indices, options, resources)?
+        let decoder = retrieve_partial_decoder(cache, array, chunk_indices, options, resources)?;
+        decoder
             .partial_decode_into(indexer, output_target, options, resources)
             .map_err(ArrayError::from)
     }

@@ -32,6 +32,10 @@ use zarrs_codec::{
     decode_into_array_bytes_target,
 };
 #[ambisync]
+use zarrs_codec::{
+    AsyncArrayPartialDecoderDecodeIntoExt as _, AsyncArrayPartialDecoderDirectDecodeTraits,
+};
+#[ambisync]
 use zarrs_codec::{AsyncArrayPartialDecoderSubchunkingTraits, AsyncArrayPartialDecoderTraits};
 use zarrs_storage::{MaybeSend, MaybeSync, StorageError};
 
@@ -912,7 +916,23 @@ where
         }
     }
 
-    async fn partial_decode_into(
+    fn as_direct_decoder(&self) -> Option<&dyn AsyncArrayPartialDecoderDirectDecodeTraits> {
+        Some(self)
+    }
+
+    fn supports_partial_decode(&self) -> bool {
+        true
+    }
+}
+
+// SAFETY: The cache copies the complete selection or fill; delegated reads use checked decoder dispatch.
+#[ambisync(async(flavor = async_trait(path = maybe_send_sync::async_trait)))]
+unsafe impl<S> AsyncArrayPartialDecoderDirectDecodeTraits
+    for SubchunkCachePartialDecoder<S, dyn AsyncArrayPartialDecoderTraits>
+where
+    S: AsyncChunkCacheTraits<Value = ChunkCacheTypeDecoded> + ?Sized + 'static,
+{
+    async fn partial_decode_into_direct(
         &self,
         indexer: &dyn Indexer,
         output_target: &mut ArrayBytesTarget<'_>,
@@ -933,9 +953,5 @@ where
                     .await
             }
         }
-    }
-
-    fn supports_partial_decode(&self) -> bool {
-        true
     }
 }

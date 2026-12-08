@@ -10,10 +10,11 @@ use unsafe_cell_slice::UnsafeCellSlice;
 use zarrs::array::codec::{BytesCodec, CodecChain};
 use zarrs::array::{ArraySubset, Endianness, data_type};
 use zarrs_codec::{
-    ArrayBytes, ArrayBytesFixedDisjointView, ArrayBytesTarget, ArrayToBytesCodecTraits,
-    BytesDecodeInput, BytesRepresentation, BytesToBytesCodecDecodeInto, BytesToBytesCodecTraits,
-    CodecCreateError, CodecError, CodecMetadataOptions, CodecOptions, CodecSpecificOptions,
-    CodecTraits, ComputeResources, CowBytes, Resources, UnboundArrayToBytesCodecTraits,
+    ArrayBytes, ArrayBytesFixedDisjointView, ArrayBytesTarget, ArrayToBytesCodecDecodeIntoExt as _,
+    ArrayToBytesCodecTraits, BytesDecodeInput, BytesRepresentation,
+    BytesToBytesCodecDirectDecodeTraits, BytesToBytesCodecTraits, CodecCreateError, CodecError,
+    CodecMetadataOptions, CodecOptions, CodecSpecificOptions, CodecTraits, ComputeResources,
+    CowBytes, Resources, UnboundArrayToBytesCodecTraits,
 };
 use zarrs_data_type::FillValue;
 use zarrs_metadata::Configuration;
@@ -136,14 +137,14 @@ impl BytesToBytesCodecTraits for Producer {
         );
         result.map(Into::into)
     }
-    fn as_decode_into(&self) -> Option<&dyn BytesToBytesCodecDecodeInto> {
+    fn as_direct_decoder(&self) -> Option<&dyn BytesToBytesCodecDirectDecodeTraits> {
         self.efficient.then_some(self)
     }
 }
 
 // SAFETY: every byte of `output` is written from the equal-length payload before returning `Ok`.
-unsafe impl BytesToBytesCodecDecodeInto for Producer {
-    fn decode_into(
+unsafe impl BytesToBytesCodecDirectDecodeTraits for Producer {
+    fn decode_into_direct(
         &self,
         bytes: CowBytes<'_>,
         repr: &BytesRepresentation,
@@ -415,7 +416,14 @@ impl ArrayToBytesCodecTraits for PlacingReceiverBound {
     ) -> Result<ArrayBytes<'a>, CodecError> {
         self.bytes.decode(bytes, shape, options, resources)
     }
-    fn decode_into(
+    fn as_direct_decoder(&self) -> Option<&dyn zarrs_codec::ArrayToBytesCodecDirectDecodeTraits> {
+        Some(self)
+    }
+}
+
+// SAFETY: the inner codec writes through the checked direct-decoder dispatch.
+unsafe impl zarrs_codec::ArrayToBytesCodecDirectDecodeTraits for PlacingReceiverBound {
+    fn decode_into_direct(
         &self,
         input: BytesDecodeInput<'_>,
         shape: &[NonZeroU64],
@@ -1094,7 +1102,7 @@ fn sharded_reshaped_targets_forward_deferred_placement() {
 #[test]
 fn sharded_partial_decoder_reshaped_target_matches_subset_and_fallback() {
     use zarrs::array::codec::ShardingCodecBuilder;
-    use zarrs_codec::ArrayToBytesCodecTraits;
+    use zarrs_codec::{ArrayToBytesCodecTraits, SyncArrayPartialDecoderDecodeIntoExt as _};
 
     let shard_shape = [NonZeroU64::new(4).unwrap(), NonZeroU64::new(2).unwrap()];
     let sharding = zarrs::array::codec::CodecChain::new(
@@ -1200,7 +1208,7 @@ fn sharded_partial_decoder_reshaped_target_matches_subset_and_fallback() {
 #[tokio::test]
 async fn async_sharded_partial_decoder_reshaped_target_matches_subset() {
     use zarrs::array::codec::ShardingCodecBuilder;
-    use zarrs_codec::ArrayToBytesCodecTraits;
+    use zarrs_codec::{ArrayToBytesCodecTraits, AsyncArrayPartialDecoderDecodeIntoExt as _};
 
     let shard_shape = [NonZeroU64::new(4).unwrap(), NonZeroU64::new(2).unwrap()];
     let sharding = zarrs::array::codec::CodecChain::new(

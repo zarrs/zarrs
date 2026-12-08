@@ -247,6 +247,10 @@ impl zarrs_codec::ArrayToArrayCodecGeometryTraits for TransposeCodecBound {
 
 #[cfg_attr(feature = "async", maybe_send_sync::async_trait)]
 impl ArrayToArrayCodecTraits for TransposeCodecBound {
+    fn as_direct_decoder(&self) -> Option<&dyn zarrs_codec::ArrayToArrayCodecDirectDecodeTraits> {
+        Some(self)
+    }
+
     fn into_dyn(self: Arc<Self>) -> Arc<dyn ArrayToArrayCodecTraits> {
         self as Arc<dyn ArrayToArrayCodecTraits>
     }
@@ -291,18 +295,6 @@ impl ArrayToArrayCodecTraits for TransposeCodecBound {
             &inverse_permutation(&self.order.0),
             &self.data_type,
         )
-    }
-
-    fn encoded_target<'t>(
-        &self,
-        decoded_shape: &[NonZeroU64],
-        target: &'t mut ArrayBytesTarget<'_>,
-    ) -> Option<ArrayBytesTarget<'t>> {
-        // Encoded dimension `i` is decoded dimension `order[i]`
-        if self.order.0.len() != decoded_shape.len() {
-            return None;
-        }
-        target.permuted_axes(&self.order.0)
     }
 
     fn partial_decoder(
@@ -377,6 +369,21 @@ impl ArrayToArrayCodecTraits for TransposeCodecBound {
                 self.order.0.clone(),
             ),
         ))
+    }
+}
+
+// SAFETY: `encoded_target` permutes the axes of `target`, so it addresses exactly the same data and mask elements.
+unsafe impl zarrs_codec::ArrayToArrayCodecDirectDecodeTraits for TransposeCodecBound {
+    fn encoded_target<'t>(
+        &self,
+        decoded_shape: &[NonZeroU64],
+        target: &'t mut ArrayBytesTarget<'_>,
+    ) -> Option<ArrayBytesTarget<'t>> {
+        // Encoded dimension `i` is decoded dimension `order[i]`
+        if self.order.0.len() != decoded_shape.len() {
+            return None;
+        }
+        target.permuted_axes(&self.order.0)
     }
 }
 

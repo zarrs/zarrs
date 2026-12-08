@@ -97,6 +97,7 @@ pub use zarrs_data_type::codec_traits::fixedscaleoffset::{
 
 #[cfg(test)]
 mod tests {
+    use zarrs_codec::ArrayToArrayCodecDecodeIntoExt as _;
 
     use std::num::NonZeroU64;
     use std::sync::Arc;

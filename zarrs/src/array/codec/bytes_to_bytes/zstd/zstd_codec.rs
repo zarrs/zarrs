@@ -9,7 +9,7 @@ use zstd::zstd_safe;
 use super::{ZstdCodecConfiguration, ZstdCodecConfigurationV1, ZstdCodecOptions};
 use crate::array::{BytesRepresentation, CowBytes};
 use zarrs_codec::{
-    BytesToBytesCodecDecodeInto, BytesToBytesCodecTraits, CodecCreateError, CodecError,
+    BytesToBytesCodecDirectDecodeTraits, BytesToBytesCodecTraits, CodecCreateError, CodecError,
     CodecMetadataOptions, CodecOptions, CodecSpecificOptions, CodecTraits, ComputeResources,
     PartialDecoderCapability, PartialEncoderCapability, RecommendedConcurrency,
 };
@@ -263,7 +263,7 @@ impl BytesToBytesCodecTraits for ZstdCodec {
         }
     }
 
-    fn as_decode_into(&self) -> Option<&dyn BytesToBytesCodecDecodeInto> {
+    fn as_direct_decoder(&self) -> Option<&dyn BytesToBytesCodecDirectDecodeTraits> {
         Some(self)
     }
 
@@ -286,8 +286,8 @@ impl BytesToBytesCodecTraits for ZstdCodec {
 }
 
 // SAFETY: zstd decompresses into a prefix of `output`, which fails unless it is all of `output`.
-unsafe impl BytesToBytesCodecDecodeInto for ZstdCodec {
-    fn decode_into(
+unsafe impl BytesToBytesCodecDirectDecodeTraits for ZstdCodec {
+    fn decode_into_direct(
         &self,
         encoded_value: CowBytes<'_>,
         _decoded_representation: &BytesRepresentation,

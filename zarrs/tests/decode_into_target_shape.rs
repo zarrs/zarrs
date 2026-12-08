@@ -4,6 +4,9 @@
 
 use std::num::NonZeroU64;
 use std::sync::Arc;
+#[cfg(feature = "async")]
+use zarrs_codec::AsyncArrayPartialDecoderDecodeIntoExt as _;
+use zarrs_codec::{ArrayToBytesCodecDecodeIntoExt as _, SyncArrayPartialDecoderDecodeIntoExt as _};
 
 use unsafe_cell_slice::UnsafeCellSlice;
 use zarrs::array::cache::SyncChunkCacheEncoded;

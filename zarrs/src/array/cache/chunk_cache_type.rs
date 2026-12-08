@@ -1,4 +1,6 @@
 use std::sync::Arc;
+#[cfg(feature = "async")]
+use zarrs_codec::SyncArrayPartialDecoderDecodeIntoExt as _;
 
 use super::CachedArrayMeta;
 #[ambisync::ambisync]
@@ -252,7 +254,22 @@ impl zarrs_codec::AsyncArrayPartialDecoderTraits for SyncPartialDecoderAsAsync {
         self.0.partial_decode(indexer, options, resources)
     }
 
-    async fn partial_decode_into(
+    fn as_direct_decoder(
+        &self,
+    ) -> Option<&dyn zarrs_codec::AsyncArrayPartialDecoderDirectDecodeTraits> {
+        Some(self)
+    }
+
+    fn supports_partial_decode(&self) -> bool {
+        self.0.supports_partial_decode()
+    }
+}
+
+// SAFETY: The synchronous decoder fills the complete target through checked dispatch.
+#[cfg(feature = "async")]
+#[maybe_send_sync::async_trait]
+unsafe impl zarrs_codec::AsyncArrayPartialDecoderDirectDecodeTraits for SyncPartialDecoderAsAsync {
+    async fn partial_decode_into_direct(
         &self,
         indexer: &dyn crate::array::Indexer,
         output_target: &mut zarrs_codec::ArrayBytesTarget<'_>,
@@ -261,9 +278,5 @@ impl zarrs_codec::AsyncArrayPartialDecoderTraits for SyncPartialDecoderAsAsync {
     ) -> Result<(), CodecError> {
         self.0
             .partial_decode_into(indexer, output_target, options, resources)
-    }
-
-    fn supports_partial_decode(&self) -> bool {
-        self.0.supports_partial_decode()
     }
 }

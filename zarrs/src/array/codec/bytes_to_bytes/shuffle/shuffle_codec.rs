@@ -7,7 +7,7 @@ use zarrs_plugin::ZarrVersion;
 use super::{ShuffleCodecConfiguration, ShuffleCodecConfigurationV1};
 use crate::array::{BytesRepresentation, CowBytes};
 use zarrs_codec::{
-    BytesToBytesCodecDecodeInto, BytesToBytesCodecTraits, CodecError, CodecMetadataOptions,
+    BytesToBytesCodecDirectDecodeTraits, BytesToBytesCodecTraits, CodecError, CodecMetadataOptions,
     CodecOptions, CodecTraits, ComputeResources, InvalidBytesLengthError, PartialDecoderCapability,
     PartialEncoderCapability, RecommendedConcurrency,
 };
@@ -172,7 +172,7 @@ impl BytesToBytesCodecTraits for ShuffleCodec {
         Ok(CowBytes::from(decoded_value))
     }
 
-    fn as_decode_into(&self) -> Option<&dyn BytesToBytesCodecDecodeInto> {
+    fn as_direct_decoder(&self) -> Option<&dyn BytesToBytesCodecDirectDecodeTraits> {
         Some(self)
     }
 
@@ -185,8 +185,8 @@ impl BytesToBytesCodecTraits for ShuffleCodec {
 }
 
 // SAFETY: `unshuffle` initialises every byte of `output` from the equal-length encoded bytes.
-unsafe impl BytesToBytesCodecDecodeInto for ShuffleCodec {
-    fn decode_into(
+unsafe impl BytesToBytesCodecDirectDecodeTraits for ShuffleCodec {
+    fn decode_into_direct(
         &self,
         encoded_value: CowBytes<'_>,
         _decoded_representation: &BytesRepresentation,

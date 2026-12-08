@@ -356,7 +356,22 @@ impl ArrayToBytesCodecTraits for BytesCodecBound {
         )))
     }
 
-    fn decode_into(
+    fn as_direct_decoder(&self) -> Option<&dyn zarrs_codec::ArrayToBytesCodecDirectDecodeTraits> {
+        Some(self)
+    }
+
+    fn encoded_representation(
+        &self,
+        shape: &[NonZeroU64],
+    ) -> Result<BytesRepresentation, CodecError> {
+        let (_, size) = decoded_size(self.data_type_size, shape)?;
+        Ok(BytesRepresentation::FixedSize(size))
+    }
+}
+
+// SAFETY: `decode_into_direct` writes every byte of a fixed target from decoded bytes of its length, which it checks, or copies decoded elements with `decode_into_array_bytes_target`.
+unsafe impl zarrs_codec::ArrayToBytesCodecDirectDecodeTraits for BytesCodecBound {
+    fn decode_into_direct(
         &self,
         input: BytesDecodeInput<'_>,
         shape: &[NonZeroU64],
@@ -442,14 +457,6 @@ impl ArrayToBytesCodecTraits for BytesCodecBound {
         let decoded = self.decode(bytes, shape, options, resources)?;
         decode_into_array_bytes_target(&decoded, output_target)
     }
-
-    fn encoded_representation(
-        &self,
-        shape: &[NonZeroU64],
-    ) -> Result<BytesRepresentation, CodecError> {
-        let (_, size) = decoded_size(self.data_type_size, shape)?;
-        Ok(BytesRepresentation::FixedSize(size))
-    }
 }
 
 #[cfg(test)]
@@ -457,6 +464,7 @@ mod tests {
     use super::*;
     use crate::array::{ArrayBytesFixedDisjointView, ArraySubset, data_type};
     use unsafe_cell_slice::UnsafeCellSlice;
+    use zarrs_codec::ArrayToBytesCodecDecodeIntoExt as _;
     fn decode_into_view(
         codec: &Arc<dyn ArrayToBytesCodecTraits>,
         input: BytesDecodeInput<'_>,

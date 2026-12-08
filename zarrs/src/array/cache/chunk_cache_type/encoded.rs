@@ -1,5 +1,5 @@
 use std::sync::{Arc, Mutex};
-use zarrs_codec::CowBytes;
+use zarrs_codec::{CowBytes, SyncArrayPartialDecoderDecodeIntoExt as _};
 
 #[cfg(feature = "async")]
 use super::SyncPartialDecoderAsAsync;
@@ -17,7 +17,7 @@ use crate::array::{
 };
 #[ambisync::ambisync]
 use zarrs_codec::AsyncArrayPartialDecoderTraits;
-use zarrs_codec::{ArrayBytesTarget, ArrayToBytesCodecTraits};
+use zarrs_codec::{ArrayBytesTarget, ArrayToBytesCodecDecodeIntoExt as _, ArrayToBytesCodecTraits};
 
 impl ChunkCacheType for ChunkCacheTypeEncoded {
     fn size(&self) -> usize {
@@ -140,7 +140,8 @@ fn partial_decode_encoded_into(
     if encoded.is_none() {
         return copy_array_fill_value_into(array, output_target);
     }
-    partial_decoder_over_encoded(array, encoded, chunk_shape, options, resources)?
+    let decoder = partial_decoder_over_encoded(array, encoded, chunk_shape, options, resources)?;
+    decoder
         .partial_decode_into(indexer, output_target, options, resources)
         .map_err(ArrayError::from)
 }

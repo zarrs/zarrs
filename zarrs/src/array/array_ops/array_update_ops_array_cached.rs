@@ -2,7 +2,9 @@ use std::sync::Arc;
 
 use ambisync::ambisync;
 use inherent::inherent;
-use zarrs_codec::{ArrayBytesTarget, CodecError};
+#[ambisync]
+use zarrs_codec::AsyncArrayPartialDecoderDirectDecodeTraits;
+use zarrs_codec::CodecError;
 #[ambisync]
 use zarrs_codec::{
     AsyncArrayPartialDecoderSubchunkingTraits, AsyncArrayPartialDecoderTraits,
@@ -75,16 +77,8 @@ where
             .await
     }
 
-    async fn partial_decode_into(
-        &self,
-        indexer: &dyn Indexer,
-        output_target: &mut ArrayBytesTarget<'_>,
-        options: &CodecOptions,
-        resources: &Resources,
-    ) -> Result<(), CodecError> {
-        self.encoder
-            .partial_decode_into(indexer, output_target, options, resources)
-            .await
+    fn as_direct_decoder(&self) -> Option<&dyn AsyncArrayPartialDecoderDirectDecodeTraits> {
+        self.encoder.as_direct_decoder()
     }
 
     fn supports_partial_decode(&self) -> bool {

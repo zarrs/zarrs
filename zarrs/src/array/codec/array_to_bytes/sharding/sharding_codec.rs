@@ -31,11 +31,11 @@ use crate::array::{
     CodecChainBound, CowBytes, DataType, FillValue, transmute_to_bytes_vec, unravel_index,
 };
 use zarrs_codec::{
-    ArrayBytesTarget, ArrayCodecTraits, ArrayToBytesCodecSubchunkingTraits,
-    ArrayToBytesCodecTraits, BytesDecodeInput, ChunkGridDecoded, ChunkGridDecodedRef,
-    CodecCreateError, CodecError, CodecMetadataOptions, CodecOptions, CodecSpecificOptions,
-    CodecTraits, ComputeResources, PartialDecoderCapability, PartialEncoderCapability,
-    RecommendedConcurrency, Resources, SyncArrayPartialDecoderTraits,
+    ArrayBytesTarget, ArrayCodecTraits, ArrayToBytesCodecDecodeIntoExt as _,
+    ArrayToBytesCodecSubchunkingTraits, ArrayToBytesCodecTraits, BytesDecodeInput,
+    ChunkGridDecoded, ChunkGridDecodedRef, CodecCreateError, CodecError, CodecMetadataOptions,
+    CodecOptions, CodecSpecificOptions, CodecTraits, ComputeResources, PartialDecoderCapability,
+    PartialEncoderCapability, RecommendedConcurrency, Resources, SyncArrayPartialDecoderTraits,
     SyncArrayPartialEncoderTraits, SyncBytesPartialDecoderTraits, SyncBytesPartialEncoderTraits,
     UnboundArrayToBytesCodecTraits, copy_fill_value_into, decode_into_array_bytes_target,
 };
@@ -491,7 +491,7 @@ impl ArrayToBytesCodecTraits for ShardingCodecBound {
                 options,
                 resources,
             )?;
-            // SAFETY: decode_into satisfies the target's output requirements
+            // SAFETY: `ArrayToBytesCodecDecodeIntoExt::decode_into` returned `Ok`, so every element of the target, which covers `buffers`, is initialised
             return Ok(unsafe { buffers.into_array_bytes() });
         }
 
@@ -605,103 +605,8 @@ impl ArrayToBytesCodecTraits for ShardingCodecBound {
         Ok(Some(CowBytes::from(compact_shard)))
     }
 
-    fn decode_into(
-        &self,
-        input: BytesDecodeInput<'_>,
-        shape: &[NonZeroU64],
-        output_target: &mut ArrayBytesTarget<'_>,
-        options: &CodecOptions,
-        resources: &ComputeResources,
-    ) -> Result<(), CodecError> {
-        fn decode_into_shaped(
-            codec: &ShardingCodecBound,
-            encoded_shard: &zarrs_codec::CowBytes<'_>,
-            shape: &[NonZeroU64],
-            output_target: &mut ArrayBytesTarget<'_>,
-            options: CodecOptions,
-            resources: &ComputeResources,
-        ) -> Result<(), CodecError> {
-            let data_type = codec.data_type();
-            let fill_value = &codec.fill_value;
-
-            let chunks_per_shard = calculate_chunks_per_shard(shape, &codec.subchunk_shape)?;
-            let num_chunks = chunks_per_shard
-                .iter()
-                .map(|i| usize::try_from(i.get()).unwrap())
-                .product::<usize>();
-
-            let shard_index = codec.decode_index(
-                encoded_shard,
-                chunks_per_shard.as_slice(),
-                &options,
-                resources,
-            )?;
-
-            // Calc self/internal concurrent limits
-            let (shard_concurrent_limit, resources) = split_compute_resources(
-                resources,
-                &codec.recommended_concurrency(shape)?,
-                &codec
-                    .inner_codecs
-                    .recommended_concurrency(&codec.subchunk_shape)?,
-            );
-
-            let subchunk_grid = subchunk_grid(shape, &codec.subchunk_shape)?;
-            let decode_chunk = |chunk_index: usize| {
-                let chunk_subset = subchunk_subset(&subchunk_grid, chunk_index);
-
-                // SAFETY: subchunks represent disjoint array subsets
-                let mut output_target_subchunk =
-                    unsafe { output_target.subdivide(chunk_subset.clone()) }?;
-
-                if let Some(byte_range) = shard_index.subchunk_range(chunk_index)? {
-                    let encoded_chunk = encoded_shard.clone().slice(byte_range);
-                    codec.inner_codecs.decode_into(
-                        encoded_chunk.into(),
-                        &chunk_subset.chunk_shape().expect("nonempty subchunk"),
-                        &mut output_target_subchunk,
-                        &options,
-                        &resources,
-                    )?;
-                } else {
-                    copy_fill_value_into(data_type, fill_value, &mut output_target_subchunk)?;
-                }
-
-                Ok::<_, CodecError>(())
-            };
-
-            (0..num_chunks)
-                .concurrent_limit(shard_concurrent_limit)
-                .try_for_each(decode_chunk)?;
-
-            Ok(())
-        }
-
-        let encoded_shard = input.into_bytes(options, resources)?;
-        let shard_shape_u64: &[u64] = bytemuck::must_cast_slice(shape);
-        if output_target.shape() == shard_shape_u64 {
-            return decode_into_shaped(
-                self,
-                &encoded_shard,
-                shape,
-                output_target,
-                *options,
-                resources,
-            );
-        }
-        if let Some(mut target) = output_target.reshaped(shard_shape_u64) {
-            return decode_into_shaped(
-                self,
-                &encoded_shard,
-                shape,
-                &mut target,
-                *options,
-                resources,
-            );
-        }
-        // Subchunks are placed by their position in the shard, which needs a target with the shard shape
-        let decoded = self.decode(encoded_shard, shape, options, resources)?;
-        decode_into_array_bytes_target(&decoded, output_target)
+    fn as_direct_decoder(&self) -> Option<&dyn zarrs_codec::ArrayToBytesCodecDirectDecodeTraits> {
+        Some(self)
     }
 
     fn partial_decoder(
@@ -817,6 +722,108 @@ impl ArrayToBytesCodecTraits for ShardingCodecBound {
             }
             BytesRepresentation::UnboundedSize => Ok(BytesRepresentation::UnboundedSize),
         }
+    }
+}
+
+// SAFETY: `decode_into_direct` subdivides a target into the disjoint subchunks of the shard, which cover it, and initialises each with the trusted inner `CodecChainBound` or `copy_fill_value_into`, or copies decoded elements with `decode_into_array_bytes_target`.
+unsafe impl zarrs_codec::ArrayToBytesCodecDirectDecodeTraits for ShardingCodecBound {
+    fn decode_into_direct(
+        &self,
+        input: BytesDecodeInput<'_>,
+        shape: &[NonZeroU64],
+        output_target: &mut ArrayBytesTarget<'_>,
+        options: &CodecOptions,
+        resources: &ComputeResources,
+    ) -> Result<(), CodecError> {
+        fn decode_into_shaped(
+            codec: &ShardingCodecBound,
+            encoded_shard: &zarrs_codec::CowBytes<'_>,
+            shape: &[NonZeroU64],
+            output_target: &mut ArrayBytesTarget<'_>,
+            options: CodecOptions,
+            resources: &ComputeResources,
+        ) -> Result<(), CodecError> {
+            let data_type = codec.data_type();
+            let fill_value = &codec.fill_value;
+
+            let chunks_per_shard = calculate_chunks_per_shard(shape, &codec.subchunk_shape)?;
+            let num_chunks = chunks_per_shard
+                .iter()
+                .map(|i| usize::try_from(i.get()).unwrap())
+                .product::<usize>();
+
+            let shard_index = codec.decode_index(
+                encoded_shard,
+                chunks_per_shard.as_slice(),
+                &options,
+                resources,
+            )?;
+
+            // Calc self/internal concurrent limits
+            let (shard_concurrent_limit, resources) = split_compute_resources(
+                resources,
+                &codec.recommended_concurrency(shape)?,
+                &codec
+                    .inner_codecs
+                    .recommended_concurrency(&codec.subchunk_shape)?,
+            );
+
+            let subchunk_grid = subchunk_grid(shape, &codec.subchunk_shape)?;
+            let decode_chunk = |chunk_index: usize| {
+                let chunk_subset = subchunk_subset(&subchunk_grid, chunk_index);
+
+                // SAFETY: subchunks represent disjoint array subsets
+                let mut output_target_subchunk =
+                    unsafe { output_target.subdivide(chunk_subset.clone()) }?;
+
+                if let Some(byte_range) = shard_index.subchunk_range(chunk_index)? {
+                    let encoded_chunk = encoded_shard.clone().slice(byte_range);
+                    codec.inner_codecs.decode_into(
+                        encoded_chunk.into(),
+                        &chunk_subset.chunk_shape().expect("nonempty subchunk"),
+                        &mut output_target_subchunk,
+                        &options,
+                        &resources,
+                    )?;
+                } else {
+                    copy_fill_value_into(data_type, fill_value, &mut output_target_subchunk)?;
+                }
+
+                Ok::<_, CodecError>(())
+            };
+
+            (0..num_chunks)
+                .concurrent_limit(shard_concurrent_limit)
+                .try_for_each(decode_chunk)?;
+
+            Ok(())
+        }
+
+        let encoded_shard = input.into_bytes(options, resources)?;
+        let shard_shape_u64: &[u64] = bytemuck::must_cast_slice(shape);
+        if output_target.shape() == shard_shape_u64 {
+            return decode_into_shaped(
+                self,
+                &encoded_shard,
+                shape,
+                output_target,
+                *options,
+                resources,
+            );
+        }
+        if let Some(mut target) = output_target.reshaped(shard_shape_u64) {
+            return decode_into_shaped(
+                self,
+                &encoded_shard,
+                shape,
+                &mut target,
+                *options,
+                resources,
+            );
+        }
+        // Subchunks are placed by their position in the shard, which needs a target with the shard shape
+        let decoded = self.decode(encoded_shard, shape, options, resources)?;
+        decode_into_array_bytes_target(&decoded, output_target)
     }
 }
 

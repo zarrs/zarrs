@@ -276,7 +276,7 @@ where
     }
     if let Some(mut buffers) = FixedDecodeBuffers::new(data_type, shape) {
         retrieve_into(&mut buffers.target_in_order(ElementOrder::F)?).await?;
-        // SAFETY: a successful retrieval into a target writes every element, and only 0 or 1 to masks (the `decode_into` contract)
+        // SAFETY: each `retrieve_into` passed here fills the target through `ArrayToBytesCodecDecodeIntoExt::decode_into` on the codec chain, `{Sync,Async}ArrayPartialDecoderDecodeIntoExt::partial_decode_into` or a complete copy, which on success initialise every element, with mask bytes of 0 or 1
         unsafe { from_f_order_buffers(buffers, shape, data_type) }
     } else {
         from_c_order_in_f_order(retrieve_c_order().await?.borrow(), shape, data_type)

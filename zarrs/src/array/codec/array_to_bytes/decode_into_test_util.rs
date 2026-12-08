@@ -4,7 +4,10 @@ use std::num::NonZeroU64;
 use std::sync::Arc;
 
 use unsafe_cell_slice::UnsafeCellSlice;
-use zarrs_codec::{ArrayToBytesCodecTraits, CodecError, CodecOptions, ComputeResources};
+use zarrs_codec::{
+    ArrayToBytesCodecDecodeIntoExt as _, ArrayToBytesCodecTraits, CodecError, CodecOptions,
+    ComputeResources,
+};
 
 use crate::array::{ArrayBytesFixedDisjointView, ArraySubset, CowBytes};
 

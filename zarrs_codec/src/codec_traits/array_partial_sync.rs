@@ -108,36 +108,11 @@ pub trait SyncArrayPartialDecoderTraits:
         resources: &Resources,
     ) -> Result<ArrayBytes<'_>, CodecError>;
 
-    /// Partially decode into a preallocated output.
+    /// Return this decoder as a [`SyncArrayPartialDecoderDirectDecodeTraits`] if it decodes directly into targets.
     ///
-    /// This method is intended for internal use by Array.
-    /// It currently only works for fixed length data types.
-    ///
-    /// The `indexer` shape and dimensionality does not need to match `output_target`, but the number of elements must match.
-    /// Extracted elements from the `indexer` are written as ordered by the indexer.
-    /// For an [`ArraySubset`](zarrs_chunk_grid::ArraySubset), that is C order.
-    ///
-    /// Implementations must satisfy the target's [output requirements](ArrayBytesTarget#output-requirements).
-    ///
-    /// # Errors
-    /// Returns [`CodecError`] if a codec fails or the number of elements in `indexer` does not match the number of elements in `output_target`.
-    fn partial_decode_into(
-        &self,
-        indexer: &dyn Indexer,
-        output_target: &mut ArrayBytesTarget<'_>,
-        options: &CodecOptions,
-        resources: &Resources,
-    ) -> Result<(), CodecError> {
-        if indexer.len() != output_target.num_elements() {
-            return Err(InvalidNumberOfElementsError::new(
-                indexer.len(),
-                output_target.num_elements(),
-            )
-            .into());
-        }
-
-        let decoded_value = self.partial_decode(indexer, options, resources)?;
-        decode_into_array_bytes_target(&decoded_value, output_target)
+    /// Defaults to [`None`], so [`SyncArrayPartialDecoderDecodeIntoExt::partial_decode_into`] decodes with [`partial_decode`](Self::partial_decode) and copies into the target.
+    fn as_direct_decoder(&self) -> Option<&dyn SyncArrayPartialDecoderDirectDecodeTraits> {
+        None
     }
 
     /// Returns whether this decoder supports partial decoding.
@@ -145,6 +120,80 @@ pub trait SyncArrayPartialDecoderTraits:
     /// If this returns `true`, the decoder can efficiently handle partial decoding operations.
     /// If this returns `false`, partial decoding will fall back to a full decode operation.
     fn supports_partial_decode(&self) -> bool;
+}
+
+/// Direct partial decoding into a preallocated target.
+///
+/// Return a decoder from [`SyncArrayPartialDecoderTraits::as_direct_decoder`] to use it.
+/// Decode with [`SyncArrayPartialDecoderDecodeIntoExt::partial_decode_into`], which falls back to [`partial_decode`](SyncArrayPartialDecoderTraits::partial_decode) and a copy for decoders without a direct decoder.
+///
+/// # Safety
+/// Callers may assume that a target is initialised when [`partial_decode_into_direct`](Self::partial_decode_into_direct) succeeds, so an implementation must:
+/// - never write uninitialised values to `output_target`, and write only mask bytes with the representation defined by [`ArrayBytesMask`](crate::ArrayBytesMask);
+/// - initialise every element of `output_target` (the data and every optional mask) before returning `Ok`.
+pub unsafe trait SyncArrayPartialDecoderDirectDecodeTraits:
+    SyncArrayPartialDecoderTraits
+{
+    /// Partially decode into a preallocated output, which may be uninitialised.
+    ///
+    /// It currently only works for fixed length data types.
+    ///
+    /// The `indexer` shape and dimensionality does not need to match `output_target`, but the number of elements must match.
+    /// Extracted elements from the `indexer` are written as ordered by the indexer.
+    /// For an [`ArraySubset`](zarrs_chunk_grid::ArraySubset), that is C order.
+    ///
+    /// # Errors
+    /// Returns [`CodecError`] if a codec or storage operation fails, or the number of elements in `indexer` does not match the number of elements in `output_target`.
+    /// `output_target` may have been partially written.
+    fn partial_decode_into_direct(
+        &self,
+        indexer: &dyn Indexer,
+        output_target: &mut ArrayBytesTarget<'_>,
+        options: &CodecOptions,
+        resources: &Resources,
+    ) -> Result<(), CodecError>;
+}
+
+/// Partial decoding into a preallocated target.
+///
+/// This is implemented for every [`SyncArrayPartialDecoderTraits`] and cannot be overridden, so unsafe code can rely on it.
+pub trait SyncArrayPartialDecoderDecodeIntoExt: SyncArrayPartialDecoderTraits {
+    /// Partially decode `indexer` into `output_target` with [`SyncArrayPartialDecoderDirectDecodeTraits::partial_decode_into_direct`], or with [`partial_decode`](SyncArrayPartialDecoderTraits::partial_decode) and a copy if the decoder has no direct decoder.
+    ///
+    /// Every element of `output_target` is initialised on success.
+    ///
+    /// # Errors
+    /// Returns [`CodecError`] if decoding fails (see [`SyncArrayPartialDecoderDirectDecodeTraits::partial_decode_into_direct`]).
+    fn partial_decode_into(
+        &self,
+        indexer: &dyn Indexer,
+        output_target: &mut ArrayBytesTarget<'_>,
+        options: &CodecOptions,
+        resources: &Resources,
+    ) -> Result<(), CodecError>;
+}
+
+impl<T: SyncArrayPartialDecoderTraits + ?Sized> SyncArrayPartialDecoderDecodeIntoExt for T {
+    fn partial_decode_into(
+        &self,
+        indexer: &dyn Indexer,
+        output_target: &mut ArrayBytesTarget<'_>,
+        options: &CodecOptions,
+        resources: &Resources,
+    ) -> Result<(), CodecError> {
+        if let Some(decoder) = self.as_direct_decoder() {
+            return decoder.partial_decode_into_direct(indexer, output_target, options, resources);
+        }
+        if indexer.len() != output_target.num_elements() {
+            return Err(InvalidNumberOfElementsError::new(
+                indexer.len(),
+                output_target.num_elements(),
+            )
+            .into());
+        }
+        let decoded_value = self.partial_decode(indexer, options, resources)?;
+        decode_into_array_bytes_target(&decoded_value, output_target)
+    }
 }
 
 /// A shared synchronous partial array encoder.

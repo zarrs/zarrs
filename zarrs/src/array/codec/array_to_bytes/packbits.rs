@@ -538,6 +538,7 @@ mod tests {
     use std::mem::MaybeUninit;
     use std::num::NonZeroU64;
     use std::sync::Arc;
+    use zarrs_codec::ArrayToBytesCodecDecodeIntoExt as _;
 
     use num::Integer;
     use zarrs_data_type::FillValue;
