@@ -57,11 +57,11 @@ impl CodecTraits for GDeflateCodec {
         &self,
         _version: ZarrVersion,
         _options: &CodecMetadataOptions,
-    ) -> Option<Configuration> {
+    ) -> Result<Option<Configuration>, CodecCreateError> {
         let configuration = GDeflateCodecConfiguration::V0(GDeflateCodecConfigurationV0 {
             level: self.compression_level,
         });
-        Some(configuration.into())
+        Ok(Some(configuration.into()))
     }
 
     fn partial_decoder_capability(&self) -> PartialDecoderCapability {

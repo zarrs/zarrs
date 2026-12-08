@@ -55,6 +55,7 @@
 //! subchunk grid for a particular chunk.
 
 use std::num::NonZeroU64;
+use std::sync::Arc;
 
 use zarrs_chunk_grid::{ChunkGrid, ChunkGridCreateError};
 use zarrs_codec::{
@@ -273,7 +274,7 @@ fn rectilinear_chunk_grid(
         .iter()
         .map(|edges| ChunkEdgeLengths::encode(edges))
         .collect::<Vec<_>>();
-    Ok(ChunkGrid::new(RectilinearChunkGrid::new(
+    Ok(Arc::new(RectilinearChunkGrid::new(
         array_shape,
         &chunk_shapes,
     )?))
@@ -324,7 +325,7 @@ fn repeated_chunk_grid(
     chunk_shape: &[NonZeroU64],
     repeats: &[u64],
 ) -> Result<Option<ChunkGrid>, ChunkGridCreateError> {
-    let inner_chunk_grid = ChunkGrid::new(RegularChunkGrid::new(
+    let inner_chunk_grid = Arc::new(RegularChunkGrid::new(
         chunk_shape.iter().map(|dim| dim.get()).collect(),
         chunk_shape.to_vec(),
     )?);
@@ -336,7 +337,7 @@ fn repeat_chunk_grid(
     inner_chunk_grid: ChunkGrid,
 ) -> Result<Option<ChunkGrid>, ChunkGridCreateError> {
     match RepeatChunkGrid::new(repeats.to_vec(), inner_chunk_grid) {
-        Ok(chunk_grid) => Ok(Some(ChunkGrid::new(chunk_grid))),
+        Ok(chunk_grid) => Ok(Some(Arc::new(chunk_grid))),
         Err(
             RepeatChunkGridCreateError::ZeroRepeat(_) | RepeatChunkGridCreateError::ShapeOverflow,
         ) => Ok(None),

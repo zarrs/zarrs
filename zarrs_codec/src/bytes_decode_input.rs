@@ -174,8 +174,8 @@ mod tests {
             &self,
             _: ZarrVersion,
             _: &CodecMetadataOptions,
-        ) -> Option<zarrs_metadata::Configuration> {
-            None
+        ) -> Result<Option<zarrs_metadata::Configuration>, CodecCreateError> {
+            Ok(None)
         }
     }
 

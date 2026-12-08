@@ -27,6 +27,7 @@
 //! ```
 
 use std::num::NonZeroU64;
+use std::sync::Arc;
 
 use itertools::izip;
 
@@ -99,7 +100,7 @@ unsafe impl ChunkGridTraits for RegularBoundedChunkGrid {
             metadata.to_typed_configuration()?;
         let chunk_grid =
             RegularBoundedChunkGrid::new(array_shape.clone(), configuration.chunk_shape)?;
-        Ok(ChunkGrid::new(chunk_grid))
+        Ok(Arc::new(chunk_grid))
     }
 
     fn configuration(&self) -> Configuration {

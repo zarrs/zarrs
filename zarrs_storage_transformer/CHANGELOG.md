@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Add the `sync` feature, gating `SyncStorageTransformerTraits`, `StorageTransformerTraits::into_sync` and the synchronous `StorageTransformerChain` methods
 
 ### Changed
+- Replace `StorageTransformerChain::create_metadatas` with `try_metadata`. It returns a `StorageTransformerCreateError` if a transformer has no Zarr V3 name.
 - **Breaking**: Split the storage creation methods of `StorageTransformerTraits` into `SyncStorageTransformerTraits` and `AsyncStorageTransformerTraits`
   - Implementations opt in to each variant via `StorageTransformerTraits::{into_sync,into_async}`; a chain returns `StorageError::Unsupported` for an unsupported variant
   - A sync-only implementation no longer fails to compile when another crate enables the `async` feature

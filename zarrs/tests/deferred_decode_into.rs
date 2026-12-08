@@ -12,8 +12,8 @@ use zarrs::array::{ArraySubset, Endianness, data_type};
 use zarrs_codec::{
     ArrayBytes, ArrayBytesFixedDisjointView, ArrayBytesTarget, ArrayToBytesCodecTraits,
     BytesDecodeInput, BytesRepresentation, BytesToBytesCodecDecodeInto, BytesToBytesCodecTraits,
-    CodecError, CodecMetadataOptions, CodecOptions, CodecSpecificOptions, CodecTraits,
-    ComputeResources, CowBytes, Resources, UnboundArrayToBytesCodecTraits,
+    CodecCreateError, CodecError, CodecMetadataOptions, CodecOptions, CodecSpecificOptions,
+    CodecTraits, ComputeResources, CowBytes, Resources, UnboundArrayToBytesCodecTraits,
 };
 use zarrs_data_type::FillValue;
 use zarrs_metadata::Configuration;
@@ -55,8 +55,12 @@ impl CodecTraits for Producer {
         }
     }
 
-    fn configuration(&self, _: ZarrVersion, _: &CodecMetadataOptions) -> Option<Configuration> {
-        None
+    fn configuration(
+        &self,
+        _: ZarrVersion,
+        _: &CodecMetadataOptions,
+    ) -> Result<Option<Configuration>, CodecCreateError> {
+        Ok(None)
     }
 }
 
@@ -329,8 +333,12 @@ impl CodecTraits for PlacingReceiver {
             partial_encode: false,
         }
     }
-    fn configuration(&self, _: ZarrVersion, _: &CodecMetadataOptions) -> Option<Configuration> {
-        None
+    fn configuration(
+        &self,
+        _: ZarrVersion,
+        _: &CodecMetadataOptions,
+    ) -> Result<Option<Configuration>, CodecCreateError> {
+        Ok(None)
     }
 }
 

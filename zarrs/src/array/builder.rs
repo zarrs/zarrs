@@ -4,21 +4,22 @@ use std::borrow::Cow;
 use std::num::NonZeroU64;
 use std::sync::Arc;
 
-use derive_more::From;
 use zarrs_plugin::ExtensionName;
 
+use super::chunk_grid::chunk_grid_metadata;
 use super::chunk_key_encoding::DefaultChunkKeyEncoding;
 use super::{
     Array, ArrayCreateError, ArrayMetadata, ArrayMetadataV3, ArrayShape, ChunkShape, CodecChain,
     CodecChainBound, DataType, DimensionName, FillValue, StorageTransformerChain,
+    extension_metadata,
 };
 use crate::array::codec::array_to_bytes::sharding::RequireDivisibleSubchunks;
 use crate::array::codec::array_to_bytes::vlen_v2::RequireCompatibleDataType;
-use crate::array::{ArrayMetadataOptions, ChunkGrid};
+use crate::array::{ArrayMetadataOptions, ChunkGrid, ChunkGridExt};
 use crate::config::global_config;
 use crate::node::NodePath;
 use zarrs_chunk_grid::ChunkGridCreateError;
-use zarrs_chunk_key_encoding::ChunkKeyEncoding;
+use zarrs_chunk_key_encoding::{ChunkKeyEncoding, ChunkKeyEncodingCreateError};
 use zarrs_codec::{
     ArrayToBytesCodecTraits, BytesToBytesCodec, CodecOptions, CodecSpecificOptions,
     UnboundArrayToArrayCodec, UnboundArrayToBytesCodec,
@@ -133,10 +134,13 @@ pub struct ArrayBuilder {
     metadata_options: ArrayMetadataOptions,
 }
 
-#[derive(Clone, Debug, From)]
+#[derive(Clone, Debug)]
 enum ArrayBuilderChunkGridMaybe {
     ChunkGrid(ChunkGrid),
-    Metadata(ArrayShape, ArrayBuilderChunkGridMetadata),
+    Metadata(
+        ArrayShape,
+        Result<ArrayBuilderChunkGridMetadata, ChunkGridCreateError>,
+    ),
 }
 
 impl ArrayBuilder {
@@ -150,46 +154,31 @@ impl ArrayBuilder {
         data_type: impl Into<ArrayBuilderDataType>,
         fill_value: impl Into<ArrayBuilderFillValue>,
     ) -> Self {
-        let shape = shape.into();
-        let data_type = data_type.into();
-        let chunk_grid_metadata: ArrayBuilderChunkGridMetadata = chunk_grid_metadata.into();
-        let chunk_grid: ArrayBuilderChunkGridMaybe = (shape, chunk_grid_metadata).into();
-        let fill_value = fill_value.into();
-
-        let (codec_options, metadata_options) = {
-            let config = global_config();
-            (config.codec_options(), config.array_metadata_options())
-        };
-
-        Self {
-            data_type,
-            chunk_grid,
-            chunk_key_encoding: DefaultChunkKeyEncoding::default().into(),
-            fill_value,
-            array_to_array_codecs: Vec::default(),
-            array_to_bytes_codec: None,
-            bytes_to_bytes_codecs: Vec::default(),
-            attributes: serde_json::Map::default(),
-            storage_transformers: StorageTransformerChain::default(),
-            dimension_names: None,
-            additional_fields: AdditionalFieldsV3::default(),
-            subchunk_shape: None,
-            codec_options,
-            codec_specific_options: CodecSpecificOptions::default(),
-            metadata_options,
-        }
+        Self::with_chunk_grid(
+            ArrayBuilderChunkGridMaybe::Metadata(shape.into(), Ok(chunk_grid_metadata.into())),
+            data_type.into(),
+            fill_value.into(),
+        )
     }
 
     /// Create a new array builder with a concrete chunk grid (with an associated array shape).
     pub fn new_with_chunk_grid(
-        chunk_grid: impl Into<ChunkGrid>,
+        chunk_grid: ChunkGrid,
         data_type: impl Into<ArrayBuilderDataType>,
         fill_value: impl Into<ArrayBuilderFillValue>,
     ) -> Self {
-        let data_type = data_type.into();
-        let chunk_grid: ChunkGrid = chunk_grid.into();
-        let chunk_grid: ArrayBuilderChunkGridMaybe = chunk_grid.into();
-        let fill_value = fill_value.into();
+        Self::with_chunk_grid(
+            ArrayBuilderChunkGridMaybe::ChunkGrid(chunk_grid),
+            data_type.into(),
+            fill_value.into(),
+        )
+    }
+
+    fn with_chunk_grid(
+        chunk_grid: ArrayBuilderChunkGridMaybe,
+        data_type: ArrayBuilderDataType,
+        fill_value: ArrayBuilderFillValue,
+    ) -> Self {
         let (codec_options, metadata_options) = {
             let config = global_config();
             (config.codec_options(), config.array_metadata_options())
@@ -198,7 +187,7 @@ impl ArrayBuilder {
         Self {
             data_type,
             chunk_grid,
-            chunk_key_encoding: DefaultChunkKeyEncoding::default().into(),
+            chunk_key_encoding: Arc::new(DefaultChunkKeyEncoding::default()),
             fill_value,
             array_to_array_codecs: Vec::default(),
             array_to_bytes_codec: None,
@@ -218,13 +207,14 @@ impl ArrayBuilder {
     ///
     /// Building fails if the array has a codec configuration that is read for backwards compatibility but not created.
     /// For example, the `vlen-bytes` codec with the `string` data type, or subchunk shapes that do not evenly divide the shard shape.
+    /// Building also fails if the existing chunk grid or chunk key encoding cannot produce metadata.
     #[must_use]
     pub fn from_array<T: ?Sized>(array: &Array<T>) -> Self {
-        let mut builder = Self::new(
-            array.shape().to_vec(),
-            array.chunk_grid().metadata(),
-            array.data_type().clone(),
-            array.fill_value_metadata(),
+        let chunk_grid_metadata = chunk_grid_metadata(array.chunk_grid().as_ref()).map(Into::into);
+        let mut builder = Self::with_chunk_grid(
+            ArrayBuilderChunkGridMaybe::Metadata(array.shape().to_vec(), chunk_grid_metadata),
+            array.data_type().clone().into(),
+            array.fill_value_metadata().into(),
         );
         let additional_fields = match array.metadata() {
             ArrayMetadata::V2(_metadata) => AdditionalFieldsV3::default(),
@@ -246,17 +236,19 @@ impl ArrayBuilder {
     }
 
     /// Set the shape.
+    ///
+    /// Building fails if a concrete chunk grid cannot produce metadata for use with the new shape.
     pub fn shape(&mut self, shape: impl Into<ArrayShape>) -> &mut Self {
         let shape = shape.into();
-        let chunk_grid_metadata = match &self.chunk_grid {
+        match &mut self.chunk_grid {
             ArrayBuilderChunkGridMaybe::ChunkGrid(chunk_grid) => {
-                ArrayBuilderChunkGridMetadata::from(chunk_grid.metadata())
+                let metadata = chunk_grid_metadata(chunk_grid.as_ref()).map(Into::into);
+                self.chunk_grid = ArrayBuilderChunkGridMaybe::Metadata(shape, metadata);
             }
-            ArrayBuilderChunkGridMaybe::Metadata(_array_shape, chunk_grid_metadata) => {
-                chunk_grid_metadata.clone()
+            ArrayBuilderChunkGridMaybe::Metadata(array_shape, _) => {
+                *array_shape = shape;
             }
-        };
-        self.chunk_grid = (shape, chunk_grid_metadata).into();
+        }
         self
     }
 
@@ -276,14 +268,16 @@ impl ArrayBuilder {
             ArrayBuilderChunkGridMaybe::Metadata(array_shape, _chunk_grid_metadata) => array_shape,
         };
         let chunk_grid_metadata = chunk_grid_metadata.into();
-        self.chunk_grid = (array_shape.to_vec(), chunk_grid_metadata).into();
+        self.chunk_grid =
+            ArrayBuilderChunkGridMaybe::Metadata(array_shape.to_vec(), Ok(chunk_grid_metadata));
         self
     }
 
-    /// Set the chunk grid. This may also change the array shape.
-    pub fn chunk_grid(&mut self, chunk_grid: impl Into<ChunkGrid>) -> &mut Self {
-        let chunk_grid: ChunkGrid = chunk_grid.into();
-        self.chunk_grid = chunk_grid.into();
+    /// Set the chunk grid.
+    ///
+    /// This may also change the array shape.
+    pub fn chunk_grid(&mut self, chunk_grid: ChunkGrid) -> &mut Self {
+        self.chunk_grid = ArrayBuilderChunkGridMaybe::ChunkGrid(chunk_grid);
         self
     }
 
@@ -296,11 +290,9 @@ impl ArrayBuilder {
     /// Set the chunk key encoding.
     ///
     /// If left unmodified, the array will use `default` chunk key encoding with the `/` chunk key separator.
-    pub fn chunk_key_encoding(
-        &mut self,
-        chunk_key_encoding: impl Into<ChunkKeyEncoding>,
-    ) -> &mut Self {
-        self.chunk_key_encoding = chunk_key_encoding.into();
+    /// Building fails if the encoding cannot produce metadata.
+    pub fn chunk_key_encoding(&mut self, chunk_key_encoding: ChunkKeyEncoding) -> &mut Self {
+        self.chunk_key_encoding = chunk_key_encoding;
         self
     }
 
@@ -311,7 +303,7 @@ impl ArrayBuilder {
         &mut self,
         separator: ChunkKeySeparator,
     ) -> &mut Self {
-        self.chunk_key_encoding = DefaultChunkKeyEncoding::new(separator).into();
+        self.chunk_key_encoding = Arc::new(DefaultChunkKeyEncoding::new(separator));
         self
     }
 
@@ -482,11 +474,14 @@ impl ArrayBuilder {
         fill_value: FillValue,
         codec_chain: &CodecChain,
     ) -> Result<ArrayMetadataV3, ArrayCreateError> {
+        let resolved_chunk_grid;
         let chunk_grid = match &self.chunk_grid {
-            ArrayBuilderChunkGridMaybe::ChunkGrid(chunk_grid) => chunk_grid.clone(),
+            ArrayBuilderChunkGridMaybe::ChunkGrid(chunk_grid) => chunk_grid,
             ArrayBuilderChunkGridMaybe::Metadata(array_shape, metadata) => {
-                ChunkGrid::from_metadata(&metadata.to_metadata()?, array_shape)
-                    .map_err(ArrayCreateError::ChunkGridCreateError)?
+                let metadata = metadata.as_ref().map_err(Clone::clone)?;
+                resolved_chunk_grid =
+                    ChunkGrid::from_metadata(&metadata.to_metadata()?, array_shape)?;
+                &resolved_chunk_grid
             }
         };
         if let Some(dimension_names) = &self.dimension_names
@@ -502,16 +497,12 @@ impl ArrayBuilder {
         let data_type_name = data_type
             .name_v3()
             .map_or_else(String::new, Cow::into_owned);
-        let data_type_configuration = data_type.configuration_v3();
-        let data_type_metadata = if data_type_configuration.is_empty() {
-            MetadataV3::new(data_type_name.clone())
-        } else {
-            MetadataV3::new_with_configuration(data_type_name.clone(), data_type_configuration)
-        };
+        let data_type_metadata =
+            extension_metadata(data_type_name.clone(), data_type.configuration_v3());
 
         Ok(ArrayMetadataV3::new(
             chunk_grid.array_shape().to_vec(),
-            chunk_grid.metadata(),
+            chunk_grid_metadata(chunk_grid.as_ref())?,
             data_type_metadata,
             data_type.metadata_fill_value(&fill_value).map_err(|_| {
                 ArrayCreateError::InvalidFillValue {
@@ -519,13 +510,29 @@ impl ArrayBuilder {
                     fill_value,
                 }
             })?,
-            codec_chain.create_metadatas(self.metadata_options.codec_metadata_options()),
+            codec_chain.try_metadata(self.metadata_options.codec_metadata_options())?,
         )
         .with_attributes(self.attributes.clone())
         .with_additional_fields(self.additional_fields.clone())
-        .with_chunk_key_encoding(self.chunk_key_encoding.metadata())
+        .with_chunk_key_encoding(self.chunk_key_encoding_metadata()?)
         .with_dimension_names(self.dimension_names.clone())
-        .with_storage_transformers(self.storage_transformers.create_metadatas()))
+        .with_storage_transformers(
+            self.storage_transformers
+                .try_metadata()
+                .map_err(ArrayCreateError::StorageTransformersCreateError)?,
+        ))
+    }
+
+    fn chunk_key_encoding_metadata(&self) -> Result<MetadataV3, ArrayCreateError> {
+        let name = self.chunk_key_encoding.name_v3().ok_or_else(|| {
+            ArrayCreateError::ChunkKeyEncodingCreateError(ChunkKeyEncodingCreateError::other(
+                "chunk key encoding has no Zarr V3 name",
+            ))
+        })?;
+        Ok(extension_metadata(
+            name.into_owned(),
+            self.chunk_key_encoding.configuration(),
+        ))
     }
 
     /// Build the fill value for a data type from the builder state.
@@ -681,11 +688,14 @@ mod tests {
     use zarrs_data_type::FillValue;
 
     use super::*;
-    use crate::array::chunk_grid::RegularChunkGrid;
+    use crate::array::chunk_grid::repeat::RepeatChunkGrid;
+    use crate::array::chunk_grid::{RegularBoundedChunkGrid, RegularChunkGrid};
     use crate::array::chunk_key_encoding::V2ChunkKeyEncoding;
     use crate::array::codec::ShardingCodecBound;
     use crate::array::{CodecChainBound, data_type};
-    use zarrs_chunk_grid::ChunkGridCreateError;
+    use zarrs_chunk_grid::{
+        ChunkGridCreateError, ChunkGridRuntimePlugin, register_chunk_grid, unregister_chunk_grid,
+    };
     use zarrs_metadata::FillValueMetadata;
     use zarrs_metadata::v3::MetadataV3;
     use zarrs_metadata_ext::chunk_grid::regular::RegularChunkGridConfiguration;
@@ -763,7 +773,6 @@ mod tests {
         // Coverage
         builder.shape(vec![8, 8]);
         builder.data_type(data_type::int8());
-        // builder.chunk_grid(vec![2, 2].try_into().unwrap());
         builder.chunk_grid_metadata([2, 2]);
         builder.fill_value(0i8);
 
@@ -778,7 +787,7 @@ mod tests {
         additional_fields.insert("key".to_string(), additional_field.into());
         builder.additional_fields(additional_fields.clone());
 
-        builder.chunk_key_encoding(V2ChunkKeyEncoding::new_dot());
+        builder.chunk_key_encoding(Arc::new(V2ChunkKeyEncoding::new_dot()));
         builder.chunk_key_encoding_default_separator(ChunkKeySeparator::Dot); // overrides previous
         let log_writer = Arc::new(std::sync::Mutex::new(std::io::stdout()));
 
@@ -991,26 +1000,88 @@ mod tests {
         .build_metadata()
         .unwrap();
 
-        ArrayBuilder::new_with_chunk_grid(
-            RegularChunkGrid::new(vec![8, 8], vec![NonZeroU64::new(2).unwrap(); 2]).unwrap(),
-            data_type::int8(),
-            0i8,
-        )
-        .build_metadata()
-        .unwrap();
-        let chunk_grid = Arc::new(
-            RegularChunkGrid::new(vec![4, 4], vec![NonZeroU64::new(2).unwrap(); 2]).unwrap(),
+        let shared_grid = Arc::new(RegularChunkGrid::new(vec![4, 4], vec![nz2; 2]).unwrap());
+        let mut builder =
+            ArrayBuilder::new_with_chunk_grid(shared_grid.clone(), data_type::int8(), 0i8);
+        assert_eq!(builder.build_metadata().unwrap().shape, [4, 4]);
+        let grid = ChunkGrid::new(RegularChunkGrid::new(vec![8, 8], vec![nz2; 2]).unwrap());
+        assert_eq!(
+            builder
+                .chunk_grid(grid.clone())
+                .build_metadata()
+                .unwrap()
+                .shape,
+            [8, 8]
         );
-        ArrayBuilder::new_with_chunk_grid(chunk_grid, data_type::int8(), 0i8)
+        let mut builder = ArrayBuilder::new_with_chunk_grid(grid, data_type::int8(), 0i8);
+        assert_eq!(builder.build_metadata().unwrap().shape, [8, 8]);
+        assert_eq!(
+            builder
+                .chunk_grid(shared_grid)
+                .build_metadata()
+                .unwrap()
+                .shape,
+            [4, 4]
+        );
+    }
+
+    #[test]
+    fn array_builder_unnamed_chunk_grid() {
+        let inner_grid = Arc::new(
+            RegularBoundedChunkGrid::new(vec![4], vec![NonZeroU64::new(2).unwrap()]).unwrap(),
+        );
+        let grid: ChunkGrid = Arc::new(RepeatChunkGrid::new(vec![2], inner_grid).unwrap());
+        let assert_grid_error = |err| {
+            assert!(matches!(
+                err,
+                ArrayCreateError::ChunkGridCreateError(ChunkGridCreateError::Other(ref message))
+                    if message.contains("no Zarr V3 name")
+            ));
+        };
+        let store = Arc::new(MemoryStore::new());
+        let mut builder = ArrayBuilder::new_with_chunk_grid(grid.clone(), data_type::uint8(), 0u8);
+        assert_grid_error(builder.build_metadata().unwrap_err());
+        builder.shape([12]).shape([16]);
+        assert_grid_error(builder.build_metadata().unwrap_err());
+        assert_grid_error(builder.build(store.clone(), "/").unwrap_err());
+        assert_eq!(
+            builder
+                .chunk_grid_metadata([2])
+                .build_metadata()
+                .unwrap()
+                .shape,
+            [16]
+        );
+
+        // A runtime plugin can open an array whose grid has no serialization name.
+        let name = "test_unnamed_chunk_grid";
+        let mut metadata = ArrayBuilder::new([8], [2], data_type::uint8(), 0u8)
             .build_metadata()
             .unwrap();
-        ArrayBuilder::new_with_chunk_grid(
-            RegularChunkGrid::new(vec![8, 8], vec![NonZeroU64::new(2).unwrap(); 2]).unwrap(),
-            data_type::int8(),
-            0i8,
-        )
-        .build_metadata()
-        .unwrap();
+        metadata.chunk_grid = MetadataV3::new(name);
+        let handle = register_chunk_grid(ChunkGridRuntimePlugin::new(
+            move |candidate| candidate == name,
+            move |_, _| Ok(grid.clone()),
+        ));
+        let array = Array::new_with_metadata(store.clone(), "/", ArrayMetadata::V3(metadata));
+        assert!(unregister_chunk_grid(&handle));
+        let mut array = array.unwrap();
+
+        let metadata = array.metadata().clone();
+        assert_grid_error(array.set_shape(vec![12]).unwrap_err());
+        assert_eq!(array.shape(), &[8]);
+        assert_eq!(array.metadata(), &metadata);
+        let mut builder = ArrayBuilder::from_array(&array);
+        assert_grid_error(builder.build_metadata().unwrap_err());
+        assert_grid_error(builder.build(store, "/").unwrap_err());
+        assert_eq!(
+            builder
+                .chunk_grid_metadata([2])
+                .build_metadata()
+                .unwrap()
+                .shape,
+            [8]
+        );
     }
 
     #[test]

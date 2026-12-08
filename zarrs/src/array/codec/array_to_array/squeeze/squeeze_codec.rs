@@ -83,9 +83,9 @@ impl CodecTraits for SqueezeCodec {
         &self,
         _version: ZarrVersion,
         _options: &CodecMetadataOptions,
-    ) -> Option<Configuration> {
+    ) -> Result<Option<Configuration>, CodecCreateError> {
         let configuration = SqueezeCodecConfiguration::V0(SqueezeCodecConfigurationV0 {});
-        Some(configuration.into())
+        Ok(Some(configuration.into()))
     }
 
     fn partial_decoder_capability(&self) -> PartialDecoderCapability {
@@ -187,7 +187,7 @@ impl zarrs_codec::ArrayToArrayCodecGeometryTraits for SqueezeCodecBound {
             chunk_shapes
         };
 
-        Ok(ChunkGridEncoded::Array(ChunkGrid::new(
+        Ok(ChunkGridEncoded::Array(Arc::new(
             RectilinearChunkGrid::new(array_shape, &chunk_shapes)?,
         )))
     }
@@ -423,7 +423,7 @@ fn unsqueeze_subchunk_grid(
             }
         })
         .collect::<Result<Vec<_>, ChunkGridCreateError>>()?;
-    Ok(ChunkGrid::new(RectilinearChunkGrid::new(
+    Ok(Arc::new(RectilinearChunkGrid::new(
         array_shape,
         &chunk_shapes,
     )?))

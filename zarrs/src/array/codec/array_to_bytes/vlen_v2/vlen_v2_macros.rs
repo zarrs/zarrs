@@ -102,7 +102,7 @@ macro_rules! vlen_v2_codec {
                 &self,
                 version: zarrs_plugin::ZarrVersion,
                 options: &CodecMetadataOptions,
-            ) -> Option<Configuration> {
+            ) -> Result<Option<Configuration>, CodecCreateError> {
                 self.inner.configuration(version, options)
             }
 

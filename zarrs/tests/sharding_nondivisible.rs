@@ -38,7 +38,7 @@ fn build_from_metadata<TStorage: ?Sized>(
 }
 
 fn build_array(
-    chunk_grid: impl Into<ChunkGrid>,
+    chunk_grid: ChunkGrid,
     subchunk_shape: Vec<u64>,
 ) -> Result<Array<MemoryStore>, Box<dyn std::error::Error>> {
     let store = Arc::new(MemoryStore::default());
@@ -50,7 +50,10 @@ fn build_array(
 #[test]
 #[allow(clippy::single_range_in_vec_init)]
 fn sharding_nondivisible_subchunk_grid_regular() -> Result<(), Box<dyn std::error::Error>> {
-    let array = build_array(RegularChunkGrid::new(vec![10], vec![nz(5)])?, vec![3])?;
+    let array = build_array(
+        Arc::new(RegularChunkGrid::new(vec![10], vec![nz(5)])?),
+        vec![3],
+    )?;
 
     let subchunk_grid = array.subchunk_grid().as_chunk_grid().unwrap();
     // The subchunk grid has varying edge lengths
@@ -72,13 +75,13 @@ fn sharding_nondivisible_subchunk_grid_regular() -> Result<(), Box<dyn std::erro
 #[allow(clippy::single_range_in_vec_init)]
 fn sharding_nondivisible_subchunk_grid_rectilinear() -> Result<(), Box<dyn std::error::Error>> {
     let array = build_array(
-        RectilinearChunkGrid::new(
+        Arc::new(RectilinearChunkGrid::new(
             vec![15],
             &[ChunkEdgeLengths::Varying(vec![
                 RunLengthElement::Single(nz(6)),
                 RunLengthElement::Single(nz(9)),
             ])],
-        )?,
+        )?),
         vec![4],
     )?;
 

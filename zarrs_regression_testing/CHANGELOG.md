@@ -16,6 +16,7 @@ This crate is not published. Releases are `zarrs_regression_testing-vX.Y.Z` tags
 - Update `zarrs` with optional `jiff` 1.0.0 support
 
 ### Fixed
+- Report errors generating codec configurations as case errors
 - Report fill-buffer size errors from the current `zarrs` reader as case errors
 
 ### Added

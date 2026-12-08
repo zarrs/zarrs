@@ -49,6 +49,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Codecs: `cast_value`, `numcodecs.packbits` (V2: `packbits`)
 
 ### Arrays
+- **Breaking change.** `ChunkGrid` is an `Arc<dyn ChunkGridTraits>` alias. Import `zarrs::array::ChunkGridExt` to call `ChunkGrid::new(grid)` and `ChunkGrid::from_metadata`.
+  - Use `ExtensionName::name_v3()` and `ChunkGridTraits::configuration()` to read the components previously returned by `metadata()`.
+  - `ArrayBuilder::{new_with_chunk_grid,chunk_grid}` take `ChunkGrid` directly. Pass an existing `Arc<ConcreteGrid>` or wrap a concrete grid with `Arc::new(grid)`.
+  - `ArrayMutOps::set_shape` returns a chunk grid creation error for an unnamed grid. `ArrayBuilder::{shape,from_array}` defer that error until `build` or `build_metadata`.
+- **Breaking change.** `ChunkKeyEncoding` is an `Arc<dyn ChunkKeyEncodingTraits>` alias. Import `zarrs::array::ChunkKeyEncodingExt` to call `ChunkKeyEncoding::new(encoding)` and `ChunkKeyEncoding::from_metadata`.
+  - Use `ExtensionName::name_v3()` and `ChunkKeyEncodingTraits::configuration()` to read the components previously returned by `metadata()`.
+  - `ArrayBuilder::chunk_key_encoding` takes `ChunkKeyEncoding` directly. Pass an existing `Arc<ConcreteEncoding>` or wrap a concrete encoding with `Arc::new(encoding)`.
+  - Building an array or its metadata returns a chunk key encoding creation error if the encoding has no Zarr V3 name.
 - **Breaking**: Pass `Resources` per array and chunk-cache operation instead of setting the compute target in `CodecOptions` or `Config`
   - `chunk_concurrent_minimum` is private array state initialized from `Config`; `concurrency_chunks_and_codec` takes the minimum directly instead of `CodecOptions`
 - **Breaking**: Add operation traits decoupling array methods from the `Array` type: `ArrayOps`, `ArrayMutOps`, `{Sync,Async}ArrayReadOps`, `{Sync,Async}ArrayWriteOps`, and `{Sync,Async}ArrayUpdateOps`
@@ -171,6 +179,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fix `Hierarchy::tree` indentation of node names containing `\` on Windows
 
 ### Codecs
+- **Breaking change.** Codec configuration methods return `Result<Option<Configuration>, CodecCreateError>` so nested codecs can propagate metadata errors. Replace `CodecChain::create_metadatas` with `try_metadata`.
 - Expose `CodecChain` and `CodecChainBound` from `zarrs_codec`, retaining the existing `zarrs` re-exports
 
 `zarrs_codec` 0.2.1 → 0.3.0 (**Breaking**): `Sync`-prefixed sync partial codec traits and dual `ByteIntervalPartialDecoder<T>`; per-operation resources and deferred decoding; codecs bind to a data type and fill value at array creation; owned, subdividable, strided decode targets; `CowBytes` bytes; subchunk-grid traits replace partial decode granularity; `u32`/`u64` `ArrayBytesOffsets`; `ArrayBytesMask` guarantees optional masks are 0 or 1
@@ -344,6 +353,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Encode chunk store keys directly with `ChunkKeyEncodingTraits::encode_into` in one allocation, rather than allocating per index and growing the key
 
 ### Storage
+- **Breaking change.** Replace `StorageTransformerChain::create_metadatas` with `try_metadata`. Building an array or its metadata returns a creation error for a storage transformer without a Zarr V3 name.
 
 - `zarrs_storage` 0.4.5 → 0.5.0 (**Breaking**): `Sync`-prefixed sync storage traits/aliases, `MemoryStore` supports both sync and async (removing `AsyncMemoryStore`), `set`/`set_partial` take `CowBytes`, `MaybeSend`/`MaybeSync` re-exported from `maybe_send_sync`, async traits implemented with `#[maybe_send_sync::async_trait]`, byte ranges extracted to `zarrs_byte_range` (re-exported as `zarrs_storage::byte_range`), `NodeName`/`NodePath` moved from `zarrs`, size-query metrics. Implementations must provide `flush`. Built-in filesystem atomic writes replace `AtomicWriteStorageAdapter` and `AtomicRenameStorageTraits`. [Storage changelog](zarrs_storage/CHANGELOG.md)
 - `zarrs_filesystem` 0.3.14 → 0.4.0 (**Breaking**): rename `FilesystemStore` to `SyncFilesystemStore` (with `FilesystemStore` alias), no per-key serialisation, byte-range fixes. Whole-value writes are atomic by default, and the default `WriteSync::Deferred` leaves synchronisation to `flush`. [Filesystem changelog](zarrs_filesystem/CHANGELOG.md)

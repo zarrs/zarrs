@@ -180,10 +180,7 @@ impl<T: AsyncBytesPartialDecoderTraits + ?Sized + 'static> AsyncArrayPartialDeco
         _options: &CodecOptions,
         _resources: &Resources,
     ) -> Result<Vec<Option<ChunkGrid>>, CodecError> {
-        nested_local_subchunk_grids(
-            ChunkGrid::new(self.subchunk_grid.clone()),
-            &self.inner_codecs,
-        )
+        nested_local_subchunk_grids(Arc::new(self.subchunk_grid.clone()), &self.inner_codecs)
     }
 }
 

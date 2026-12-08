@@ -23,8 +23,6 @@ pub mod iterators;
 
 use std::sync::{Arc, LazyLock};
 
-use derive_more::{Deref, From};
-
 pub use zarrs_metadata::{ArrayShape, ChunkShape};
 
 /// An ND index to an element in an array or chunk.
@@ -49,7 +47,7 @@ use zarrs_metadata::Configuration;
 use zarrs_metadata::v3::MetadataV3;
 use zarrs_plugin::{
     ExtensionAliases, ExtensionName, MaybeSend, MaybeSync, Plugin2, RuntimePlugin2,
-    RuntimeRegistry, ZarrVersion, ZarrVersion3,
+    RuntimeRegistry, ZarrVersion3,
 };
 
 // Note: Chunk grids are V3-only, so the version parameter is not needed in match functions
@@ -139,28 +137,10 @@ impl From<String> for ChunkGridCreateError {
     }
 }
 
-/// A chunk grid implementing [`ChunkGridTraits`].
-#[derive(Debug, Clone, Deref, From)]
-pub struct ChunkGrid(Arc<dyn ChunkGridTraits>);
-
-impl<T: ChunkGridTraits + 'static> From<T> for ChunkGrid {
-    fn from(chunk_grid: T) -> Self {
-        let chunk_grid: Arc<dyn ChunkGridTraits> = Arc::new(chunk_grid);
-        Self(chunk_grid)
-    }
-}
-
-impl<T: ChunkGridTraits + 'static> From<Arc<T>> for ChunkGrid {
-    fn from(chunk_grid: Arc<T>) -> Self {
-        Self(chunk_grid)
-    }
-}
-
-impl ExtensionName for ChunkGrid {
-    fn name(&self, version: ZarrVersion) -> Option<std::borrow::Cow<'static, str>> {
-        self.0.name(version)
-    }
-}
+/// A shared chunk grid implementing [`ChunkGridTraits`].
+///
+/// Import [`ChunkGridExt`] to construct a grid.
+pub type ChunkGrid = Arc<dyn ChunkGridTraits>;
 
 /// A chunk grid plugin.
 #[derive(derive_more::Deref)]
@@ -205,36 +185,30 @@ pub fn unregister_chunk_grid(handle: &ChunkGridRuntimeRegistryHandle) -> bool {
     CHUNK_GRID_RUNTIME_REGISTRY.unregister(handle)
 }
 
-impl ChunkGrid {
-    /// Create a chunk grid.
-    pub fn new<T: ChunkGridTraits + 'static>(chunk_grid: T) -> Self {
-        let chunk_grid: Arc<dyn ChunkGridTraits> = Arc::new(chunk_grid);
-        chunk_grid.into()
-    }
-
-    /// Create the metadata for the chunk grid.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the chunk grid has no name for V3.
-    // TODO: Remove this method
+/// Construction methods for [`ChunkGrid`].
+pub trait ChunkGridExt: Sized {
+    /// Wrap a concrete chunk grid in a shared handle.
     #[must_use]
-    pub fn metadata(&self) -> MetadataV3 {
-        let name = self.name_v3().expect("chunk grid must have a V3 name");
-        let configuration = self.configuration();
-        if configuration.is_empty() {
-            MetadataV3::new(name.into_owned())
-        } else {
-            MetadataV3::new_with_configuration(name.into_owned(), configuration)
-        }
-    }
+    fn new<T: ChunkGridTraits + 'static>(chunk_grid: T) -> Self;
 
     /// Create a chunk grid from metadata and an array shape.
     ///
-    /// # Errors
+    /// Runtime-registered plugins take precedence over compile-time registered plugins.
     ///
+    /// # Errors
     /// Returns a [`ChunkGridCreateError`] if the metadata is invalid or not associated with a registered chunk grid plugin.
-    pub fn from_metadata(
+    fn from_metadata(
+        metadata: &MetadataV3,
+        array_shape: &[u64],
+    ) -> Result<Self, ChunkGridCreateError>;
+}
+
+impl ChunkGridExt for ChunkGrid {
+    fn new<T: ChunkGridTraits + 'static>(chunk_grid: T) -> Self {
+        Arc::new(chunk_grid)
+    }
+
+    fn from_metadata(
         metadata: &MetadataV3,
         array_shape: &[u64],
     ) -> Result<Self, ChunkGridCreateError> {

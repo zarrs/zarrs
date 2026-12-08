@@ -339,19 +339,19 @@ unsafe impl ChunkGridTraits for RepeatChunkGrid {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
     use crate::array::chunk_grid::{RegularBoundedChunkGrid, RegularChunkGrid};
     use crate::array::{ArraySubset, ChunkGridTraits};
     use zarrs_plugin::ExtensionName;
 
     fn regular_grid(shape: ArrayShape, chunk_shape: ChunkShape) -> ChunkGrid {
-        RegularChunkGrid::new(shape, chunk_shape).unwrap().into()
+        Arc::new(RegularChunkGrid::new(shape, chunk_shape).unwrap())
     }
 
     fn regular_bounded_grid(shape: ArrayShape, chunk_shape: ChunkShape) -> ChunkGrid {
-        RegularBoundedChunkGrid::new(shape, chunk_shape)
-            .unwrap()
-            .into()
+        Arc::new(RegularBoundedChunkGrid::new(shape, chunk_shape).unwrap())
     }
 
     fn nz(value: u64) -> NonZeroU64 {

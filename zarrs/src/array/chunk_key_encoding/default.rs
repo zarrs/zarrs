@@ -1,5 +1,7 @@
 //! The `default` chunk key encoding.
 
+use std::sync::Arc;
+
 use zarrs_chunk_key_encoding::{
     ChunkKeyEncoding, ChunkKeyEncodingCreateError, ChunkKeyEncodingError, ChunkKeyEncodingPlugin,
     ChunkKeyEncodingTraits,
@@ -65,7 +67,7 @@ impl ChunkKeyEncodingTraits for DefaultChunkKeyEncoding {
         let configuration: DefaultChunkKeyEncodingConfiguration =
             metadata.to_typed_configuration()?;
         let default = DefaultChunkKeyEncoding::new(configuration.separator);
-        Ok(default.into())
+        Ok(Arc::new(default))
     }
 
     fn configuration(&self) -> Configuration {
@@ -103,7 +105,7 @@ mod tests {
 
     #[test]
     fn slash_nd() {
-        let chunk_key_encoding: ChunkKeyEncoding = DefaultChunkKeyEncoding::new_slash().into();
+        let chunk_key_encoding: ChunkKeyEncoding = Arc::new(DefaultChunkKeyEncoding::new_slash());
         let key = data_key(
             &NodePath::root(),
             &chunk_key_encoding.encode(&[1, 23, 45]).unwrap(),
@@ -114,7 +116,7 @@ mod tests {
 
     #[test]
     fn dot_nd() {
-        let chunk_key_encoding: ChunkKeyEncoding = DefaultChunkKeyEncoding::new_dot().into();
+        let chunk_key_encoding: ChunkKeyEncoding = Arc::new(DefaultChunkKeyEncoding::new_dot());
         let key = data_key(
             &NodePath::root(),
             &chunk_key_encoding.encode(&[1, 23, 45]).unwrap(),
@@ -125,14 +127,14 @@ mod tests {
 
     #[test]
     fn slash_scalar() {
-        let chunk_key_encoding: ChunkKeyEncoding = DefaultChunkKeyEncoding::new_slash().into();
+        let chunk_key_encoding: ChunkKeyEncoding = Arc::new(DefaultChunkKeyEncoding::new_slash());
         let key = data_key(&NodePath::root(), &chunk_key_encoding.encode(&[]).unwrap()).unwrap();
         assert_eq!(key, StoreKey::new("c").unwrap());
     }
 
     #[test]
     fn dot_scalar() {
-        let chunk_key_encoding: ChunkKeyEncoding = DefaultChunkKeyEncoding::new_dot().into();
+        let chunk_key_encoding: ChunkKeyEncoding = Arc::new(DefaultChunkKeyEncoding::new_dot());
         let key = data_key(&NodePath::root(), &chunk_key_encoding.encode(&[]).unwrap()).unwrap();
         assert_eq!(key, StoreKey::new("c").unwrap());
     }

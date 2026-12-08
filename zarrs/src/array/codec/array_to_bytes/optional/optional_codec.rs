@@ -265,12 +265,12 @@ impl CodecTraits for OptionalCodec {
         &self,
         _version: ZarrVersion,
         options: &CodecMetadataOptions,
-    ) -> Option<Configuration> {
+    ) -> Result<Option<Configuration>, CodecCreateError> {
         let configuration = OptionalCodecConfiguration::V1(OptionalCodecConfigurationV1 {
-            mask_codecs: self.mask_codecs.create_metadatas(options),
-            data_codecs: self.data_codecs.create_metadatas(options),
+            mask_codecs: self.mask_codecs.try_metadata(options)?,
+            data_codecs: self.data_codecs.try_metadata(options)?,
         });
-        Some(configuration.into())
+        Ok(Some(configuration.into()))
     }
 
     fn partial_decoder_capability(&self) -> PartialDecoderCapability {
@@ -606,7 +606,9 @@ mod tests {
         )
         .unwrap();
         let codec = OptionalCodec::new_with_configuration(&codec_configuration).unwrap();
-        let configuration = codec.configuration_v3(&CodecMetadataOptions::default());
+        let configuration = codec
+            .configuration_v3(&CodecMetadataOptions::default())
+            .unwrap();
         assert!(configuration.is_some());
     }
 

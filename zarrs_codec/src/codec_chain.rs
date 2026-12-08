@@ -4,7 +4,7 @@ use std::num::NonZeroU64;
 use std::sync::Arc;
 
 use zarrs_chunk_grid::ChunkGridCreateError;
-use zarrs_plugin::{ExtensionName, ZarrVersion};
+use zarrs_plugin::ZarrVersion;
 
 mod array_partial_decoder_cache;
 mod bytes_partial_decoder_cache;
@@ -250,43 +250,37 @@ impl CodecChain {
         )
     }
 
-    /// Create codec chain metadata.
+    /// Create Zarr V3 metadata for the codec chain.
     ///
-    /// # Panics
-    /// Panics if any codec does not have a V3 name.
-    #[must_use]
-    pub fn create_metadatas(&self, options: &CodecMetadataOptions) -> Vec<MetadataV3> {
+    /// Omits codecs that return `Ok(None)` for their configuration.
+    ///
+    /// # Errors
+    /// Returns a [`CodecCreateError`] if a configuration cannot be created or has no corresponding Zarr V3 codec name.
+    pub fn try_metadata(
+        &self,
+        options: &CodecMetadataOptions,
+    ) -> Result<Vec<MetadataV3>, CodecCreateError> {
         let mut metadatas =
             Vec::with_capacity(self.array_to_array.len() + 1 + self.bytes_to_bytes.len());
-        for codec in &self.array_to_array {
-            if let Some(configuration) = codec.configuration_v3(options) {
+        let codecs = itertools::chain!(
+            self.array_to_array
+                .iter()
+                .map(|codec| codec.as_ref() as &dyn CodecTraits),
+            std::iter::once(self.array_to_bytes.as_ref() as &dyn CodecTraits),
+            self.bytes_to_bytes
+                .iter()
+                .map(|codec| codec.as_ref() as &dyn CodecTraits),
+        );
+        for codec in codecs {
+            if let Some(configuration) = codec.configuration_v3(options)? {
                 let name = codec
-                    .name_v3()
-                    .expect("codec must have a V3 name")
+                    .name(ZarrVersion::V3)
+                    .ok_or_else(|| CodecCreateError::other("codec has no Zarr V3 name"))?
                     .into_owned();
                 metadatas.push(MetadataV3::new_with_configuration(name, configuration));
             }
         }
-        {
-            let codec = &self.array_to_bytes;
-            if let Some(configuration) = codec.configuration_v3(options) {
-                let name = codec
-                    .name_v3()
-                    .expect("codec must have a V3 name")
-                    .into_owned();
-                metadatas.push(MetadataV3::new_with_configuration(name, configuration));
-            }
-        }
-        for codec in &self.bytes_to_bytes {
-            if let Some(configuration) = codec.configuration_v3(options) {
-                let name = codec
-                    .name_v3()
-                    .expect("codec must have a V3 name")
-                    .into_owned();
-                metadatas.push(MetadataV3::new_with_configuration(name, configuration));
-            }
-        }
-        metadatas
+        Ok(metadatas)
     }
 
     /// Get the array to array codecs
@@ -514,15 +508,15 @@ impl zarrs_plugin::ExtensionName for CodecChain {
 }
 
 impl CodecTraits for CodecChain {
-    /// Returns [`None`] since a codec chain does not have standard codec metadata.
+    /// Returns `Ok(None)` since a codec chain does not have standard codec metadata.
     ///
-    /// Note that usage of the codec chain is explicit in `zarrs::array::Array` and [`CodecChain::create_metadatas()`] will call [`CodecTraits::configuration()`] from for each codec.
+    /// [`CodecChain::try_metadata`] serializes the codecs in the chain individually.
     fn configuration(
         &self,
         _version: ZarrVersion,
         _options: &CodecMetadataOptions,
-    ) -> Option<Configuration> {
-        None
+    ) -> Result<Option<Configuration>, CodecCreateError> {
+        Ok(None)
     }
 
     fn partial_decoder_capability(&self) -> PartialDecoderCapability {

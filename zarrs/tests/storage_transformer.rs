@@ -9,10 +9,11 @@ use zarrs::array::storage_transformer::{
     StorageTransformer, StorageTransformerChain, StorageTransformerCreateError,
     StorageTransformerPlugin, StorageTransformerTraits, SyncStorageTransformerTraits,
 };
-use zarrs::array::{Array, ArrayBuilder, data_type};
+use zarrs::array::{Array, ArrayBuilder, ArrayCreateError, data_type};
 use zarrs::metadata::Configuration;
 use zarrs::metadata::v3::MetadataV3;
 use zarrs::node::{NodePath, meta_key_v3};
+use zarrs::plugin::{ExtensionName, ZarrVersion};
 use zarrs::storage::store::MemoryStore;
 #[cfg(feature = "async")]
 use zarrs::storage::{
@@ -24,6 +25,45 @@ use zarrs::storage::{
 };
 
 type TestResult = Result<(), Box<dyn Error>>;
+
+#[derive(Debug)]
+struct UnnamedStorageTransformer;
+
+impl ExtensionName for UnnamedStorageTransformer {
+    fn name(&self, _: ZarrVersion) -> Option<std::borrow::Cow<'static, str>> {
+        None
+    }
+}
+
+impl StorageTransformerTraits for UnnamedStorageTransformer {
+    fn create(
+        _: &MetadataV3,
+        _: &NodePath,
+    ) -> Result<StorageTransformer, StorageTransformerCreateError> {
+        Ok(Arc::new(Self))
+    }
+
+    fn configuration(&self) -> Configuration {
+        Configuration::default()
+    }
+}
+
+#[test]
+fn unnamed_storage_transformer_fails_when_built() {
+    let chain = StorageTransformerChain::new(vec![Arc::new(UnnamedStorageTransformer)]);
+    assert!(matches!(
+        chain.try_metadata(),
+        Err(StorageTransformerCreateError::Other(ref message)) if message.contains("no Zarr V3 name")
+    ));
+    let mut builder = ArrayBuilder::new([4], [2], data_type::uint8(), 0u8);
+    builder.storage_transformers(chain);
+    assert!(matches!(
+        builder.build_metadata(),
+        Err(ArrayCreateError::StorageTransformersCreateError(
+            StorageTransformerCreateError::Other(ref message)
+        )) if message.contains("no Zarr V3 name")
+    ));
+}
 
 zarrs::plugin::impl_extension_aliases!(UnusableStorageTransformer,
     v3: "zarrs.test_unusable", []
@@ -227,8 +267,8 @@ fn metadata_uses_storage_transformers() -> TestResult {
     store.set(&key, serde_json::to_vec(array.metadata())?.into())?;
     let opened = Array::open(store.clone(), "/array")?;
     assert_eq!(
-        opened.storage_transformers().create_metadatas(),
-        array.storage_transformers().create_metadatas()
+        opened.storage_transformers().try_metadata()?,
+        array.storage_transformers().try_metadata()?
     );
 
     assert!(opened.erase_metadata().is_err());
@@ -250,8 +290,8 @@ async fn async_metadata_uses_storage_transformers() -> TestResult {
         .await?;
     let opened = Array::async_open(store.clone(), "/array").await?;
     assert_eq!(
-        opened.storage_transformers().create_metadatas(),
-        array.storage_transformers().create_metadatas()
+        opened.storage_transformers().try_metadata()?,
+        array.storage_transformers().try_metadata()?
     );
 
     assert!(opened.async_erase_metadata().await.is_err());

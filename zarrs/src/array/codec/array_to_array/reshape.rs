@@ -499,10 +499,10 @@ mod tests {
             .into_iter()
             .map(NonZeroU64::get)
             .collect();
-        let chunk_grid =
-            ChunkGrid::new(RegularChunkGrid::new(decoded_shape, decoded_shape_nonzero).unwrap());
-        let encoded_subchunk_grid =
-            ChunkGrid::new(RegularChunkGrid::new(encoded_shape, encoded_subchunk_shape).unwrap());
+        let chunk_grid: ChunkGrid =
+            Arc::new(RegularChunkGrid::new(decoded_shape, decoded_shape_nonzero).unwrap());
+        let encoded_subchunk_grid: ChunkGrid =
+            Arc::new(RegularChunkGrid::new(encoded_shape, encoded_subchunk_shape).unwrap());
         let subchunk_grid = codec
             .decoded_subchunk_grid((&chunk_grid).into(), (&encoded_subchunk_grid).into())
             .unwrap();
@@ -600,11 +600,10 @@ mod tests {
             &CodecSpecificOptions::default(),
         )
         .unwrap();
-        let chunk_grid = ChunkGrid::new(
-            RegularChunkGrid::new(vec![2, 3, 4], vec![nz(2), nz(3), nz(4)]).unwrap(),
-        );
-        let encoded_subchunk_grid =
-            ChunkGrid::new(RegularChunkGrid::new(vec![4], vec![nz(1)]).unwrap());
+        let chunk_grid: ChunkGrid =
+            Arc::new(RegularChunkGrid::new(vec![2, 3, 4], vec![nz(2), nz(3), nz(4)]).unwrap());
+        let encoded_subchunk_grid: ChunkGrid =
+            Arc::new(RegularChunkGrid::new(vec![4], vec![nz(1)]).unwrap());
         assert!(
             codec
                 .decoded_subchunk_grid((&chunk_grid).into(), (&encoded_subchunk_grid).into(),)
@@ -624,7 +623,7 @@ mod tests {
             &CodecSpecificOptions::default(),
         )
         .unwrap();
-        let decoded_chunk_grid = ChunkGrid::new(
+        let decoded_chunk_grid: ChunkGrid = Arc::new(
             RectilinearChunkGrid::new(
                 vec![4, 7, 2],
                 &[
@@ -635,8 +634,8 @@ mod tests {
             )
             .unwrap(),
         );
-        let encoded_subchunk_grid =
-            ChunkGrid::new(RegularChunkGrid::new(vec![4, 14], vec![nz(2), nz(2)]).unwrap());
+        let encoded_subchunk_grid: ChunkGrid =
+            Arc::new(RegularChunkGrid::new(vec![4, 14], vec![nz(2), nz(2)]).unwrap());
 
         let ChunkGridDecoded::Array(decoded_subchunk_grid) = codec
             .decoded_subchunk_grid(
@@ -672,9 +671,9 @@ mod tests {
             &CodecSpecificOptions::default(),
         )
         .unwrap();
-        let decoded_chunk_grid =
-            ChunkGrid::new(RegularChunkGrid::new(vec![2, 4], vec![nz(2), nz(4)]).unwrap());
-        let encoded_subchunk_grid = ChunkGrid::new(
+        let decoded_chunk_grid: ChunkGrid =
+            Arc::new(RegularChunkGrid::new(vec![2, 4], vec![nz(2), nz(4)]).unwrap());
+        let encoded_subchunk_grid: ChunkGrid = Arc::new(
             RectilinearChunkGrid::new(
                 vec![8],
                 &[ChunkEdgeLengths::Varying(vec![nz(3).into(), nz(5).into()])],
@@ -711,7 +710,7 @@ mod tests {
                     ReshapeDim::InputDims(vec![0]),
                     ReshapeDim::InputDims(vec![1]),
                 ]),
-                decoded_chunk_grid: ChunkGrid::new(
+                decoded_chunk_grid: Arc::new(
                     RectilinearChunkGrid::new(
                         vec![7, 6],
                         &[
@@ -727,7 +726,7 @@ mod tests {
             TestCase {
                 name: "2D-to-1D flatten with contiguous chunks",
                 reshape_shape: ReshapeShape(vec![ReshapeDim::InputDims(vec![0, 1])]),
-                decoded_chunk_grid: ChunkGrid::new(
+                decoded_chunk_grid: Arc::new(
                     RegularChunkGrid::new(vec![2, 20], vec![nz(1), nz(5)]).unwrap(),
                 ),
                 expected_array_shape: vec![40],
@@ -736,18 +735,14 @@ mod tests {
             TestCase {
                 name: "fixed 1D-to-ND reshape evaluated per chunk",
                 reshape_shape: ReshapeShape(vec![ReshapeDim::Size(nz(2)), ReshapeDim::Size(nz(3))]),
-                decoded_chunk_grid: ChunkGrid::new(
-                    RegularChunkGrid::new(vec![12], vec![nz(6)]).unwrap(),
-                ),
+                decoded_chunk_grid: Arc::new(RegularChunkGrid::new(vec![12], vec![nz(6)]).unwrap()),
                 expected_array_shape: vec![2, 6],
                 expected_chunk_edge_lengths: vec![vec![nz(2)], vec![nz(3); 2]],
             },
             TestCase {
                 name: "auto dimension with regular chunks",
                 reshape_shape: ReshapeShape(vec![ReshapeDim::Size(nz(2)), ReshapeDim::auto()]),
-                decoded_chunk_grid: ChunkGrid::new(
-                    RegularChunkGrid::new(vec![12], vec![nz(4)]).unwrap(),
-                ),
+                decoded_chunk_grid: Arc::new(RegularChunkGrid::new(vec![12], vec![nz(4)]).unwrap()),
                 expected_array_shape: vec![2, 6],
                 expected_chunk_edge_lengths: vec![vec![nz(2)], vec![nz(2); 3]],
             },
@@ -757,7 +752,7 @@ mod tests {
                     ReshapeDim::InputDims(vec![0]),
                     ReshapeDim::InputDims(vec![1, 2]),
                 ]),
-                decoded_chunk_grid: ChunkGrid::new(
+                decoded_chunk_grid: Arc::new(
                     RectilinearChunkGrid::new(
                         vec![7, 2, 20],
                         &[
@@ -777,7 +772,7 @@ mod tests {
                     ReshapeDim::InputDims(vec![0, 1]),
                     ReshapeDim::InputDims(vec![2]),
                 ]),
-                decoded_chunk_grid: ChunkGrid::new(
+                decoded_chunk_grid: Arc::new(
                     RectilinearChunkGrid::new(
                         vec![2, 20, 7],
                         &[
@@ -797,7 +792,7 @@ mod tests {
                     ReshapeDim::InputDims(vec![0, 1]),
                     ReshapeDim::InputDims(vec![2, 3]),
                 ]),
-                decoded_chunk_grid: ChunkGrid::new(
+                decoded_chunk_grid: Arc::new(
                     RegularChunkGrid::new(vec![2, 3, 4, 5], vec![nz(1), nz(3), nz(2), nz(5)])
                         .unwrap(),
                 ),
@@ -810,7 +805,7 @@ mod tests {
                     ReshapeDim::InputDims(vec![1]),
                     ReshapeDim::InputDims(vec![0]),
                 ]),
-                decoded_chunk_grid: ChunkGrid::new(
+                decoded_chunk_grid: Arc::new(
                     RegularChunkGrid::new(vec![2, 8], vec![nz(1), nz(4)]).unwrap(),
                 ),
                 expected_array_shape: vec![8, 2],
@@ -819,7 +814,7 @@ mod tests {
             TestCase {
                 name: "flatten with non-contiguous decoded chunks",
                 reshape_shape: ReshapeShape(vec![ReshapeDim::InputDims(vec![0, 1])]),
-                decoded_chunk_grid: ChunkGrid::new(
+                decoded_chunk_grid: Arc::new(
                     RegularChunkGrid::new(vec![2, 20], vec![nz(2), nz(5)]).unwrap(),
                 ),
                 expected_array_shape: vec![40],
@@ -831,7 +826,7 @@ mod tests {
                     ReshapeDim::InputDims(vec![0]),
                     ReshapeDim::InputDims(vec![1, 2]),
                 ]),
-                decoded_chunk_grid: ChunkGrid::new(
+                decoded_chunk_grid: Arc::new(
                     RectilinearChunkGrid::new(
                         vec![4, 7, 2],
                         &[
@@ -851,7 +846,7 @@ mod tests {
                     ReshapeDim::InputDims(vec![0]),
                     ReshapeDim::InputDims(vec![1, 2]),
                 ]),
-                decoded_chunk_grid: ChunkGrid::new(
+                decoded_chunk_grid: Arc::new(
                     RegularChunkGrid::new(vec![4, 2, 20], vec![nz(2), nz(2), nz(5)]).unwrap(),
                 ),
                 expected_array_shape: vec![4, 40],
@@ -909,16 +904,12 @@ mod tests {
                     ReshapeDim::Size(nz(3)),
                     ReshapeDim::Size(nz(2)),
                 ]),
-                decoded_chunk_grid: ChunkGrid::new(
-                    RegularChunkGrid::new(vec![12], vec![nz(6)]).unwrap(),
-                ),
+                decoded_chunk_grid: Arc::new(RegularChunkGrid::new(vec![12], vec![nz(6)]).unwrap()),
             },
             TestCase {
                 name: "auto dimension cannot be resolved for each chunk",
                 reshape_shape: ReshapeShape(vec![ReshapeDim::Size(nz(3)), ReshapeDim::auto()]),
-                decoded_chunk_grid: ChunkGrid::new(
-                    RegularChunkGrid::new(vec![12], vec![nz(4)]).unwrap(),
-                ),
+                decoded_chunk_grid: Arc::new(RegularChunkGrid::new(vec![12], vec![nz(4)]).unwrap()),
             },
         ];
 
@@ -958,8 +949,8 @@ mod tests {
         )
         .unwrap();
 
-        let decoded_chunk_grid =
-            ChunkGrid::new(RegularChunkGrid::new(vec![8, 24], vec![nz(4), nz(6)]).unwrap());
+        let decoded_chunk_grid: ChunkGrid =
+            Arc::new(RegularChunkGrid::new(vec![8, 24], vec![nz(4), nz(6)]).unwrap());
 
         let ChunkGridEncoded::Array(encoded_chunk_grid) = codec
             .encoded_chunk_grid((&decoded_chunk_grid).into())

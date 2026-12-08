@@ -64,6 +64,7 @@
 //! Scalar values represent a regular grid with fixed-size chunks.
 
 use std::num::NonZeroU64;
+use std::sync::Arc;
 use thiserror::Error;
 
 use zarrs_chunk_grid::{ChunkGrid, ChunkGridCreateError, ChunkGridPlugin, ChunkGridTraits};
@@ -201,7 +202,7 @@ unsafe impl ChunkGridTraits for RectilinearChunkGrid {
             RectilinearChunkGridConfiguration::Inline { chunk_shapes } => chunk_shapes.clone(),
         };
         let chunk_grid = RectilinearChunkGrid::new(array_shape.clone(), &chunk_shapes)?;
-        Ok(ChunkGrid::new(chunk_grid))
+        Ok(Arc::new(chunk_grid))
     }
 
     fn configuration(&self) -> Configuration {
@@ -448,6 +449,8 @@ unsafe impl ChunkGridTraits for RectilinearChunkGrid {
 
 #[cfg(test)]
 mod tests {
+    use zarrs_chunk_grid::ChunkGridExt;
+
     use crate::array::ArraySubset;
 
     use super::*;
@@ -900,7 +903,7 @@ mod tests {
         let chunk_grid = RectilinearChunkGrid::new(array_shape.clone(), &chunk_shapes).unwrap();
 
         // Test from_metadata
-        let metadata = ChunkGrid::new(chunk_grid.clone()).metadata();
+        let metadata = super::super::chunk_grid_metadata(&chunk_grid).unwrap();
         let reconstructed_grid = ChunkGrid::from_metadata(&metadata, &array_shape)
             .expect("Failed to create chunk grid from metadata");
 

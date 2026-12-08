@@ -92,6 +92,7 @@ mod tests {
         let codec = Crc32cCodec::new_with_configuration(&codec_configuration);
         let metadata = codec
             .configuration_v3(&CodecMetadataOptions::default())
+            .unwrap()
             .unwrap();
         assert_eq!(serde_json::to_string(&metadata).unwrap(), r"{}");
     }

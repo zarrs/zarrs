@@ -138,7 +138,7 @@ impl CodecTraits for BloscCodec {
         &self,
         version: ZarrVersion,
         _options: &CodecMetadataOptions,
-    ) -> Option<Configuration> {
+    ) -> Result<Option<Configuration>, CodecCreateError> {
         let shuffle = self.shuffle_mode.unwrap_or_else(|| {
             if self.typesize.unwrap_or_default() > 0 {
                 BloscShuffleMode::BitShuffle
@@ -160,7 +160,7 @@ impl CodecTraits for BloscCodec {
                         shuffle,
                         blocksize: self.blocksize,
                     });
-                Some(configuration.into())
+                Ok(Some(configuration.into()))
             }
             ZarrVersion::V3 => {
                 let configuration = BloscCodecConfiguration::V1(BloscCodecConfigurationV1 {
@@ -170,7 +170,7 @@ impl CodecTraits for BloscCodec {
                     typesize: self.typesize,
                     blocksize: self.blocksize,
                 });
-                Some(configuration.into())
+                Ok(Some(configuration.into()))
             }
         }
     }

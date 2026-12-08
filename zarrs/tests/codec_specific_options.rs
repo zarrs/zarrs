@@ -34,8 +34,8 @@ impl CodecTraits for ProbeCodec {
         &self,
         _version: ZarrVersion,
         _options: &CodecMetadataOptions,
-    ) -> Option<Configuration> {
-        None
+    ) -> Result<Option<Configuration>, CodecCreateError> {
+        Ok(None)
     }
 
     fn partial_decoder_capability(&self) -> PartialDecoderCapability {

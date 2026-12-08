@@ -81,11 +81,11 @@ impl CodecTraits for TransposeCodec {
         &self,
         _version: ZarrVersion,
         _options: &CodecMetadataOptions,
-    ) -> Option<Configuration> {
+    ) -> Result<Option<Configuration>, CodecCreateError> {
         let configuration = TransposeCodecConfiguration::V1(TransposeCodecConfigurationV1 {
             order: self.order.clone(),
         });
-        Some(configuration.into())
+        Ok(Some(configuration.into()))
     }
 
     fn partial_decoder_capability(&self) -> PartialDecoderCapability {
@@ -172,7 +172,7 @@ impl zarrs_codec::ArrayToArrayCodecGeometryTraits for TransposeCodecBound {
             chunk_shapes.push(ChunkEdgeLengths::encode(&edge_lengths));
         }
 
-        Ok(ChunkGridEncoded::Array(ChunkGrid::new(
+        Ok(ChunkGridEncoded::Array(Arc::new(
             RectilinearChunkGrid::new(array_shape, &chunk_shapes)?,
         )))
     }
@@ -403,7 +403,7 @@ fn untranspose_subchunk_grid(
             Ok(ChunkEdgeLengths::encode(&edge_lengths))
         })
         .collect::<Result<Vec<_>, ChunkGridCreateError>>()?;
-    Ok(ChunkGrid::new(RectilinearChunkGrid::new(
+    Ok(Arc::new(RectilinearChunkGrid::new(
         array_shape,
         &chunk_shapes,
     )?))

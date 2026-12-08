@@ -13,6 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Add `ChunkKeyEncodingTraits::encode_into`, which appends a chunk key to a string so a store key can be built in one allocation
 
 ### Changed
+- **Breaking change.** `ChunkKeyEncoding` is an `Arc<dyn ChunkKeyEncodingTraits>` alias. Pass an existing `Arc<ConcreteEncoding>` directly or import `ChunkKeyEncodingExt` to call `ChunkKeyEncoding::new(encoding)` and `ChunkKeyEncoding::from_metadata`.
+  - Use `ExtensionName::name_v3()` and `ChunkKeyEncodingTraits::configuration()` to read the components previously returned by `metadata()`.
 - **Breaking**: `ChunkKeyEncodingTraits::encode` returns a `Result<String, ChunkKeyEncodingError>` instead of a `StoreKey`
   - The returned key is relative to the array path and is validated when combined with it, rather than being wrapped unvalidated
 - **Breaking**: Chunk key encoding creation (`ChunkKeyEncoding::from_metadata`, `ChunkKeyEncodingTraits::create`, `ChunkKeyEncoding[Runtime]Plugin`) returns `ChunkKeyEncodingCreateError` rather than `PluginCreateError`

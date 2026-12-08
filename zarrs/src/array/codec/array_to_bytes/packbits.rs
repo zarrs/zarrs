@@ -1046,9 +1046,9 @@ mod tests {
         ] {
             let options = CodecMetadataOptions::default();
             assert_eq!(codec.name_v3().as_deref(), Some("packbits"));
-            assert!(codec.configuration_v3(&options).is_some());
+            assert!(codec.configuration_v3(&options)?.is_some());
             assert!(codec.name_v2().is_none());
-            assert!(codec.configuration_v2(&options).is_none());
+            assert!(codec.configuration_v2(&options)?.is_none());
             codec.with_context(
                 data_type::float32(),
                 Some(FillValue::from(0.0f32)),

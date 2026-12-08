@@ -85,11 +85,11 @@ impl CodecTraits for ReshapeCodec {
         &self,
         _version: ZarrVersion,
         _options: &CodecMetadataOptions,
-    ) -> Option<Configuration> {
+    ) -> Result<Option<Configuration>, CodecCreateError> {
         let configuration = ReshapeCodecConfiguration::V1(ReshapeCodecConfigurationV1 {
             shape: self.shape.clone(),
         });
-        Some(configuration.into())
+        Ok(Some(configuration.into()))
     }
 
     fn partial_decoder_capability(&self) -> PartialDecoderCapability {

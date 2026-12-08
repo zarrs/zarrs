@@ -37,8 +37,8 @@ impl CodecTraits for VlenV2Codec {
         &self,
         _version: ZarrVersion,
         _options: &CodecMetadataOptions,
-    ) -> Option<Configuration> {
-        Some(Configuration::default())
+    ) -> Result<Option<Configuration>, CodecCreateError> {
+        Ok(Some(Configuration::default()))
     }
 
     fn partial_decoder_capability(&self) -> PartialDecoderCapability {

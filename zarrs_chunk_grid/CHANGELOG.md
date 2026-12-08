@@ -19,6 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Implement `Debug`, `PartialEq`, and `Eq` for `LinearisedIndices` and `ContiguousLinearisedIndices`
 
 ### Changed
+- **Breaking change.** `ChunkGrid` is an `Arc<dyn ChunkGridTraits>` alias. Pass an existing `Arc<ConcreteGrid>` directly or import `ChunkGridExt` to call `ChunkGrid::new(grid)` and `ChunkGrid::from_metadata`.
+  - Use `ExtensionName::name_v3()` and `ChunkGridTraits::configuration()` to read the components previously returned by `metadata()`.
 - **Breaking**: `ArrayIndices` is a `TinyVec<[u64; 4]>` rather than a `Vec<u64>`, and `ArrayIndicesTinyVec` is removed
   - Indices of up to four dimensions are held inline, so `ChunkGridTraits::{chunk_origin,chunk_indices,chunk_element_indices}` and the indices of iterators do not allocate
 - **Breaking**: Add the required `Indexer::validate` method for validating an indexer against an array shape
