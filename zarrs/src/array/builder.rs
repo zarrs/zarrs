@@ -516,7 +516,11 @@ impl ArrayBuilder {
         .with_additional_fields(self.additional_fields.clone())
         .with_chunk_key_encoding(self.chunk_key_encoding_metadata()?)
         .with_dimension_names(self.dimension_names.clone())
-        .with_storage_transformers(self.storage_transformers.create_metadatas()))
+        .with_storage_transformers(
+            self.storage_transformers
+                .try_metadata()
+                .map_err(ArrayCreateError::StorageTransformersCreateError)?,
+        ))
     }
 
     fn chunk_key_encoding_metadata(&self) -> Result<MetadataV3, ArrayCreateError> {

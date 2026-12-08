@@ -353,6 +353,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Encode chunk store keys directly with `ChunkKeyEncodingTraits::encode_into` in one allocation, rather than allocating per index and growing the key
 
 ### Storage
+- **Breaking change.** Replace `StorageTransformerChain::create_metadatas` with `try_metadata`. Building an array or its metadata returns a creation error for a storage transformer without a Zarr V3 name.
 
 - `zarrs_storage` 0.4.5 → 0.5.0 (**Breaking**): `Sync`-prefixed sync storage traits/aliases, `MemoryStore` supports both sync and async (removing `AsyncMemoryStore`), `set`/`set_partial` take `CowBytes`, `MaybeSend`/`MaybeSync` re-exported from `maybe_send_sync`, async traits implemented with `#[maybe_send_sync::async_trait]`, byte ranges extracted to `zarrs_byte_range` (re-exported as `zarrs_storage::byte_range`), `NodeName`/`NodePath` moved from `zarrs`, size-query metrics. Implementations must provide `flush`. Built-in filesystem atomic writes replace `AtomicWriteStorageAdapter` and `AtomicRenameStorageTraits`. [Storage changelog](zarrs_storage/CHANGELOG.md)
 - `zarrs_filesystem` 0.3.14 → 0.4.0 (**Breaking**): rename `FilesystemStore` to `SyncFilesystemStore` (with `FilesystemStore` alias), no per-key serialisation, byte-range fixes. Whole-value writes are atomic by default, and the default `WriteSync::Deferred` leaves synchronisation to `flush`. [Filesystem changelog](zarrs_filesystem/CHANGELOG.md)

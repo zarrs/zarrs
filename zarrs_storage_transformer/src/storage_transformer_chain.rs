@@ -87,20 +87,26 @@ impl StorageTransformerChain {
         Ok(Self(storage_transformers))
     }
 
-    /// Create storage transformer chain metadata.
+    /// Create Zarr V3 metadata for the storage transformer chain.
     ///
-    /// # Panics
-    /// Panics if any storage transformer does not have a V3 name.
-    #[must_use]
-    pub fn create_metadatas(&self) -> Vec<MetadataV3> {
+    /// # Errors
+    /// Returns a [`StorageTransformerCreateError`] if a transformer has no Zarr V3 name.
+    pub fn try_metadata(&self) -> Result<Vec<MetadataV3>, StorageTransformerCreateError> {
         self.0
             .iter()
             .map(|storage_transformer| {
                 let name = storage_transformer
                     .name_v3()
-                    .expect("storage transformer must have a V3 name")
+                    .ok_or_else(|| {
+                        StorageTransformerCreateError::other(
+                            "storage transformer has no Zarr V3 name",
+                        )
+                    })?
                     .into_owned();
-                MetadataV3::new_with_configuration(name, storage_transformer.configuration())
+                Ok(MetadataV3::new_with_configuration(
+                    name,
+                    storage_transformer.configuration(),
+                ))
             })
             .collect()
     }
