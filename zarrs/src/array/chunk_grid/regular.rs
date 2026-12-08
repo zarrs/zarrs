@@ -21,6 +21,7 @@
 //! ```
 
 use std::num::NonZeroU64;
+use std::sync::Arc;
 
 use thiserror::Error;
 
@@ -116,7 +117,7 @@ unsafe impl ChunkGridTraits for RegularChunkGrid {
     ) -> Result<ChunkGrid, ChunkGridCreateError> {
         let configuration: RegularChunkGridConfiguration = metadata.to_typed_configuration()?;
         let chunk_grid = RegularChunkGrid::new(array_shape.clone(), configuration.chunk_shape)?;
-        Ok(ChunkGrid::new(chunk_grid))
+        Ok(Arc::new(chunk_grid))
     }
 
     fn configuration(&self) -> Configuration {
@@ -285,7 +286,7 @@ mod tests {
 
     use super::*;
     use crate::array::{ArrayIndices, ArraySubset};
-    use zarrs_chunk_grid::{ChunkGrid, ChunkGridTraitsIterators};
+    use zarrs_chunk_grid::ChunkGridTraitsIterators;
 
     #[test]
     fn chunk_grid_regular_edge_lengths() {
@@ -436,7 +437,7 @@ mod tests {
         let chunk_shape: ChunkShape =
             vec![NonZeroU64::new(3).unwrap(), NonZeroU64::new(5).unwrap()];
         let chunk_grid = RegularChunkGrid::new(array_shape, chunk_shape.clone()).unwrap();
-        let chunk_grid: ChunkGrid = chunk_grid.into();
+        let chunk_grid: ChunkGrid = Arc::new(chunk_grid);
 
         assert_eq!(chunk_grid.grid_shape(), &[4, 3]);
 
@@ -501,7 +502,7 @@ mod tests {
             NonZeroU64::new(3).unwrap(),
         ];
         let chunk_grid = RegularChunkGrid::new(array_shape, chunk_shape_cfg).unwrap();
-        let grid: ChunkGrid = chunk_grid.into();
+        let grid: ChunkGrid = Arc::new(chunk_grid);
 
         // Grid shape has 0 for zero-dim
         assert_eq!(grid.grid_shape(), &[5, 4, 0]);

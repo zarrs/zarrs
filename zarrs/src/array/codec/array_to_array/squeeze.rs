@@ -215,9 +215,10 @@ mod tests {
                 &CodecSpecificOptions::default(),
             )
             .unwrap();
-        let chunk_grid = ChunkGrid::new(RegularChunkGrid::new(array_shape, chunk_shape).unwrap());
-        let inner_subchunk_grid =
-            ChunkGrid::new(RegularChunkGrid::new(inner_array_shape, inner_subchunk_shape).unwrap());
+        let chunk_grid: ChunkGrid =
+            Arc::new(RegularChunkGrid::new(array_shape, chunk_shape).unwrap());
+        let inner_subchunk_grid: ChunkGrid =
+            Arc::new(RegularChunkGrid::new(inner_array_shape, inner_subchunk_shape).unwrap());
         let subchunk_grid = codec
             .decoded_subchunk_grid((&chunk_grid).into(), (&inner_subchunk_grid).into())
             .unwrap();
@@ -276,10 +277,10 @@ mod tests {
             (vec![1, 1], vec![1, 2], vec![nz(1), nz(1)]),
         ] {
             let chunk_shape = decoded_shape.iter().copied().map(nz).collect();
-            let decoded_chunk_grid =
-                ChunkGrid::new(RegularChunkGrid::new(decoded_shape, chunk_shape).unwrap());
-            let encoded_subchunk_grid =
-                ChunkGrid::new(RegularChunkGrid::new(encoded_shape, subchunk_shape).unwrap());
+            let decoded_chunk_grid: ChunkGrid =
+                Arc::new(RegularChunkGrid::new(decoded_shape, chunk_shape).unwrap());
+            let encoded_subchunk_grid: ChunkGrid =
+                Arc::new(RegularChunkGrid::new(encoded_shape, subchunk_shape).unwrap());
             assert!(
                 codec
                     .decoded_subchunk_grid(

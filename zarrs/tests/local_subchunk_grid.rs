@@ -271,7 +271,7 @@ impl SyncArrayPartialDecoderSubchunkingTraits for DynamicLocalSubchunkPartialDec
         };
         let subchunk_shape = decode_shape_header(&header, self.shape.len())?;
         let chunk_shape = bytemuck::must_cast_slice(&self.shape).to_vec();
-        Ok(vec![Some(ChunkGrid::new(
+        Ok(vec![Some(Arc::new(
             RegularChunkGrid::new(chunk_shape, subchunk_shape)
                 .map_err(|err| CodecError::Other(err.to_string()))?,
         ))])
@@ -661,7 +661,7 @@ impl zarrs_codec::ArrayToBytesCodecSubchunkingTraits for TestSubchunkingCodecBou
             ChunkGridDecodedRef::None => ChunkGridDecoded::None,
             ChunkGridDecodedRef::ChunkLocal => ChunkGridDecoded::ChunkLocal,
             ChunkGridDecodedRef::Array(decoded_chunk_grid) => {
-                ChunkGridDecoded::Array(ChunkGrid::new(RegularChunkGrid::new(
+                ChunkGridDecoded::Array(Arc::new(RegularChunkGrid::new(
                     decoded_chunk_grid.array_shape().to_vec(),
                     vec![NonZeroU64::new(3).unwrap()],
                 )?))
@@ -747,7 +747,7 @@ fn local_only_grid_chain(expose_subchunks: bool, reject_chunk_local: bool) -> Ar
 
 #[test]
 fn codec_chain_discovers_chunk_local_grid_after_global_mapping_fails() {
-    let decoded_chunk_grid = ChunkGrid::new(
+    let decoded_chunk_grid: ChunkGrid = Arc::new(
         RegularChunkGrid::new(
             vec![4, 6],
             vec![NonZeroU64::new(2).unwrap(), NonZeroU64::new(6).unwrap()],
@@ -788,7 +788,7 @@ fn codec_chain_does_not_infer_chunk_local_without_downstream_subchunks() {
 
 #[test]
 fn codec_chain_allows_later_array_codec_to_reject_chunk_local() {
-    let decoded_chunk_grid = ChunkGrid::new(
+    let decoded_chunk_grid: ChunkGrid = Arc::new(
         RegularChunkGrid::new(
             vec![4, 6],
             vec![NonZeroU64::new(2).unwrap(), NonZeroU64::new(6).unwrap()],

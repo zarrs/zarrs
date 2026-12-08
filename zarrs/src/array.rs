@@ -57,8 +57,9 @@ use crate::convert::{ArrayMetadataV2ToV3Error, array_metadata_v2_to_v3};
 use crate::node::NodePath;
 pub use zarrs_chunk_grid::{
     ArrayIndices, ArrayShape, ArraySubset, ArraySubsetError, ArraySubsetTraits, ChunkGrid,
-    ChunkGridCreateError, ChunkGridTraits, ChunkGridTraitsIterators, ChunkShape, ChunkShapeTraits,
-    IncompatibleDimensionError, IncompatibleDimensionalityError, Indexer, IndexerError, iterators,
+    ChunkGridCreateError, ChunkGridExt, ChunkGridTraits, ChunkGridTraitsIterators, ChunkShape,
+    ChunkShapeTraits, IncompatibleDimensionError, IncompatibleDimensionalityError, Indexer,
+    IndexerError, iterators,
 };
 pub use zarrs_chunk_key_encoding::{ChunkKeyEncoding, ChunkKeyEncodingTraits};
 pub use zarrs_codec::{
@@ -92,6 +93,7 @@ pub use zarrs_codec::{
 pub use zarrs_data_type::{
     DataType, DataTypeTraits, DataTypeTraitsV2, DataTypeTraitsV3, FillValue,
 };
+use zarrs_metadata::Configuration;
 pub use zarrs_metadata::v2::ArrayMetadataV2;
 use zarrs_metadata::v2::DataTypeMetadataV2;
 use zarrs_metadata::v3::MetadataV3;
@@ -676,7 +678,7 @@ impl<TStorage: ?Sized> Array<TStorage> {
             DataType::from_metadata(&v2.dtype).map_err(ArrayCreateError::DataTypeCreateError)?;
 
         // Create chunk grid from V2 chunks
-        let chunk_grid = ChunkGrid::new(
+        let chunk_grid: ChunkGrid = Arc::new(
             RegularChunkGrid::new(v2.shape.clone(), v2.chunks.clone())
                 .map_err(|e| ArrayCreateError::ChunkGridCreateError(e.into()))?,
         );
@@ -958,6 +960,14 @@ fn codec_default_name(metadata: &MetadataV3, version: impl Into<ZarrVersion>) ->
     Cow::Owned(metadata.name().to_string())
 }
 
+fn extension_metadata(name: String, configuration: Configuration) -> MetadataV3 {
+    if configuration.is_empty() {
+        MetadataV3::new(name)
+    } else {
+        MetadataV3::new_with_configuration(name, configuration)
+    }
+}
+
 /// Get the default name for a chunk grid by creating an instance from metadata.
 ///
 /// Returns the default name if the chunk grid can be created, otherwise returns the input name.
@@ -968,7 +978,7 @@ fn chunk_grid_default_name(
     version: impl Into<ZarrVersion>,
 ) -> Cow<'static, str> {
     let version = version.into();
-    if let Ok(chunk_grid) = zarrs_chunk_grid::ChunkGrid::from_metadata(metadata, array_shape)
+    if let Ok(chunk_grid) = ChunkGrid::from_metadata(metadata, array_shape)
         && let Some(name) = chunk_grid.name(version)
     {
         return name;

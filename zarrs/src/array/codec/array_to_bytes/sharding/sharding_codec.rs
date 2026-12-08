@@ -130,9 +130,9 @@ fn regular_subchunk_grid(
         for (&edge_length, &subchunk) in std::iter::zip(&chunk_shape, subchunk_shape) {
             check_divisible(edge_length, subchunk)?;
         }
-        return Ok(ChunkGrid::new(RepeatChunkGrid::new(
+        return Ok(Arc::new(RepeatChunkGrid::new(
             chunk_grid.grid_shape().to_vec(),
-            ChunkGrid::new(RegularBoundedChunkGrid::new(
+            Arc::new(RegularBoundedChunkGrid::new(
                 chunk_shape.to_array_shape(),
                 subchunk_shape.clone(),
             )?),
@@ -166,7 +166,7 @@ fn regular_subchunk_grid(
     }
 
     if needs_rectilinear {
-        Ok(ChunkGrid::new(RectilinearChunkGrid::new(
+        Ok(Arc::new(RectilinearChunkGrid::new(
             subchunk_grid_shape,
             &subchunk_edge_lengths,
         )?))
@@ -179,7 +179,7 @@ fn regular_subchunk_grid(
             })
             .collect::<Option<ChunkShape>>()
             .expect("all edge lengths are scalar");
-        Ok(ChunkGrid::new(RegularChunkGrid::new(
+        Ok(Arc::new(RegularChunkGrid::new(
             subchunk_grid_shape,
             subchunk_shape,
         )?))
