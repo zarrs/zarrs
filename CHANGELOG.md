@@ -53,6 +53,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Use `ExtensionName::name_v3()` and `ChunkGridTraits::configuration()` to read the components previously returned by `metadata()`.
   - `ArrayBuilder::{new_with_chunk_grid,chunk_grid}` take `ChunkGrid` directly. Pass an existing `Arc<ConcreteGrid>` or wrap a concrete grid with `Arc::new(grid)`.
   - `ArrayMutOps::set_shape` returns a chunk grid creation error for an unnamed grid. `ArrayBuilder::{shape,from_array}` defer that error until `build` or `build_metadata`.
+- **Breaking change.** `ChunkKeyEncoding` is an `Arc<dyn ChunkKeyEncodingTraits>` alias. Import `zarrs::array::ChunkKeyEncodingExt` to call `ChunkKeyEncoding::new(encoding)` and `ChunkKeyEncoding::from_metadata`.
+  - Use `ExtensionName::name_v3()` and `ChunkKeyEncodingTraits::configuration()` to read the components previously returned by `metadata()`.
+  - `ArrayBuilder::chunk_key_encoding` takes `ChunkKeyEncoding` directly. Pass an existing `Arc<ConcreteEncoding>` or wrap a concrete encoding with `Arc::new(encoding)`.
+  - Building an array or its metadata returns a chunk key encoding creation error if the encoding has no Zarr V3 name.
 - **Breaking**: Pass `Resources` per array and chunk-cache operation instead of setting the compute target in `CodecOptions` or `Config`
   - `chunk_concurrent_minimum` is private array state initialized from `Config`; `concurrency_chunks_and_codec` takes the minimum directly instead of `CodecOptions`
 - **Breaking**: Add operation traits decoupling array methods from the `Array` type: `ArrayOps`, `ArrayMutOps`, `{Sync,Async}ArrayReadOps`, `{Sync,Async}ArrayWriteOps`, and `{Sync,Async}ArrayUpdateOps`

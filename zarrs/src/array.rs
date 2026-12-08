@@ -61,7 +61,7 @@ pub use zarrs_chunk_grid::{
     ChunkShapeTraits, IncompatibleDimensionError, IncompatibleDimensionalityError, Indexer,
     IndexerError, iterators,
 };
-pub use zarrs_chunk_key_encoding::{ChunkKeyEncoding, ChunkKeyEncodingTraits};
+pub use zarrs_chunk_key_encoding::{ChunkKeyEncoding, ChunkKeyEncodingExt, ChunkKeyEncodingTraits};
 pub use zarrs_codec::{
     ArrayBytes, ArrayBytesError, ArrayBytesFixedDisjointView,
     ArrayBytesFixedDisjointViewCreateError, ArrayBytesMask, ArrayBytesMaskCreateError,
@@ -730,8 +730,7 @@ impl<TStorage: ?Sized> Array<TStorage> {
         };
 
         // Create chunk key encoding from V2 dimension separator
-        let chunk_key_encoding =
-            ChunkKeyEncoding::new(V2ChunkKeyEncoding::new(v2.dimension_separator));
+        let chunk_key_encoding = Arc::new(V2ChunkKeyEncoding::new(v2.dimension_separator));
 
         // V2 has no storage transformers or dimension names
         let storage_transformers = StorageTransformerChain::default();

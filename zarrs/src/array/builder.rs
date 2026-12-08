@@ -19,12 +19,12 @@ use crate::array::{ArrayMetadataOptions, ChunkGrid, ChunkGridExt};
 use crate::config::global_config;
 use crate::node::NodePath;
 use zarrs_chunk_grid::ChunkGridCreateError;
-use zarrs_chunk_key_encoding::ChunkKeyEncoding;
+use zarrs_chunk_key_encoding::{ChunkKeyEncoding, ChunkKeyEncodingCreateError};
 use zarrs_codec::{
     ArrayToBytesCodecTraits, BytesToBytesCodec, CodecOptions, CodecSpecificOptions,
     UnboundArrayToArrayCodec, UnboundArrayToBytesCodec,
 };
-use zarrs_metadata::v3::AdditionalFieldsV3;
+use zarrs_metadata::v3::{AdditionalFieldsV3, MetadataV3};
 use zarrs_metadata::{ChunkKeySeparator, IntoDimensionName};
 
 mod array_builder_chunk_grid_metadata;
@@ -187,7 +187,7 @@ impl ArrayBuilder {
         Self {
             data_type,
             chunk_grid,
-            chunk_key_encoding: DefaultChunkKeyEncoding::default().into(),
+            chunk_key_encoding: Arc::new(DefaultChunkKeyEncoding::default()),
             fill_value,
             array_to_array_codecs: Vec::default(),
             array_to_bytes_codec: None,
@@ -207,7 +207,7 @@ impl ArrayBuilder {
     ///
     /// Building fails if the array has a codec configuration that is read for backwards compatibility but not created.
     /// For example, the `vlen-bytes` codec with the `string` data type, or subchunk shapes that do not evenly divide the shard shape.
-    /// Building also fails if the existing chunk grid cannot produce metadata.
+    /// Building also fails if the existing chunk grid or chunk key encoding cannot produce metadata.
     #[must_use]
     pub fn from_array<T: ?Sized>(array: &Array<T>) -> Self {
         let chunk_grid_metadata = chunk_grid_metadata(array.chunk_grid().as_ref()).map(Into::into);
@@ -290,11 +290,9 @@ impl ArrayBuilder {
     /// Set the chunk key encoding.
     ///
     /// If left unmodified, the array will use `default` chunk key encoding with the `/` chunk key separator.
-    pub fn chunk_key_encoding(
-        &mut self,
-        chunk_key_encoding: impl Into<ChunkKeyEncoding>,
-    ) -> &mut Self {
-        self.chunk_key_encoding = chunk_key_encoding.into();
+    /// Building fails if the encoding cannot produce metadata.
+    pub fn chunk_key_encoding(&mut self, chunk_key_encoding: ChunkKeyEncoding) -> &mut Self {
+        self.chunk_key_encoding = chunk_key_encoding;
         self
     }
 
@@ -305,7 +303,7 @@ impl ArrayBuilder {
         &mut self,
         separator: ChunkKeySeparator,
     ) -> &mut Self {
-        self.chunk_key_encoding = DefaultChunkKeyEncoding::new(separator).into();
+        self.chunk_key_encoding = Arc::new(DefaultChunkKeyEncoding::new(separator));
         self
     }
 
@@ -516,9 +514,21 @@ impl ArrayBuilder {
         )
         .with_attributes(self.attributes.clone())
         .with_additional_fields(self.additional_fields.clone())
-        .with_chunk_key_encoding(self.chunk_key_encoding.metadata())
+        .with_chunk_key_encoding(self.chunk_key_encoding_metadata()?)
         .with_dimension_names(self.dimension_names.clone())
         .with_storage_transformers(self.storage_transformers.create_metadatas()))
+    }
+
+    fn chunk_key_encoding_metadata(&self) -> Result<MetadataV3, ArrayCreateError> {
+        let name = self.chunk_key_encoding.name_v3().ok_or_else(|| {
+            ArrayCreateError::ChunkKeyEncodingCreateError(ChunkKeyEncodingCreateError::other(
+                "chunk key encoding has no Zarr V3 name",
+            ))
+        })?;
+        Ok(extension_metadata(
+            name.into_owned(),
+            self.chunk_key_encoding.configuration(),
+        ))
     }
 
     /// Build the fill value for a data type from the builder state.
@@ -773,7 +783,7 @@ mod tests {
         additional_fields.insert("key".to_string(), additional_field.into());
         builder.additional_fields(additional_fields.clone());
 
-        builder.chunk_key_encoding(V2ChunkKeyEncoding::new_dot());
+        builder.chunk_key_encoding(Arc::new(V2ChunkKeyEncoding::new_dot()));
         builder.chunk_key_encoding_default_separator(ChunkKeySeparator::Dot); // overrides previous
         let log_writer = Arc::new(std::sync::Mutex::new(std::io::stdout()));
 

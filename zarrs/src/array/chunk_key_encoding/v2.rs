@@ -1,5 +1,7 @@
 //! The `v2` chunk key encoding.
 
+use std::sync::Arc;
+
 use zarrs_chunk_key_encoding::{
     ChunkKeyEncoding, ChunkKeyEncodingCreateError, ChunkKeyEncodingError, ChunkKeyEncodingPlugin,
     ChunkKeyEncodingTraits,
@@ -64,7 +66,7 @@ impl ChunkKeyEncodingTraits for V2ChunkKeyEncoding {
     fn create(metadata: &MetadataV3) -> Result<ChunkKeyEncoding, ChunkKeyEncodingCreateError> {
         let configuration: V2ChunkKeyEncodingConfiguration = metadata.to_typed_configuration()?;
         let v2 = V2ChunkKeyEncoding::new(configuration.separator);
-        Ok(v2.into())
+        Ok(Arc::new(v2))
     }
 
     fn configuration(&self) -> Configuration {
@@ -105,7 +107,7 @@ mod tests {
 
     #[test]
     fn slash_nd() {
-        let chunk_key_encoding: ChunkKeyEncoding = V2ChunkKeyEncoding::new_slash().into();
+        let chunk_key_encoding: ChunkKeyEncoding = Arc::new(V2ChunkKeyEncoding::new_slash());
         let key = data_key(
             &NodePath::root(),
             &chunk_key_encoding.encode(&[1, 23, 45]).unwrap(),
@@ -116,7 +118,7 @@ mod tests {
 
     #[test]
     fn dot_nd() {
-        let chunk_key_encoding: ChunkKeyEncoding = V2ChunkKeyEncoding::new_dot().into();
+        let chunk_key_encoding: ChunkKeyEncoding = Arc::new(V2ChunkKeyEncoding::new_dot());
         let key = data_key(
             &NodePath::root(),
             &chunk_key_encoding.encode(&[1, 23, 45]).unwrap(),
@@ -127,14 +129,14 @@ mod tests {
 
     #[test]
     fn slash_scalar() {
-        let chunk_key_encoding: ChunkKeyEncoding = V2ChunkKeyEncoding::new_slash().into();
+        let chunk_key_encoding: ChunkKeyEncoding = Arc::new(V2ChunkKeyEncoding::new_slash());
         let key = data_key(&NodePath::root(), &chunk_key_encoding.encode(&[]).unwrap()).unwrap();
         assert_eq!(key, StoreKey::new("0").unwrap());
     }
 
     #[test]
     fn dot_scalar() {
-        let chunk_key_encoding: ChunkKeyEncoding = V2ChunkKeyEncoding::new_dot().into();
+        let chunk_key_encoding: ChunkKeyEncoding = Arc::new(V2ChunkKeyEncoding::new_dot());
         let key = data_key(&NodePath::root(), &chunk_key_encoding.encode(&[]).unwrap()).unwrap();
         assert_eq!(key, StoreKey::new("0").unwrap());
     }
