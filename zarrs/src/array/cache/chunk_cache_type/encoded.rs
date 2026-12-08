@@ -17,9 +17,7 @@ use crate::array::{
 };
 #[ambisync::ambisync]
 use zarrs_codec::AsyncArrayPartialDecoderTraits;
-use zarrs_codec::{
-    ArrayBytesTarget, ArrayToBytesCodecDirectDecodeTraits as _, ArrayToBytesCodecTraits,
-};
+use zarrs_codec::{ArrayBytesTarget, ArrayToBytesCodecDecodeIntoExt as _, ArrayToBytesCodecTraits};
 
 impl ChunkCacheType for ChunkCacheTypeEncoded {
     fn size(&self) -> usize {
@@ -106,7 +104,7 @@ fn decode_encoded_into(
     if let Some(encoded) = encoded {
         array
             .codecs_bound()
-            .decode_into_direct(
+            .decode_into(
                 CowBytes::Shared(encoded.clone()).into(),
                 chunk_shape,
                 output_target,

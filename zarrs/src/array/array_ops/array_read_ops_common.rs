@@ -4,8 +4,8 @@ use std::num::NonZeroU64;
 
 use ambisync::ambisync;
 use zarrs_codec::{
-    ArrayBytesTarget, ArrayToBytesCodecDirectDecodeTraits as _, ArrayToBytesCodecTraits,
-    CodecError, CodecOptions, CowBytes, InvalidNumberOfElementsError, copy_fill_value_into,
+    ArrayBytesTarget, ArrayToBytesCodecDecodeIntoExt as _, ArrayToBytesCodecTraits, CodecError,
+    CodecOptions, CowBytes, InvalidNumberOfElementsError, copy_fill_value_into,
     decode_into_array_bytes_target,
 };
 use zarrs_storage::{Bytes, MaybeSync};
@@ -266,7 +266,7 @@ impl<TStorage: ?Sized> Array<TStorage> {
         resources: &Resources,
     ) -> Result<(), ArrayError> {
         self.codecs_bound()
-            .decode_into_direct(
+            .decode_into(
                 CowBytes::Shared(chunk_encoded).into(),
                 chunk_shape,
                 output_target,

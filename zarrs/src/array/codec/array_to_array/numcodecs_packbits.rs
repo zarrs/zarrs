@@ -33,7 +33,7 @@ use zarrs_chunk_grid::{ArrayIndices, ArraySubset, ChunkGrid};
 use zarrs_chunk_grid::ChunkGridCreateError;
 use zarrs_codec::{
     ArrayBytes, ArrayBytesTarget, ArrayCodecTraits, ArrayToArrayCodecGeometryTraits,
-    ArrayToArrayCodecTraits, ArrayToBytesCodecDirectDecodeTraits as _, ArrayToBytesCodecTraits,
+    ArrayToArrayCodecTraits, ArrayToBytesCodecDecodeIntoExt as _, ArrayToBytesCodecTraits,
     BytesDecodeInput, ChunkGridDecoded, ChunkGridDecodedRef, ChunkGridEncoded, ChunkGridEncodedRef,
     Codec, CodecCreateError, CodecError, CodecMetadataOptions, CodecOptions, CodecPluginV2,
     CodecPluginV3, CodecSpecificOptions, CodecTraits, CodecTraitsV2, CodecTraitsV3,
@@ -392,7 +392,7 @@ unsafe impl zarrs_codec::ArrayToArrayCodecDirectDecodeTraits for NumcodecsPackBi
         options: &CodecOptions,
         resources: &ComputeResources,
     ) -> Result<(), CodecError> {
-        self.packbits.decode_into_direct(
+        self.packbits.decode_into(
             BytesDecodeInput::from(bytes.into_fixed()?),
             shape,
             target,

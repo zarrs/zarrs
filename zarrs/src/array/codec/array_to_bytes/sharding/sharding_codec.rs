@@ -31,7 +31,7 @@ use crate::array::{
     CodecChainBound, CowBytes, DataType, FillValue, transmute_to_bytes_vec, unravel_index,
 };
 use zarrs_codec::{
-    ArrayBytesTarget, ArrayCodecTraits, ArrayToBytesCodecDirectDecodeTraits as _,
+    ArrayBytesTarget, ArrayCodecTraits, ArrayToBytesCodecDecodeIntoExt as _,
     ArrayToBytesCodecSubchunkingTraits, ArrayToBytesCodecTraits, BytesDecodeInput,
     ChunkGridDecoded, ChunkGridDecodedRef, CodecCreateError, CodecError, CodecMetadataOptions,
     CodecOptions, CodecSpecificOptions, CodecTraits, ComputeResources, PartialDecoderCapability,
@@ -484,14 +484,14 @@ impl ArrayToBytesCodecTraits for ShardingCodecBound {
             return Ok(ArrayBytes::new_flen(vec![]));
         }
         if let Some(mut buffers) = FixedDecodeBuffers::new(data_type, shard_shape_u64) {
-            self.decode_into_direct(
+            self.decode_into(
                 encoded_shard.into(),
                 shape,
                 &mut buffers.target()?,
                 options,
                 resources,
             )?;
-            // SAFETY: `ArrayToBytesCodecDirectDecodeTraits::decode_into_direct` returned `Ok`, so by its safety contract every element of the target, which covers `buffers`, is initialised
+            // SAFETY: `ArrayToBytesCodecDecodeIntoExt::decode_into` returned `Ok`, so every element of the target, which covers `buffers`, is initialised
             return Ok(unsafe { buffers.into_array_bytes() });
         }
 
@@ -778,7 +778,7 @@ unsafe impl zarrs_codec::ArrayToBytesCodecDirectDecodeTraits for ShardingCodecBo
 
                 if let Some(byte_range) = shard_index.subchunk_range(chunk_index)? {
                     let encoded_chunk = encoded_shard.clone().slice(byte_range);
-                    codec.inner_codecs.decode_into_direct(
+                    codec.inner_codecs.decode_into(
                         encoded_chunk.into(),
                         &chunk_subset.chunk_shape().expect("nonempty subchunk"),
                         &mut output_target_subchunk,
