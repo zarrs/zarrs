@@ -68,14 +68,14 @@ impl CodecTraits for BitroundCodec {
         &self,
         _version: ZarrVersion,
         options: &CodecMetadataOptions,
-    ) -> Option<Configuration> {
+    ) -> Result<Option<Configuration>, CodecCreateError> {
         if options.codec_store_metadata_if_encode_only() {
             let configuration = BitroundCodecConfiguration::V1(BitroundCodecConfigurationV1 {
                 keepbits: self.keepbits,
             });
-            Some(configuration.into())
+            Ok(Some(configuration.into()))
         } else {
-            None
+            Ok(None)
         }
     }
 

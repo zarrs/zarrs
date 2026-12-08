@@ -91,8 +91,10 @@ impl CodecTraits for CastValueCodec {
         &self,
         _version: ZarrVersion,
         _options: &CodecMetadataOptions,
-    ) -> Option<Configuration> {
-        Some(CastValueCodecConfiguration::V1(self.configuration.clone()).into())
+    ) -> Result<Option<Configuration>, CodecCreateError> {
+        Ok(Some(
+            CastValueCodecConfiguration::V1(self.configuration.clone()).into(),
+        ))
     }
 
     fn partial_decoder_capability(&self) -> PartialDecoderCapability {

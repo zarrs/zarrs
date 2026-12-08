@@ -173,12 +173,12 @@ impl CodecTraits for ZstdCodec {
         &self,
         _version: ZarrVersion,
         _options: &CodecMetadataOptions,
-    ) -> Option<Configuration> {
+    ) -> Result<Option<Configuration>, CodecCreateError> {
         let configuration = ZstdCodecConfiguration::V1(ZstdCodecConfigurationV1 {
             level: self.compression.into(),
             checksum: self.checksum,
         });
-        Some(configuration.into())
+        Ok(Some(configuration.into()))
     }
 
     fn partial_decoder_capability(&self) -> PartialDecoderCapability {
@@ -405,8 +405,12 @@ mod tests {
         check_encode(overridden.as_ref(), b"12345678", false);
         for version in [ZarrVersion::V2, ZarrVersion::V3] {
             assert_eq!(
-                codec.configuration(version, &CodecMetadataOptions::default()),
-                overridden.configuration(version, &CodecMetadataOptions::default())
+                codec
+                    .configuration(version, &CodecMetadataOptions::default())
+                    .unwrap(),
+                overridden
+                    .configuration(version, &CodecMetadataOptions::default())
+                    .unwrap()
             );
         }
     }

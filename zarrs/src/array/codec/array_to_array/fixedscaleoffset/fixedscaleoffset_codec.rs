@@ -134,7 +134,7 @@ impl CodecTraits for FixedScaleOffsetCodec {
         &self,
         _version: ZarrVersion,
         _options: &CodecMetadataOptions,
-    ) -> Option<Configuration> {
+    ) -> Result<Option<Configuration>, CodecCreateError> {
         let configuration = FixedScaleOffsetCodecConfiguration::NumcodecsF64(
             FixedScaleOffsetCodecConfigurationNumcodecsF64 {
                 offset: self.offset,
@@ -143,7 +143,7 @@ impl CodecTraits for FixedScaleOffsetCodec {
                 astype: self.astype_str.clone(),
             },
         );
-        Some(configuration.into())
+        Ok(Some(configuration.into()))
     }
 
     fn partial_decoder_capability(&self) -> PartialDecoderCapability {

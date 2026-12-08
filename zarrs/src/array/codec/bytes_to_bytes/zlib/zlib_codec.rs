@@ -50,10 +50,10 @@ impl CodecTraits for ZlibCodec {
         &self,
         _version: ZarrVersion,
         _options: &CodecMetadataOptions,
-    ) -> Option<Configuration> {
+    ) -> Result<Option<Configuration>, CodecCreateError> {
         let configuration =
             ZlibCodecConfiguration::V1(ZlibCodecConfigurationV1 { level: self.level });
-        Some(configuration.into())
+        Ok(Some(configuration.into()))
     }
 
     fn partial_decoder_capability(&self) -> PartialDecoderCapability {

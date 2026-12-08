@@ -300,14 +300,14 @@ impl CodecTraits for ShardingCodec {
         &self,
         _version: ZarrVersion,
         options: &CodecMetadataOptions,
-    ) -> Option<Configuration> {
+    ) -> Result<Option<Configuration>, CodecCreateError> {
         let configuration = ShardingCodecConfiguration::V1(ShardingCodecConfigurationV1 {
             chunk_shape: self.subchunk_shape.clone(),
-            codecs: self.inner_codecs.create_metadatas(options),
-            index_codecs: self.index_codecs.create_metadatas(options),
+            codecs: self.inner_codecs.try_metadata(options)?,
+            index_codecs: self.index_codecs.try_metadata(options)?,
             index_location: self.index_location,
         });
-        Some(configuration.into())
+        Ok(Some(configuration.into()))
     }
 
     fn partial_decoder_capability(&self) -> PartialDecoderCapability {

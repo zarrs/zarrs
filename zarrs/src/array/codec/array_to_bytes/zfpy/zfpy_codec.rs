@@ -98,7 +98,7 @@ impl CodecTraits for ZfpyCodec {
         &self,
         _version: ZarrVersion,
         _options: &CodecMetadataOptions,
-    ) -> Option<Configuration> {
+    ) -> Result<Option<Configuration>, CodecCreateError> {
         let mode = match self.inner.mode() {
             ZfpMode::FixedRate { rate } => ZfpyCodecConfigurationMode::FixedRate { rate },
             ZfpMode::FixedPrecision { precision } => {
@@ -108,9 +108,11 @@ impl CodecTraits for ZfpyCodec {
                 ZfpyCodecConfigurationMode::FixedAccuracy { tolerance }
             }
             ZfpMode::Reversible => ZfpyCodecConfigurationMode::Reversible,
-            ZfpMode::Expert { .. } => return None, // Expert mode not supported in zfpy
+            ZfpMode::Expert { .. } => return Ok(None), // Expert mode not supported in zfpy
         };
-        Some(ZfpyCodecConfiguration::Numcodecs(ZfpyCodecConfigurationNumcodecs { mode }).into())
+        Ok(Some(
+            ZfpyCodecConfiguration::Numcodecs(ZfpyCodecConfigurationNumcodecs { mode }).into(),
+        ))
     }
 
     fn partial_decoder_capability(&self) -> PartialDecoderCapability {

@@ -510,7 +510,7 @@ impl ArrayBuilder {
                     fill_value,
                 }
             })?,
-            codec_chain.create_metadatas(self.metadata_options.codec_metadata_options()),
+            codec_chain.try_metadata(self.metadata_options.codec_metadata_options())?,
         )
         .with_attributes(self.attributes.clone())
         .with_additional_fields(self.additional_fields.clone())

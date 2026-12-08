@@ -283,6 +283,7 @@ mod tests {
         let codec = FixedScaleOffsetCodec::new_with_configuration(&configuration).unwrap();
         let configuration = codec
             .configuration_v3(&zarrs_codec::CodecMetadataOptions::default())
+            .unwrap()
             .unwrap();
         assert_eq!(
             serde_json::to_string(&configuration).unwrap(),

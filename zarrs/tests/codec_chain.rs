@@ -3,16 +3,18 @@ use std::num::NonZeroU64;
 use std::sync::Arc;
 use zarrs::array::codec::{BytesCodec, CodecChain};
 use zarrs::array::{
-    ArraySubset, ArraySubsetTraits, ChunkShape, ChunkShapeTraits, DataType, FillValue, data_type,
+    ArrayBuilder, ArrayCreateError, ArraySubset, ArraySubsetTraits, ChunkShape, ChunkShapeTraits,
+    DataType, FillValue, data_type,
 };
 use zarrs_codec::{
     ArrayBytes, ArrayCodecTraits, ArrayToBytesCodecTraits, BytesRepresentation,
-    BytesToBytesCodecTraits, CodecError, CodecMetadataOptions, CodecOptions, CodecSpecificOptions,
-    CodecTraits, ComputeResources, CowBytes, PartialDecoderCapability, PartialEncoderCapability,
-    RecommendedConcurrency, Resources, SyncBytesPartialDecoderTraits,
+    BytesToBytesCodecTraits, CodecCreateError, CodecError, CodecMetadataOptions, CodecOptions,
+    CodecSpecificOptions, CodecTraits, ComputeResources, CowBytes, PartialDecoderCapability,
+    PartialEncoderCapability, RecommendedConcurrency, Resources, SyncBytesPartialDecoderTraits,
 };
 use zarrs_metadata::Configuration;
 use zarrs_metadata::v3::MetadataV3;
+use zarrs_storage::store::MemoryStore;
 #[cfg(feature = "transpose")]
 const JSON_TRANSPOSE1: &str = r#"{
 "name": "transpose",
@@ -76,6 +78,7 @@ const JSON_BYTES: &str = r#"{
 #[derive(Debug)]
 struct RepresentationCheckingBytesCodec {
     expected_decoded_representation: BytesRepresentation,
+    configuration: Option<Configuration>,
 }
 
 impl zarrs_plugin::ExtensionName for RepresentationCheckingBytesCodec {
@@ -89,8 +92,8 @@ impl CodecTraits for RepresentationCheckingBytesCodec {
         &self,
         _version: zarrs_plugin::ZarrVersion,
         _options: &CodecMetadataOptions,
-    ) -> Option<Configuration> {
-        None
+    ) -> Result<Option<Configuration>, CodecCreateError> {
+        Ok(self.configuration.clone())
     }
 
     fn partial_decoder_capability(&self) -> PartialDecoderCapability {
@@ -104,6 +107,34 @@ impl CodecTraits for RepresentationCheckingBytesCodec {
         PartialEncoderCapability {
             partial_encode: false,
         }
+    }
+}
+
+#[test]
+fn codec_metadata_reports_unnamed_codec_in_flat_and_nested_chains() {
+    let store = Arc::new(MemoryStore::new());
+    let mut builder = ArrayBuilder::new([4], [2], data_type::uint8(), 0u8);
+    builder.bytes_to_bytes_codecs(vec![Arc::new(RepresentationCheckingBytesCodec {
+        expected_decoded_representation: BytesRepresentation::FixedSize(2),
+        configuration: None,
+    })]);
+    assert_eq!(builder.build_metadata().unwrap().codecs.len(), 1);
+
+    builder.bytes_to_bytes_codecs(vec![Arc::new(RepresentationCheckingBytesCodec {
+        expected_decoded_representation: BytesRepresentation::FixedSize(2),
+        configuration: Some(Configuration::default()),
+    })]);
+    let assert_codec_error = |err| {
+        assert!(matches!(
+            err,
+            ArrayCreateError::CodecsCreateError(CodecCreateError::Other(ref message))
+                if message.contains("no Zarr V3 name")
+        ));
+    };
+    for subchunk_shape in [None, Some(vec![1])] {
+        builder.subchunk_shape(subchunk_shape);
+        assert_codec_error(builder.build_metadata().unwrap_err());
+        assert_codec_error(builder.build(store.clone(), "/array").unwrap_err());
     }
 }
 
@@ -329,6 +360,7 @@ fn codec_chain_partial_decoder_uses_decoded_byte_representation_at_cache_boundar
         Arc::new(BytesCodec::new(Some(zarrs::array::Endianness::native()))),
         vec![Arc::new(RepresentationCheckingBytesCodec {
             expected_decoded_representation,
+            configuration: None,
         })],
     )
     .with_context(

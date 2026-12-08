@@ -125,14 +125,14 @@ impl CodecTraits for VlenCodec {
         &self,
         _version: ZarrVersion,
         options: &CodecMetadataOptions,
-    ) -> Option<Configuration> {
+    ) -> Result<Option<Configuration>, CodecCreateError> {
         let configuration = VlenCodecConfiguration::V0_1(VlenCodecConfigurationV0_1 {
-            index_codecs: self.index_codecs.create_metadatas(options),
-            data_codecs: self.data_codecs.create_metadatas(options),
+            index_codecs: self.index_codecs.try_metadata(options)?,
+            data_codecs: self.data_codecs.try_metadata(options)?,
             index_data_type: self.index_data_type,
             index_location: self.index_location,
         });
-        Some(configuration.into())
+        Ok(Some(configuration.into()))
     }
 
     fn partial_decoder_capability(&self) -> PartialDecoderCapability {

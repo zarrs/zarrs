@@ -94,6 +94,7 @@ mod tests {
         let codec = Adler32Codec::new_with_configuration(&codec_configuration).unwrap();
         let configuration = codec
             .configuration_v3(&CodecMetadataOptions::default())
+            .unwrap()
             .unwrap();
         assert_eq!(serde_json::to_string(&configuration).unwrap(), r"{}");
     }

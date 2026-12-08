@@ -10,8 +10,8 @@ use zarrs::array::{
 use zarrs::metadata::Configuration;
 use zarrs::storage::store::MemoryStore;
 use zarrs_codec::{
-    BytesToBytesCodecTraits, CodecError, CodecMetadataOptions, CodecOptions, CodecTraits,
-    PartialDecoderCapability, PartialEncoderCapability, RecommendedConcurrency,
+    BytesToBytesCodecTraits, CodecCreateError, CodecError, CodecMetadataOptions, CodecOptions,
+    CodecTraits, PartialDecoderCapability, PartialEncoderCapability, RecommendedConcurrency,
 };
 use zarrs_plugin::ZarrVersion;
 
@@ -29,8 +29,8 @@ impl CodecTraits for RecordingCodec {
         &self,
         _version: ZarrVersion,
         _options: &CodecMetadataOptions,
-    ) -> Option<Configuration> {
-        Some(Configuration::default())
+    ) -> Result<Option<Configuration>, CodecCreateError> {
+        Ok(Some(Configuration::default()))
     }
     fn partial_decoder_capability(&self) -> PartialDecoderCapability {
         PartialDecoderCapability {

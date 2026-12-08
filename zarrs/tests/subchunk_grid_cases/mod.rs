@@ -57,8 +57,8 @@ impl CodecTraits for IdentityCodec {
         &self,
         _version: ZarrVersion,
         _options: &CodecMetadataOptions,
-    ) -> Option<Configuration> {
-        Some(Configuration::default())
+    ) -> Result<Option<Configuration>, CodecCreateError> {
+        Ok(Some(Configuration::default()))
     }
 
     fn partial_decoder_capability(&self) -> PartialDecoderCapability {
@@ -181,7 +181,7 @@ impl CodecTraits for DefaultPartialTransposeCodec {
         &self,
         version: ZarrVersion,
         options: &CodecMetadataOptions,
-    ) -> Option<Configuration> {
+    ) -> Result<Option<Configuration>, CodecCreateError> {
         self.inner.configuration(version, options)
     }
 

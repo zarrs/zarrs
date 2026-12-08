@@ -115,8 +115,8 @@ impl CodecTraits for DynamicLocalSubchunkCodec {
         &self,
         _version: ZarrVersion,
         _options: &CodecMetadataOptions,
-    ) -> Option<Configuration> {
-        Some(Configuration::default())
+    ) -> Result<Option<Configuration>, CodecCreateError> {
+        Ok(Some(Configuration::default()))
     }
 
     fn partial_decoder_capability(&self) -> PartialDecoderCapability {
@@ -415,8 +415,8 @@ impl CodecTraits for LocalOnlyReshapeGridCodec {
         &self,
         _version: ZarrVersion,
         _options: &CodecMetadataOptions,
-    ) -> Option<Configuration> {
-        None
+    ) -> Result<Option<Configuration>, CodecCreateError> {
+        Ok(None)
     }
 
     fn partial_decoder_capability(&self) -> PartialDecoderCapability {
@@ -584,8 +584,8 @@ impl CodecTraits for TestSubchunkingCodec {
         &self,
         _version: ZarrVersion,
         _options: &CodecMetadataOptions,
-    ) -> Option<Configuration> {
-        None
+    ) -> Result<Option<Configuration>, CodecCreateError> {
+        Ok(None)
     }
 
     fn partial_decoder_capability(&self) -> PartialDecoderCapability {

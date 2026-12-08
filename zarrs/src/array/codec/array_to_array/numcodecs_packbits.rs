@@ -109,8 +109,8 @@ impl CodecTraits for NumcodecsPackBitsCodec {
         &self,
         _version: ZarrVersion,
         _options: &CodecMetadataOptions,
-    ) -> Option<Configuration> {
-        Some(Configuration::default())
+    ) -> Result<Option<Configuration>, CodecCreateError> {
+        Ok(Some(Configuration::default()))
     }
 
     fn partial_decoder_capability(&self) -> PartialDecoderCapability {
@@ -447,9 +447,9 @@ mod tests {
         };
         let options = CodecMetadataOptions::default();
         assert_eq!(codec.name_v2().as_deref(), Some("packbits"));
-        assert!(codec.configuration_v2(&options).unwrap().is_empty());
+        assert!(codec.configuration_v2(&options)?.unwrap().is_empty());
         assert_eq!(codec.name_v3().as_deref(), Some("numcodecs.packbits"));
-        assert!(codec.configuration_v3(&options).unwrap().is_empty());
+        assert!(codec.configuration_v3(&options)?.unwrap().is_empty());
         let bound = codec.with_context(
             data_type::bool(),
             Some(FillValue::from(false)),
@@ -555,9 +555,9 @@ mod tests {
             };
             let options = CodecMetadataOptions::default();
             assert_eq!(codec.name_v3().as_deref(), Some("numcodecs.packbits"));
-            assert!(codec.configuration_v3(&options).unwrap().is_empty());
+            assert!(codec.configuration_v3(&options)?.unwrap().is_empty());
             assert_eq!(codec.name_v2().as_deref(), Some("packbits"));
-            assert!(codec.configuration_v2(&options).unwrap().is_empty());
+            assert!(codec.configuration_v2(&options)?.unwrap().is_empty());
             let bound = codec.with_context(
                 data_type::bool(),
                 Some(FillValue::from(false)),

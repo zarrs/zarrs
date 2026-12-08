@@ -54,11 +54,11 @@ impl CodecTraits for Adler32Codec {
         &self,
         _version: ZarrVersion,
         _options: &CodecMetadataOptions,
-    ) -> Option<Configuration> {
+    ) -> Result<Option<Configuration>, CodecCreateError> {
         let configuration = Adler32CodecConfiguration::V1(Adler32CodecConfigurationV1 {
             location: self.location,
         });
-        Some(configuration.into())
+        Ok(Some(configuration.into()))
     }
 
     fn partial_decoder_capability(&self) -> PartialDecoderCapability {

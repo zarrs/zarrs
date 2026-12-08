@@ -742,12 +742,14 @@ impl Codec {
     }
 
     /// Create the codec configuration.
-    #[must_use]
+    ///
+    /// # Errors
+    /// Returns a [`CodecCreateError`] if the configuration cannot be created.
     pub fn configuration(
         &self,
         version: ZarrVersion,
         options: &CodecMetadataOptions,
-    ) -> Option<Configuration> {
+    ) -> Result<Option<Configuration>, CodecCreateError> {
         match self {
             Self::ArrayToArray(codec) => codec.configuration(version, options),
             Self::ArrayToBytes(codec) => codec.configuration(version, options),
@@ -756,14 +758,24 @@ impl Codec {
     }
 
     /// Create the Zarr V3 codec configuration.
-    #[must_use]
-    pub fn configuration_v3(&self, options: &CodecMetadataOptions) -> Option<Configuration> {
+    ///
+    /// # Errors
+    /// Returns a [`CodecCreateError`] if the configuration cannot be created.
+    pub fn configuration_v3(
+        &self,
+        options: &CodecMetadataOptions,
+    ) -> Result<Option<Configuration>, CodecCreateError> {
         self.configuration(ZarrVersion::V3, options)
     }
 
     /// Create the Zarr V2 codec configuration.
-    #[must_use]
-    pub fn configuration_v2(&self, options: &CodecMetadataOptions) -> Option<Configuration> {
+    ///
+    /// # Errors
+    /// Returns a [`CodecCreateError`] if the configuration cannot be created.
+    pub fn configuration_v2(
+        &self,
+        options: &CodecMetadataOptions,
+    ) -> Result<Option<Configuration>, CodecCreateError> {
         self.configuration(ZarrVersion::V2, options)
     }
 }
@@ -851,7 +863,7 @@ impl SubsetOutOfBoundsError {
 
 /// A codec creation error.
 ///
-/// This is used for failures while creating codecs from metadata, reconfiguring codecs, or binding
+/// This is used for failures while creating codecs or their metadata, reconfiguring codecs, or binding
 /// unbound array codecs to a decoded data type and fill value.
 #[derive(Clone, Debug, Error)]
 pub enum CodecCreateError {
