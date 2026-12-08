@@ -25,8 +25,8 @@ use zarrs_codec::{
     ArrayBytesTarget, ArrayCodecTraits, ArrayToBytesCodecTraits,
     AsyncArrayPartialDecoderSubchunkingTraits, AsyncArrayPartialDecoderTraits,
     AsyncBytesPartialDecoderTraits, ByteIntervalPartialDecoder, CodecError, CodecOptions,
-    ExpectedOptionalBytesError, InvalidNumberOfElementsError, copy_fill_value_into,
-    decode_into_array_bytes_target,
+    InvalidNumberOfElementsError, copy_fill_value_into, copy_fill_value_into_elements,
+    decode_into_array_bytes_target, decode_into_array_bytes_target_elements,
 };
 use zarrs_storage::StorageError;
 use zarrs_storage::byte_range::{ByteLength, ByteOffset};
@@ -288,7 +288,7 @@ unsafe impl<T: AsyncBytesPartialDecoderTraits + ?Sized + 'static>
                     decode_into_array_bytes_target(data_type, &decoded_value, output_target)
                 }
             }
-            (true, None, output_target) if !data_type.is_optional() => {
+            (true, None, output_target) => {
                 indexer.validate(self.subchunk_grid.array_shape())?;
                 partial_decode_fixed_indexer_into(
                     &self.input_handle,
@@ -848,9 +848,6 @@ async fn partial_decode_fixed_indexer_into<T: AsyncBytesPartialDecoderTraits + ?
         };
     }
 
-    let ArrayBytesTarget::Fixed(output_view) = output_target else {
-        return Err(ExpectedOptionalBytesError.into());
-    };
     futures::stream::iter(groups)
         .map(|(subchunk_index, group)| async move {
             let bytes = if let Some(decoder) =
@@ -860,8 +857,7 @@ async fn partial_decode_fixed_indexer_into<T: AsyncBytesPartialDecoderTraits + ?
                     decoder
                         .partial_decode(&group, options, resources)
                         .await?
-                        .into_owned()
-                        .into_fixed()?,
+                        .into_owned(),
                 )
             } else {
                 None
@@ -871,9 +867,14 @@ async fn partial_decode_fixed_indexer_into<T: AsyncBytesPartialDecoderTraits + ?
         .buffer_unordered(subchunk_concurrent_limit)
         .try_for_each(|(positions, bytes)| {
             let result = if let Some(bytes) = bytes {
-                output_view.copy_elements_from_slice(&positions, &bytes)
+                decode_into_array_bytes_target_elements(
+                    data_type,
+                    &bytes,
+                    &positions,
+                    output_target,
+                )
             } else {
-                output_view.fill_elements(&positions, fill_value.as_ne_bytes())
+                copy_fill_value_into_elements(data_type, fill_value, &positions, output_target)
             };
             futures::future::ready(result)
         })

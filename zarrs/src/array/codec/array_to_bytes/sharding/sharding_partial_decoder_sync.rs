@@ -19,9 +19,10 @@ use crate::array::{
 };
 use zarrs_codec::{
     ArrayBytesTarget, ArrayCodecTraits, ArrayToBytesCodecTraits, ByteIntervalPartialDecoder,
-    CodecError, CodecOptions, ExpectedOptionalBytesError, InvalidNumberOfElementsError,
+    CodecError, CodecOptions, InvalidNumberOfElementsError,
     SyncArrayPartialDecoderSubchunkingTraits, SyncArrayPartialDecoderTraits,
-    SyncBytesPartialDecoderTraits, copy_fill_value_into, decode_into_array_bytes_target,
+    SyncBytesPartialDecoderTraits, copy_fill_value_into, copy_fill_value_into_elements,
+    decode_into_array_bytes_target, decode_into_array_bytes_target_elements,
 };
 use zarrs_storage::StorageError;
 use zarrs_storage::byte_range::{ByteLength, ByteOffset, ByteRange};
@@ -286,7 +287,7 @@ unsafe impl<T: SyncBytesPartialDecoderTraits + ?Sized + 'static>
                     decode_into_array_bytes_target(data_type, &decoded_value, output_target)
                 }
             }
-            (true, None, output_target) if !data_type.is_optional() => {
+            (true, None, output_target) => {
                 indexer.validate(self.subchunk_grid.array_shape())?;
                 partial_decode_fixed_indexer_into(
                     &self.input_handle,
@@ -626,9 +627,6 @@ fn partial_decode_fixed_indexer_into<T: SyncBytesPartialDecoderTraits + ?Sized +
         };
     }
 
-    let ArrayBytesTarget::Fixed(output_view) = output_target else {
-        return Err(ExpectedOptionalBytesError.into());
-    };
     let decoded = groups
         .into_iter()
         .collect::<Vec<_>>()
@@ -639,8 +637,7 @@ fn partial_decode_fixed_indexer_into<T: SyncBytesPartialDecoderTraits + ?Sized +
                     Ok::<_, CodecError>(
                         decoder
                             .partial_decode(&group, options, &resources)?
-                            .into_owned()
-                            .into_fixed()?,
+                            .into_owned(),
                     )
                 })
                 .transpose()?;
@@ -649,9 +646,9 @@ fn partial_decode_fixed_indexer_into<T: SyncBytesPartialDecoderTraits + ?Sized +
         .collect::<Result<Vec<_>, _>>()?;
     for (positions, bytes) in decoded {
         if let Some(bytes) = bytes {
-            output_view.copy_elements_from_slice(&positions, &bytes)?;
+            decode_into_array_bytes_target_elements(data_type, &bytes, &positions, output_target)?;
         } else {
-            output_view.fill_elements(&positions, fill_value.as_ne_bytes())?;
+            copy_fill_value_into_elements(data_type, fill_value, &positions, output_target)?;
         }
     }
     Ok(())
