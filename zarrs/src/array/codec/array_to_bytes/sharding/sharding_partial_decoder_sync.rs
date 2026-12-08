@@ -583,6 +583,8 @@ fn partial_decode_fixed_indexer_into<T: SyncBytesPartialDecoderTraits + ?Sized +
     output_target: &mut ArrayBytesTarget<'_>,
 ) -> Result<(), CodecError> {
     let data_type = inner_codecs.data_type();
+    // Reject a mismatched target before decoding any subchunk
+    output_target.check_data_type(data_type)?;
     let fill_value = inner_codecs
         .fill_value()
         .ok_or(CodecError::UndefinedFillValue)?;

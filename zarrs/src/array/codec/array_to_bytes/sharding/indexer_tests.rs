@@ -402,6 +402,46 @@ pub(super) fn fixed_view<'a>(
     }
 }
 
+/// Assert that `$decode` rejects targets of `$len` elements that do not match the 2-byte data type of a fixture (1-byte elements, or an extra optional layer), without writing to them.
+macro_rules! assert_mismatched_targets_rejected {
+    ($len:expr, |$target:ident| $decode:expr) => {
+        for (size, optional) in [(1, false), (2, true)] {
+            let len: usize = $len;
+            let shape = vec![len as u64];
+            let mut data = vec![u8::MAX; len * size];
+            let mut mask = vec![u8::MAX; len];
+            {
+                let subset = ArraySubset::new_with_shape(shape.clone());
+                // SAFETY: the data and mask are distinct buffers, each with only this view.
+                let (data_view, mask_view) = unsafe {
+                    (
+                        ArrayBytesFixedDisjointView::new(
+                            UnsafeCellSlice::new(&mut data),
+                            size,
+                            &shape,
+                            subset.clone(),
+                        )
+                        .unwrap(),
+                        ArrayBytesFixedDisjointView::new(
+                            UnsafeCellSlice::new(&mut mask),
+                            1,
+                            &shape,
+                            subset,
+                        )
+                        .unwrap(),
+                    )
+                };
+                let mut $target = ArrayBytesTarget::from(data_view);
+                if optional {
+                    $target = $target.with_optional_mask(mask_view).unwrap();
+                }
+                assert!($decode.is_err());
+            }
+            assert!(data.iter().chain(&mask).all(|&byte| byte == u8::MAX));
+        }
+    };
+}
+
 #[test]
 fn sharding_indexer_batches() {
     let shape = vec![NonZeroU64::new(4).unwrap(); 2];
@@ -464,6 +504,15 @@ fn sharding_indexer_batches() {
                 assert_eq!(output, expected_output(&expected, strided));
                 counts.check(&sizes);
             }
+        }
+        // Mismatched targets are rejected before any subchunk is decoded
+        if !variable {
+            counts.reset();
+            // Stored subchunks only, so a subchunk is decoded before any is filled
+            let indices = &vec![vec![3, 3], vec![0, 2], vec![2, 0]];
+            assert_mismatched_targets_rejected!(indices.len(), |target| decoder
+                .partial_decode_into(indices, &mut target, &options, &resources));
+            counts.check(&[]);
         }
         counts.reset();
         for indices in [vec![vec![0, 4]], vec![vec![0]]] {
@@ -549,6 +598,16 @@ async fn async_sharding_indexer_batches() {
                 assert_eq!(output, expected_output(&expected, strided));
                 counts.check(&sizes);
             }
+        }
+        // Mismatched targets are rejected before any subchunk is decoded
+        if !variable {
+            counts.reset();
+            // Stored subchunks only, so a subchunk is decoded before any is filled
+            let indices = &vec![vec![3, 3], vec![0, 2], vec![2, 0]];
+            assert_mismatched_targets_rejected!(indices.len(), |target| decoder
+                .partial_decode_into(indices, &mut target, &options, &resources)
+                .await);
+            counts.check(&[]);
         }
         counts.reset();
         for indices in [vec![vec![0, 4]], vec![vec![0]]] {
