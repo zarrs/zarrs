@@ -807,6 +807,23 @@ impl<'a> ArrayBytesFixedDisjointView<'a> {
         Ok(())
     }
 
+    /// Fill every byte of the selected elements with `byte`.
+    pub(crate) fn fill_elements_with_byte(
+        &mut self,
+        positions: &[usize],
+        byte: u8,
+    ) -> Result<(), CodecError> {
+        let mut indices = self.element_indices();
+        with_small_len!(self.data_type_size, |size| {
+            for &position in positions {
+                let index = indices.get(position)?;
+                // SAFETY: each checked index addresses one element of this exclusively borrowed view.
+                unsafe { self.region_mut(index, size) }.fill(MaybeUninit::new(byte));
+            }
+        });
+        Ok(())
+    }
+
     /// Map the positions of elements in the view (in C order) to their element indices in the underlying bytes.
     fn element_indices(&self) -> ElementIndices<'_> {
         let indices = &self.runs;
