@@ -113,14 +113,19 @@ use zarrs_plugin::{
 
 /// A target for decoding array bytes into a preallocated output view.
 ///
-/// This enum mirrors the structure of [`ArrayBytes`] to support decoding fixed-length
-/// and optional data types into preallocated views.
+/// This enum mirrors the structure of [`ArrayBytes`] to support decoding fixed-length and optional data types into preallocated views.
 ///
 /// # Output requirements
 ///
 /// A successful decode must initialize every element of the target, including all optional masks.
-/// Mask bytes must use the representation defined by [`ArrayBytesMask`]. Callers may rely on this
-/// contract to adopt decoded masks without checking them again.
+/// Mask bytes must use the representation defined by [`ArrayBytesMask`].
+/// Callers may rely on this contract to adopt decoded masks without checking them again.
+///
+/// # Variable-sized data types
+///
+/// A target holds fixed-size elements (plus optional validity masks) because its views locate each element by its strides, which requires a constant element size.
+/// Variable-sized data types have no target, since the position of an element in variable-length bytes depends on the sizes of all elements before it.
+/// They are decoded to [`ArrayBytes::Variable`] instead, and decoded chunks are merged once all of their sizes are known.
 #[non_exhaustive]
 pub enum ArrayBytesTarget<'a> {
     /// Target for non-optional (fixed-length) data.
@@ -230,7 +235,8 @@ impl<'a> ArrayBytesTarget<'a> {
     /// The target needs one [`Optional`](Self::Optional) layer per optional nesting level of `data_type`, and its innermost data needs the element size of `data_type`.
     ///
     /// # Errors
-    /// Returns a [`CodecError`] if `data_type` is variable-sized or does not match the target.
+    /// Returns a [`CodecError`] if `data_type` does not match the target.
+    /// Variable-sized data types are always rejected, see [variable-sized data types](ArrayBytesTarget#variable-sized-data-types).
     pub fn check_data_type(&self, data_type: &DataType) -> Result<(), CodecError> {
         match (data_type, self) {
             (DataType::Optional(optional), Self::Optional(optional_target)) => {
