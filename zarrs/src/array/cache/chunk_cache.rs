@@ -531,56 +531,36 @@ mod tests {
 
     #[test]
     fn chunk_cache_shares_retrieval_error() {
-        const WAITERS: usize = 7;
+        use std::task::{Context, Poll, Waker};
+
         let chunk_indices = ArrayIndices::from([0].as_slice());
         for cache in [
             SyncChunkCacheEncoded::new_chunk_limit(4),
             SyncChunkCacheEncoded::new_size_limit(100, None),
         ] {
-            let calls = AtomicUsize::new(0);
-            let (loader_started_tx, loader_started_rx) = std::sync::mpsc::channel();
-            let waiters_ready = std::sync::Barrier::new(WAITERS + 1);
-            std::thread::scope(|scope| {
-                let loader = scope.spawn(|| {
-                    SyncChunkCacheTraits::try_get_or_insert_with(
-                        &cache,
-                        chunk_indices.clone(),
-                        &mut || {
-                            calls.fetch_add(1, Ordering::Relaxed);
-                            loader_started_tx.send(()).unwrap();
-                            // Wait until every waiter is about to enter `try_get_or_insert_with`, then give
-                            // them time to register on the placeholder before failing.
-                            waiters_ready.wait();
-                            std::thread::sleep(std::time::Duration::from_millis(50));
-                            Err(ArrayError::Other("failed".to_string()))
-                        },
-                    )
-                });
+            let wait = || Box::pin(cache.cache.inner().get_value_or_guard_async(&chunk_indices));
+            let mut waiters = [wait(), wait()];
+            let mut cx = Context::from_waker(Waker::noop());
+            let loader_err = SyncChunkCacheTraits::try_get_or_insert_with(
+                &cache,
+                chunk_indices.clone(),
+                &mut || {
+                    // Poll each waiter while the sync loader owns the placeholder.
+                    // Pending confirms registration before the loader fails.
+                    for waiter in &mut waiters {
+                        assert!(waiter.as_mut().poll(&mut cx).is_pending());
+                    }
+                    Err(ArrayError::Other("failed".to_string()))
+                },
+            )
+            .unwrap_err();
 
-                loader_started_rx.recv().unwrap();
-                let waiters: Vec<_> = (0..WAITERS)
-                    .map(|_| {
-                        scope.spawn(|| {
-                            waiters_ready.wait();
-                            SyncChunkCacheTraits::try_get_or_insert_with(
-                                &cache,
-                                chunk_indices.clone(),
-                                &mut || {
-                                    calls.fetch_add(1, Ordering::Relaxed);
-                                    Err(ArrayError::Other("unexpected retry".to_string()))
-                                },
-                            )
-                        })
-                    })
-                    .collect();
-
-                let loader_err = loader.join().unwrap().unwrap_err();
-                for waiter in waiters {
-                    let waiter_err = waiter.join().unwrap().unwrap_err();
-                    assert!(Arc::ptr_eq(&loader_err, &waiter_err));
-                }
-            });
-            assert_eq!(calls.into_inner(), 1);
+            for mut waiter in waiters {
+                let Poll::Ready(Ok(Err(waiter_err))) = waiter.as_mut().poll(&mut cx) else {
+                    panic!("waiter did not receive the loader's error");
+                };
+                assert!(Arc::ptr_eq(&loader_err, &waiter_err));
+            }
             assert_eq!(cache.len(), 0);
             assert_eq!(cache.size(), 0);
             assert!(!cache.invalidate_chunk(&chunk_indices));
