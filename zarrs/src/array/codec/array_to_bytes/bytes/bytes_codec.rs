@@ -455,7 +455,7 @@ unsafe impl zarrs_codec::ArrayToBytesCodecDirectDecodeTraits for BytesCodecBound
 
         let bytes = input.into_bytes(options, resources)?;
         let decoded = self.decode(bytes, shape, options, resources)?;
-        decode_into_array_bytes_target(&decoded, output_target)
+        decode_into_array_bytes_target(self.data_type(), &decoded, output_target)
     }
 }
 

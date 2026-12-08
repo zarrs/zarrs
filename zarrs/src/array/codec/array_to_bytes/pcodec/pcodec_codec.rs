@@ -401,6 +401,6 @@ unsafe impl zarrs_codec::ArrayToBytesCodecDirectDecodeTraits for PcodecCodecBoun
         }
 
         let bytes = self.decode(bytes, shape, options, resources)?;
-        decode_into_array_bytes_target(&bytes, output_target)
+        decode_into_array_bytes_target(self.data_type(), &bytes, output_target)
     }
 }

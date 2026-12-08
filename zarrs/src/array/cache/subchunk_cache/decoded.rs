@@ -323,9 +323,10 @@ impl<'a> ChunkSubchunks<'a> {
                     copy_fill_value_into(self.data_type, self.fill_value, &mut piece_target)?;
                 }
                 Some(bytes) if overlap == *subchunk_subset => {
-                    decode_into_array_bytes_target(bytes, &mut piece_target)?;
+                    decode_into_array_bytes_target(self.data_type, bytes, &mut piece_target)?;
                 }
                 Some(bytes) => decode_into_array_bytes_target(
+                    self.data_type,
                     &bytes.extract_array_subset(
                         &overlap.relative_to(subchunk_subset.start())?,
                         subchunk_subset.shape(),
@@ -741,7 +742,7 @@ where
             let bytes = self
                 .async_cached_partial_chunk_bytes(array, chunk_indices, indexer, options, resources)
                 .await?;
-            return decode_into_array_bytes_target(&bytes, output_target)
+            return decode_into_array_bytes_target(array.data_type(), &bytes, output_target)
                 .map_err(ArrayError::CodecError);
         }
         let chunk = ChunkSubchunks::new(array, self.level, chunk_indices)?;
@@ -946,7 +947,7 @@ where
             .await
             .map_err(codec_error)?
         {
-            Some(bytes) => decode_into_array_bytes_target(&bytes, output_target),
+            Some(bytes) => decode_into_array_bytes_target(self.data_type(), &bytes, output_target),
             None => {
                 self.inner
                     .partial_decode_into(indexer, output_target, options, resources)

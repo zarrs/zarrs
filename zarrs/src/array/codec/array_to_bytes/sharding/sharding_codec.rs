@@ -823,7 +823,7 @@ unsafe impl zarrs_codec::ArrayToBytesCodecDirectDecodeTraits for ShardingCodecBo
         }
         // Subchunks are placed by their position in the shard, which needs a target with the shard shape
         let decoded = self.decode(encoded_shard, shape, options, resources)?;
-        decode_into_array_bytes_target(&decoded, output_target)
+        decode_into_array_bytes_target(self.data_type(), &decoded, output_target)
     }
 }
 

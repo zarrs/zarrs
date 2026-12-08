@@ -595,7 +595,7 @@ unsafe impl zarrs_codec::ArrayToArrayCodecDirectDecodeTraits for FixedScaleOffse
             && view.num_contiguous_elements() as u64 != view.num_elements()
         {
             let decoded = self.decode(bytes, shape, options, resources)?;
-            return decode_into_array_bytes_target(&decoded, target);
+            return decode_into_array_bytes_target(self.data_type(), &decoded, target);
         }
         decode_into_view(
             &bytes.into_fixed()?,

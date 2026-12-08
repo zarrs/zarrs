@@ -1182,14 +1182,35 @@ fn copy_fill_value_bytes_into(
     }
 }
 
-/// Helper function to decode `ArrayBytes` into a target, handling mask and data separately.
+/// Check that `bytes` holds `num_elements` elements of `data_type`, and that `target` matches `data_type`.
+fn check_bytes(
+    data_type: &DataType,
+    bytes: &ArrayBytes,
+    target: &ArrayBytesTarget<'_>,
+    num_elements: u64,
+) -> Result<(), CodecError> {
+    target.check_data_type(data_type)?;
+    validate_bytes(bytes, num_elements, data_type)
+}
+
+/// Decode `bytes` holding elements of `data_type` into `target`.
 ///
-/// This function handles the common pattern of decoding `ArrayBytes` into an `ArrayBytesTarget`,
-/// properly handling optional data types.
+/// [`ArrayBytes::Fixed`] is untyped, so only the byte lengths of fixed bytes can be checked against `data_type`.
 ///
 /// # Errors
-/// Returns a [`CodecError`] if the bytes are incompatible with the target.
+/// Returns a [`CodecError`] if `data_type` is variable-sized, `target` does not match `data_type`, or `bytes` does not hold one element of `data_type` per element of `target`.
+/// Errors are returned before anything is written.
 pub fn decode_into_array_bytes_target(
+    data_type: &DataType,
+    bytes: &ArrayBytes,
+    target: &mut ArrayBytesTarget<'_>,
+) -> Result<(), CodecError> {
+    check_bytes(data_type, bytes, target, target.num_elements())?;
+    decode_into_target(bytes, target)
+}
+
+/// Decode `bytes` into `target`, which have been checked by [`check_bytes`].
+fn decode_into_target(
     bytes: &ArrayBytes,
     target: &mut ArrayBytesTarget<'_>,
 ) -> Result<(), CodecError> {
@@ -1203,7 +1224,7 @@ pub fn decode_into_array_bytes_target(
         // Optional source → Optional target (recursive)
         (ArrayBytes::Optional(optional_bytes), ArrayBytesTarget::Optional(optional_target)) => {
             // Recursively decode the inner data
-            decode_into_array_bytes_target(optional_bytes.data(), &mut optional_target.data)?;
+            decode_into_target(optional_bytes.data(), &mut optional_target.data)?;
             // Decode the mask
             optional_target
                 .mask

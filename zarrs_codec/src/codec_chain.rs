@@ -1089,7 +1089,7 @@ unsafe impl crate::ArrayToBytesCodecDirectDecodeTraits for CodecChainBound {
                 options,
                 resources,
             )?;
-            return decode_into_array_bytes_target(&bytes, output_target);
+            return decode_into_array_bytes_target(self.data_type(), &bytes, output_target);
         };
         self.decode_into_array_to_array(
             0,

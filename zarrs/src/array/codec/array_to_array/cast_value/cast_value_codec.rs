@@ -478,7 +478,7 @@ unsafe impl zarrs_codec::ArrayToArrayCodecDirectDecodeTraits for CastValueCodecB
             }
         } else {
             let decoded = self.decode(bytes, shape, options, resources)?;
-            decode_into_array_bytes_target(&decoded, target)
+            decode_into_array_bytes_target(self.data_type(), &decoded, target)
         }
     }
 }

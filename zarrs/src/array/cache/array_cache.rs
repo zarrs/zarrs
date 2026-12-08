@@ -323,7 +323,8 @@ pub(crate) mod array_cache_sealed {
             resources: &Resources,
         ) -> Result<(), ArrayError> {
             let bytes = self.cached_chunk_bytes(array, chunk_indices, options, resources)?;
-            decode_into_array_bytes_target(&bytes, output_target).map_err(ArrayError::CodecError)
+            decode_into_array_bytes_target(array.data_type(), &bytes, output_target)
+                .map_err(ArrayError::CodecError)
         }
 
         /// Return the elements of the chunk at `chunk_indices` selected by `indexer`, through the cache.
@@ -352,7 +353,8 @@ pub(crate) mod array_cache_sealed {
         ) -> Result<(), ArrayError> {
             let bytes =
                 self.cached_partial_chunk_bytes(array, chunk_indices, indexer, options, resources)?;
-            decode_into_array_bytes_target(&bytes, output_target).map_err(ArrayError::CodecError)
+            decode_into_array_bytes_target(array.data_type(), &bytes, output_target)
+                .map_err(ArrayError::CodecError)
         }
 
         /// Invalidate everything cached for `array`.
@@ -626,7 +628,8 @@ pub(crate) mod array_cache_sealed {
             let bytes = self
                 .async_cached_chunk_bytes(array, chunk_indices, options, resources)
                 .await?;
-            decode_into_array_bytes_target(&bytes, output_target).map_err(ArrayError::CodecError)
+            decode_into_array_bytes_target(array.data_type(), &bytes, output_target)
+                .map_err(ArrayError::CodecError)
         }
 
         /// Return the elements of the chunk at `chunk_indices` selected by `indexer`, through the cache.
@@ -655,7 +658,8 @@ pub(crate) mod array_cache_sealed {
             let bytes = self
                 .async_cached_partial_chunk_bytes(array, chunk_indices, indexer, options, resources)
                 .await?;
-            decode_into_array_bytes_target(&bytes, output_target).map_err(ArrayError::CodecError)
+            decode_into_array_bytes_target(array.data_type(), &bytes, output_target)
+                .map_err(ArrayError::CodecError)
         }
 
         /// Invalidate everything cached for `array`.

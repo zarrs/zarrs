@@ -192,7 +192,7 @@ impl<T: SyncArrayPartialDecoderTraits + ?Sized> SyncArrayPartialDecoderDecodeInt
             .into());
         }
         let decoded_value = self.partial_decode(indexer, options, resources)?;
-        decode_into_array_bytes_target(&decoded_value, output_target)
+        decode_into_array_bytes_target(self.data_type(), &decoded_value, output_target)
     }
 }
 

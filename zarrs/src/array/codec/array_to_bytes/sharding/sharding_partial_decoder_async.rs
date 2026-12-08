@@ -285,7 +285,7 @@ unsafe impl<T: AsyncBytesPartialDecoderTraits + ?Sized + 'static>
                     .await
                 } else {
                     let decoded_value = self.partial_decode(indexer, options, resources).await?;
-                    decode_into_array_bytes_target(&decoded_value, output_target)
+                    decode_into_array_bytes_target(data_type, &decoded_value, output_target)
                 }
             }
             (true, None, output_target) if !data_type.is_optional() => {
@@ -305,7 +305,7 @@ unsafe impl<T: AsyncBytesPartialDecoderTraits + ?Sized + 'static>
             }
             (_, _, output_target) => {
                 let decoded_value = self.partial_decode(indexer, options, resources).await?;
-                decode_into_array_bytes_target(&decoded_value, output_target)
+                decode_into_array_bytes_target(data_type, &decoded_value, output_target)
             }
         }
     }
@@ -452,7 +452,7 @@ async fn partial_decode_fixed_array_subset_into<
         // SAFETY: subchunks are disjoint array subsets and each target is dropped before the next.
         let mut subchunk_target = unsafe { output_target.subdivide(output_subset) }?;
         if let Some(decoded) = decoded {
-            decode_into_array_bytes_target(&decoded, &mut subchunk_target)?;
+            decode_into_array_bytes_target(data_type, &decoded, &mut subchunk_target)?;
         } else {
             copy_fill_value_into(data_type, fill_value, &mut subchunk_target)?;
         }

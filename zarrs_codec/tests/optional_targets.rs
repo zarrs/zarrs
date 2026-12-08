@@ -7,6 +7,10 @@ use zarrs_codec::{
     IncompatibleOptionalMaskError, decode_into_array_bytes_target,
 };
 
+#[path = "support/fixed_data_type.rs"]
+mod fixed_data_type;
+use fixed_data_type::fixed_data_type;
+
 const SHAPE: [u64; 2] = [3, 4];
 
 /// Build a `u16` target covering `subset`, with `masks` ordered from outermost to innermost.
@@ -89,7 +93,8 @@ fn optional_targets_nest_masks_outer_to_inner() {
             assert_eq!(target.shape(), subset.shape());
             assert_eq!(target.num_elements(), 4);
             let source = source(&source_data, &source_masks[..depth_]);
-            decode_into_array_bytes_target(&source, &mut target).unwrap();
+            decode_into_array_bytes_target(&fixed_data_type(2, depth_), &source, &mut target)
+                .unwrap();
         }
 
         let mut expected_data = [0xa5; 24];
@@ -131,7 +136,8 @@ fn subdivided_targets_preserve_structure() {
                 assert_eq!(depth(&sub), depth_);
                 assert_eq!(sub.shape(), sub_subset.shape());
                 let source = source(sub_data, &sub_masks[..depth_]);
-                decode_into_array_bytes_target(&source, &mut sub).unwrap();
+                decode_into_array_bytes_target(&fixed_data_type(2, depth_), &source, &mut sub)
+                    .unwrap();
             }
         }
 
@@ -151,6 +157,64 @@ fn subdivided_targets_preserve_structure() {
         }
         assert_eq!(data, expected_data);
         assert_eq!(masks, expected_masks);
+    }
+}
+
+#[test]
+fn decode_errors_leave_target_unchanged() {
+    let subset = ArraySubset::new_with_ranges(&[1..3, 1..3]);
+    let mask = |len: usize| ArrayBytesMask::new(vec![1; len]).unwrap();
+    let flen = |len: usize| ArrayBytes::new_flen(vec![7; len]);
+    // (case, data type, source, target depth)
+    let cases = [
+        (
+            "short mask",
+            fixed_data_type(2, 1),
+            flen(8).with_optional_mask(mask(3)),
+            1,
+        ),
+        (
+            "short inner mask",
+            fixed_data_type(2, 2),
+            flen(8).with_optional_masks([mask(4), mask(3)]),
+            2,
+        ),
+        ("wrong byte length", fixed_data_type(2, 0), flen(7), 0),
+        (
+            "wrong inner byte length",
+            fixed_data_type(2, 1),
+            flen(7).with_optional_mask(mask(4)),
+            1,
+        ),
+        (
+            "source mask depth",
+            fixed_data_type(2, 2),
+            flen(8).with_optional_mask(mask(4)),
+            2,
+        ),
+        (
+            "target mask depth",
+            fixed_data_type(2, 1),
+            flen(8).with_optional_mask(mask(4)),
+            2,
+        ),
+        (
+            "element size",
+            fixed_data_type(4, 1),
+            flen(16).with_optional_mask(mask(4)),
+            1,
+        ),
+    ];
+    for (case, data_type, source, depth_) in &cases {
+        let mut data = [0xa5; 24];
+        let mut masks = vec![[0xa5; 12]; *depth_];
+        {
+            let mut target = target(&mut data, &mut masks, &subset);
+            let result = decode_into_array_bytes_target(data_type, source, &mut target);
+            assert!(result.is_err(), "{case}");
+        }
+        assert_eq!(data, [0xa5; 24], "{case}");
+        assert_eq!(masks, vec![[0xa5; 12]; *depth_], "{case}");
     }
 }
 
@@ -402,7 +466,12 @@ fn transformed_optional_targets_keep_masks_aligned() {
                         .iter()
                         .map(|mask| ArrayBytesMask::new(mask).unwrap()),
                 );
-                decode_into_array_bytes_target(&source, &mut transformed).unwrap();
+                decode_into_array_bytes_target(
+                    &fixed_data_type(2, depth_),
+                    &source,
+                    &mut transformed,
+                )
+                .unwrap();
             }
             let mut expected_data = [0xa5; 24];
             let mut expected_masks = vec![[0xa5; 12]; depth_];

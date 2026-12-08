@@ -283,7 +283,7 @@ unsafe impl<T: SyncBytesPartialDecoderTraits + ?Sized + 'static>
                     )
                 } else {
                     let decoded_value = self.partial_decode(indexer, options, resources)?;
-                    decode_into_array_bytes_target(&decoded_value, output_target)
+                    decode_into_array_bytes_target(data_type, &decoded_value, output_target)
                 }
             }
             (true, None, output_target) if !data_type.is_optional() => {
@@ -302,7 +302,7 @@ unsafe impl<T: SyncBytesPartialDecoderTraits + ?Sized + 'static>
             }
             (_, _, output_target) => {
                 let decoded_value = self.partial_decode(indexer, options, resources)?;
-                decode_into_array_bytes_target(&decoded_value, output_target)
+                decode_into_array_bytes_target(data_type, &decoded_value, output_target)
             }
         }
     }

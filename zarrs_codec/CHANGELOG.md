@@ -28,6 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Add `ArrayBytesFixedDisjointView::{copy_elements_from_slice,fill_elements}` for scattering elements into a view
 - Add `ArrayBytesTarget::{with_optional_mask,with_optional_masks,shape,subdivide,permuted_axes,reshaped,reborrow}` to build, subdivide, transform and reborrow targets without depending on their structure
   - `with_optional_mask(s)` return the new `WithOptionalMaskError`, which holds the target and mask(s) and converts to the new `IncompatibleOptionalMaskError` (`CodecError::IncompatibleOptionalMask`), unless each mask has one byte per element and addresses the same elements of its bytes as the data (the same shape, offset and strides)
+- Add `ArrayBytesTarget::check_data_type` to check the structure and element size of a target against a data type
 - Add `ArrayToArrayCodecTraits::as_direct_decoder`, the `unsafe` `ArrayToArrayCodecDirectDecodeTraits` trait, and the blanket-implemented `ArrayToArrayCodecDecodeIntoExt::decode_into`, which decodes into an output target (with `decode` and a copy for codecs without a direct decoder), and which a codec chain calls for the outermost array-to-array codec that cannot remap the target
   - `ArrayToArrayCodecDirectDecodeTraits::encoded_target` (default `None`) lets a codec that only reorders or relabels elements on decode express its decode as a transform of the output target, so a codec chain decodes the encoded representation directly into it
   - `ArrayToArrayCodecDirectDecodeTraits::decode_into_direct` defaults to `decode` and a checked copy, so such a codec need not implement it
@@ -56,6 +57,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Rename `{Array,Bytes}Partial{Decoder,Encoder}Traits` to `Sync*` and `ArrayPartialDecoderSubchunkingTraits` to `SyncArrayPartialDecoderSubchunkingTraits`
 - **Breaking**: Unify `ByteIntervalPartialDecoder` and `AsyncByteIntervalPartialDecoder` into a generic `ByteIntervalPartialDecoder<T: ?Sized>` supporting both sync and async partial decoding
 - **Breaking**: `ArrayBytes` and `ArrayBytesTarget` are non-exhaustive, so downstream matches require a wildcard arm
+- **Breaking**: `decode_into_array_bytes_target` takes the `&DataType` of the bytes, and checks the bytes and target against it before writing
 - **Breaking**: `update_array_bytes` takes `&DataType` instead of `DataTypeSize`, checking fixed, variable, and nested optional layouts against both the original bytes and update bytes
 - **Breaking**: Box `CodecError::CodecCreateError` to retain the error-size limits after `DataType` becomes an enum; conversion from `CodecCreateError` is retained
 - **Breaking**: `ArrayToBytesCodecDecodeIntoExt::decode_into` accepts `BytesDecodeInput`, resolving immediate or deferred encoded bytes without cloning them

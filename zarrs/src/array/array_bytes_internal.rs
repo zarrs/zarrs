@@ -676,8 +676,12 @@ mod tests {
                                 &fill_value,
                             )
                             .unwrap();
-                            zarrs_codec::decode_into_array_bytes_target(&bytes, &mut target)
-                                .unwrap();
+                            zarrs_codec::decode_into_array_bytes_target(
+                                &data_type,
+                                &bytes,
+                                &mut target,
+                            )
+                            .unwrap();
                         }
                     }
                     // Compare raw data too, including placeholder bytes beneath null masks.

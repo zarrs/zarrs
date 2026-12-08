@@ -385,7 +385,7 @@ impl<T: ArrayToBytesCodecTraits + ?Sized> ArrayToBytesCodecDecodeIntoExt for T {
         } else {
             let bytes = input.into_bytes(options, resources)?;
             let bytes = self.decode(bytes, shape, options, resources)?;
-            decode_into_array_bytes_target(&bytes, output_target)
+            decode_into_array_bytes_target(self.data_type(), &bytes, output_target)
         }
     }
 }

@@ -14,6 +14,10 @@ use zarrs_codec::*;
 use zarrs_data_type::{DataType, FillValue};
 use zarrs_plugin::{ExtensionName, ZarrVersion};
 
+#[path = "support/fixed_data_type.rs"]
+mod fixed_data_type;
+use fixed_data_type::fixed_data_type;
+
 #[derive(Debug, Default)]
 struct Producer {
     normal: AtomicUsize,
@@ -115,6 +119,7 @@ unsafe impl BytesToBytesCodecDirectDecodeTraits for Producer {
 struct Receiver {
     pointer: usize,
     calls: AtomicUsize,
+    data_type: DataType,
 }
 impl ArrayCodecTraits for Receiver {
     fn recommended_concurrency(
@@ -127,7 +132,7 @@ impl ArrayCodecTraits for Receiver {
         self
     }
     fn data_type(&self) -> &DataType {
-        panic!("unused")
+        &self.data_type
     }
     fn fill_value(&self) -> Option<&FillValue> {
         panic!("unused")
@@ -243,6 +248,7 @@ fn default_receiver_preserves_unique_allocation_and_checks_target_length() {
             let receiver = Receiver {
                 pointer: bytes.as_ptr() as usize,
                 calls: AtomicUsize::new(0),
+                data_type: fixed_data_type(1, 0),
             };
             let producer = Producer::default();
             let input = if deferred {

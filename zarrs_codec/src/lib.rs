@@ -224,6 +224,32 @@ impl<'a> ArrayBytesTarget<'a> {
         Ok(())
     }
 
+    /// Check that the structure and element size of the target match `data_type`.
+    ///
+    /// The target needs one [`Optional`](Self::Optional) layer per optional nesting level of `data_type`, and its innermost data needs the element size of `data_type`.
+    ///
+    /// # Errors
+    /// Returns a [`CodecError`] if `data_type` is variable-sized or does not match the target.
+    pub fn check_data_type(&self, data_type: &DataType) -> Result<(), CodecError> {
+        match (data_type, self) {
+            (DataType::Optional(optional), Self::Optional(optional_target)) => {
+                optional_target.data.check_data_type(optional.data_type())
+            }
+            (DataType::Fixed(fixed), Self::Fixed(view)) => {
+                if view.data_type_size() == fixed.size() {
+                    Ok(())
+                } else {
+                    Err(InvalidBytesLengthError::new(view.data_type_size(), fixed.size()).into())
+                }
+            }
+            (DataType::Fixed(_), Self::Optional(_)) => Err(ExpectedOptionalBytesError.into()),
+            (DataType::Optional(_), Self::Fixed(_)) | (DataType::Variable(_), _) => {
+                Err(ExpectedFixedLengthBytesError.into())
+            }
+            _ => Err("unsupported data type layout".into()),
+        }
+    }
+
     /// Wrap the target in an [`Optional`](Self::Optional) layer with a validated `mask`.
     fn wrap_optional_mask(self, mask: ArrayBytesFixedDisjointView<'a>) -> Self {
         Self::Optional(ArrayBytesTargetOptional {

@@ -1858,6 +1858,7 @@ mod tests {
                 }
                 let mut expected = vec![0xa5; len * size];
                 zarrs_codec::decode_into_array_bytes_target(
+                    codec.data_type(),
                     &decoded,
                     &mut target(&mut expected, size, offset, &shape, &strides),
                 )?;

@@ -473,7 +473,7 @@ pub(crate) fn decode_and_copy<C: ArrayToArrayCodecTraits + ?Sized>(
     resources: &ComputeResources,
 ) -> Result<(), CodecError> {
     let decoded = codec.decode(bytes, shape, options, resources)?;
-    crate::decode_into_array_bytes_target(&decoded, target)
+    crate::decode_into_array_bytes_target(codec.data_type(), &decoded, target)
 }
 
 /// Decoding of an array-to-array codec into a preallocated target.

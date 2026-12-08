@@ -216,7 +216,8 @@ fn cached_chunk_into(
     output_target: &mut ArrayBytesTarget<'_>,
 ) -> Result<(), ArrayError> {
     if let Some(chunk) = chunk {
-        decode_into_array_bytes_target(chunk, output_target).map_err(ArrayError::CodecError)
+        decode_into_array_bytes_target(array.data_type(), chunk, output_target)
+            .map_err(ArrayError::CodecError)
     } else {
         copy_array_fill_value_into(array, output_target)
     }
@@ -237,14 +238,14 @@ fn decoded_chunk_subset_into(
         return copy_fill_value_into(data_type, fill_value, output_target);
     };
     if indexer.covers_array(chunk_shape) {
-        decode_into_array_bytes_target(chunk, output_target)
+        decode_into_array_bytes_target(data_type, chunk, output_target)
     } else if let Some(subset) = indexer.as_array_subset() {
         // Copy the runs of the subset directly, without extracting them into a new buffer
         let runs = subset.contiguous_linearised_indices(chunk_shape)?;
         chunk.extract_runs_into(&runs, output_target)
     } else {
         let subset = chunk.extract_array_subset(indexer, chunk_shape, data_type)?;
-        decode_into_array_bytes_target(&subset, output_target)
+        decode_into_array_bytes_target(data_type, &subset, output_target)
     }
 }
 
