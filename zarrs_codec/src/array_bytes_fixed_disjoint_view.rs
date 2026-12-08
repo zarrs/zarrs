@@ -753,8 +753,12 @@ impl<'a> ArrayBytesFixedDisjointView<'a> {
         bytes: &[u8],
     ) -> Result<(), CodecError> {
         let size = self.data_type_size;
-        if bytes.len() != positions.len() * size {
-            return Err(InvalidBytesLengthError::new(bytes.len(), positions.len() * size).into());
+        let expected = positions
+            .len()
+            .checked_mul(size)
+            .ok_or_else(|| CodecError::Other("scatter byte length overflows usize".into()))?;
+        if bytes.len() != expected {
+            return Err(InvalidBytesLengthError::new(bytes.len(), expected).into());
         }
         let mut element_indices = self.element_indices();
         if size == 0 {
