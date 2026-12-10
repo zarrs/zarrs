@@ -58,7 +58,7 @@ impl AsyncShardingPartialEncoder {
         let index_shape = sharding_index_shape(chunks_per_shard.as_slice());
 
         // Decode the index
-        let shard_index = super::decode_shard_index_async_partial_decoder(
+        let shard_index = match super::decode_shard_index_async_partial_decoder(
             input_output_handle.as_ref(),
             &index_codecs,
             index_location,
@@ -68,11 +68,20 @@ impl AsyncShardingPartialEncoder {
             resources,
         )
         .await?
-        .unwrap_or_else(|| {
-            let num_chunks =
-                usize::try_from(chunks_per_shard.iter().map(|x| x.get()).product::<u64>()).unwrap();
-            vec![u64::MAX; num_chunks * 2]
-        });
+        {
+            Some(shard_index) => shard_index,
+            None => {
+                let index_len = chunks_per_shard
+                    .iter()
+                    .try_fold(1u64, |acc, x| acc.checked_mul(x.get()))
+                    .and_then(|n| n.checked_mul(2))
+                    .and_then(|n| usize::try_from(n).ok())
+                    .ok_or_else(|| {
+                        CodecError::Other("shard index size overflows usize".to_string())
+                    })?;
+                vec![u64::MAX; index_len]
+            }
+        };
 
         let chunk_grid = subchunk_grid(shard_shape, &subchunk_shape)?;
         Ok(Self {
