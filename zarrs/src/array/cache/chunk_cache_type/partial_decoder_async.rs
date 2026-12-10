@@ -73,17 +73,17 @@ impl SealedAsync for AsyncChunkCacheTypePartialDecoder {
     where
         C: AsyncChunkCacheTraits<Value = Self> + ?Sized,
     {
-        let shape = chunk_shape_to_array_shape(&validate_chunk_indices(array, chunk_indices)?);
+        let chunk_shape = validate_chunk_indices(array, chunk_indices)?;
+        let shape = chunk_shape_to_array_shape(&chunk_shape);
         let decoder =
             async_retrieve_partial_decoder(cache, array, chunk_indices, options, resources).await?;
         if decoder.exists().await? {
-            Ok(Some(
-                decoder
-                    .partial_decode(&ArraySubset::new_with_shape(shape), options, resources)
-                    .await?
-                    .into_owned()
-                    .into(),
-            ))
+            let bytes = decoder
+                .partial_decode(&ArraySubset::new_with_shape(shape), options, resources)
+                .await?
+                .into_owned();
+            bytes.validate(chunk_shape.num_elements_u64(), array.data_type())?;
+            Ok(Some(Arc::new(bytes)))
         } else {
             Ok(None)
         }
@@ -100,14 +100,13 @@ impl SealedAsync for AsyncChunkCacheTypePartialDecoder {
     where
         C: AsyncChunkCacheTraits<Value = Self> + ?Sized,
     {
-        Ok(
-            Self::async_partial_decoder(cache, array, chunk_indices, options, resources)
-                .await?
-                .partial_decode(indexer, options, resources)
-                .await?
-                .into_owned()
-                .into(),
-        )
+        let bytes = Self::async_partial_decoder(cache, array, chunk_indices, options, resources)
+            .await?
+            .partial_decode(indexer, options, resources)
+            .await?
+            .into_owned();
+        bytes.validate(indexer.len(), array.data_type())?;
+        Ok(Arc::new(bytes))
     }
 
     async fn async_retrieve_chunk_into<C>(

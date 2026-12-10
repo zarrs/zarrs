@@ -554,3 +554,379 @@ mod async_tests {
         ));
     }
 }
+
+mod invalid_partial_decode_validation {
+    use std::borrow::Cow;
+    use std::num::NonZeroU64;
+    use std::sync::Arc;
+
+    use zarrs::array::cache::{SyncChunkCacheEncoded, SyncChunkCachePartialDecoder};
+    use zarrs::array::{
+        ArrayBuilder, ArrayBytes, ArrayCached, ArrayError, ArraySubset, DataType, data_type,
+    };
+    use zarrs_codec::{
+        ArrayCodecTraits, ArrayToBytesCodecTraits, BytesRepresentation, CodecCreateError,
+        CodecError, CodecMetadataOptions, CodecOptions, CodecSpecificOptions, CodecTraits,
+        ComputeResources, CowBytes, PartialDecoderCapability, PartialEncoderCapability, Resources,
+        SyncArrayPartialDecoderSubchunkingTraits, SyncArrayPartialDecoderTraits,
+        SyncBytesPartialDecoderTraits, UnboundArrayToBytesCodecTraits,
+    };
+    #[cfg(feature = "async")]
+    use zarrs_codec::{
+        AsyncArrayPartialDecoderSubchunkingTraits, AsyncArrayPartialDecoderTraits,
+        AsyncBytesPartialDecoderTraits,
+    };
+    use zarrs_data_type::FillValue;
+    use zarrs_metadata::Configuration;
+    use zarrs_plugin::{ExtensionName, ZarrVersion};
+    use zarrs_storage::StorageError;
+    use zarrs_storage::store::MemoryStore;
+
+    /// Custom array-to-bytes codec whose partial decoder returns truncated bytes.
+    #[derive(Debug)]
+    struct TruncatingPartialCodec;
+
+    #[derive(Debug)]
+    struct TruncatingPartialCodecBound {
+        data_type: DataType,
+        fill_value: FillValue,
+    }
+
+    struct TruncatingPartialDecoder {
+        data_type: DataType,
+    }
+
+    impl ExtensionName for TruncatingPartialCodec {
+        fn name(&self, _: ZarrVersion) -> Option<Cow<'static, str>> {
+            Some(Cow::Borrowed("test.truncating_partial"))
+        }
+    }
+
+    impl ExtensionName for TruncatingPartialCodecBound {
+        fn name(&self, _: ZarrVersion) -> Option<Cow<'static, str>> {
+            Some(Cow::Borrowed("test.truncating_partial"))
+        }
+    }
+
+    impl CodecTraits for TruncatingPartialCodec {
+        fn partial_decoder_capability(&self) -> PartialDecoderCapability {
+            PartialDecoderCapability {
+                partial_read: true,
+                partial_decode: true,
+            }
+        }
+
+        fn partial_encoder_capability(&self) -> PartialEncoderCapability {
+            PartialEncoderCapability {
+                partial_encode: false,
+            }
+        }
+
+        fn configuration(
+            &self,
+            _: ZarrVersion,
+            _: &CodecMetadataOptions,
+        ) -> Result<Option<Configuration>, CodecCreateError> {
+            Ok(Some(Configuration::default()))
+        }
+    }
+
+    impl CodecTraits for TruncatingPartialCodecBound {
+        fn partial_decoder_capability(&self) -> PartialDecoderCapability {
+            PartialDecoderCapability {
+                partial_read: true,
+                partial_decode: true,
+            }
+        }
+
+        fn partial_encoder_capability(&self) -> PartialEncoderCapability {
+            PartialEncoderCapability {
+                partial_encode: false,
+            }
+        }
+
+        fn configuration(
+            &self,
+            _: ZarrVersion,
+            _: &CodecMetadataOptions,
+        ) -> Result<Option<Configuration>, CodecCreateError> {
+            Ok(Some(Configuration::default()))
+        }
+    }
+
+    impl ArrayCodecTraits for TruncatingPartialCodecBound {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+
+        fn data_type(&self) -> &DataType {
+            &self.data_type
+        }
+
+        fn fill_value(&self) -> Option<&FillValue> {
+            Some(&self.fill_value)
+        }
+
+        fn recommended_concurrency(
+            &self,
+            _: &[NonZeroU64],
+        ) -> Result<zarrs_codec::RecommendedConcurrency, CodecError> {
+            Ok(zarrs_codec::RecommendedConcurrency::new_maximum(1))
+        }
+    }
+
+    #[cfg_attr(feature = "async", maybe_send_sync::async_trait)]
+    impl UnboundArrayToBytesCodecTraits for TruncatingPartialCodec {
+        fn into_dyn(self: Arc<Self>) -> zarrs_codec::UnboundArrayToBytesCodec {
+            self
+        }
+
+        fn with_context(
+            &self,
+            data_type: DataType,
+            fill_value: Option<FillValue>,
+            _: &CodecSpecificOptions,
+        ) -> Result<zarrs_codec::ArrayToBytesCodec, CodecCreateError> {
+            Ok(Arc::new(TruncatingPartialCodecBound {
+                data_type,
+                fill_value: fill_value.unwrap(),
+            }))
+        }
+    }
+
+    impl SyncArrayPartialDecoderSubchunkingTraits for TruncatingPartialDecoder {
+        fn local_subchunk_grids(
+            &self,
+            _: &CodecOptions,
+            _: &Resources,
+        ) -> Result<Vec<Option<zarrs::array::ChunkGrid>>, CodecError> {
+            Ok(Vec::new())
+        }
+    }
+
+    impl SyncArrayPartialDecoderTraits for TruncatingPartialDecoder {
+        fn data_type(&self) -> &DataType {
+            &self.data_type
+        }
+
+        fn exists(&self) -> Result<bool, StorageError> {
+            Ok(true)
+        }
+
+        fn size_held(&self) -> usize {
+            0
+        }
+
+        fn partial_decode(
+            &self,
+            _: &dyn zarrs::array::Indexer,
+            _: &CodecOptions,
+            _: &Resources,
+        ) -> Result<ArrayBytes<'_>, CodecError> {
+            // Return 1 byte regardless of requested element count (invalid for uint16).
+            Ok(ArrayBytes::new_flen(vec![0u8; 1]))
+        }
+
+        fn supports_partial_decode(&self) -> bool {
+            true
+        }
+    }
+
+    #[cfg(feature = "async")]
+    #[maybe_send_sync::async_trait]
+    impl AsyncArrayPartialDecoderSubchunkingTraits for TruncatingPartialDecoder {
+        async fn local_subchunk_grids(
+            &self,
+            _: &CodecOptions,
+            _: &Resources,
+        ) -> Result<Vec<Option<zarrs::array::ChunkGrid>>, CodecError> {
+            Ok(Vec::new())
+        }
+    }
+
+    #[cfg(feature = "async")]
+    #[maybe_send_sync::async_trait]
+    impl AsyncArrayPartialDecoderTraits for TruncatingPartialDecoder {
+        fn data_type(&self) -> &DataType {
+            &self.data_type
+        }
+
+        async fn exists(&self) -> Result<bool, StorageError> {
+            Ok(true)
+        }
+
+        fn size_held(&self) -> usize {
+            0
+        }
+
+        async fn partial_decode<'a>(
+            &'a self,
+            _: &dyn zarrs::array::Indexer,
+            _: &CodecOptions,
+            _: &Resources,
+        ) -> Result<ArrayBytes<'a>, CodecError> {
+            Ok(ArrayBytes::new_flen(vec![0u8; 1]))
+        }
+
+        fn supports_partial_decode(&self) -> bool {
+            true
+        }
+    }
+
+    #[cfg_attr(feature = "async", maybe_send_sync::async_trait)]
+    impl ArrayToBytesCodecTraits for TruncatingPartialCodecBound {
+        fn into_dyn(self: Arc<Self>) -> zarrs_codec::ArrayToBytesCodec {
+            self
+        }
+
+        fn encode<'a>(
+            &self,
+            bytes: ArrayBytes<'a>,
+            _: &[NonZeroU64],
+            _: &CodecOptions,
+            _: &ComputeResources,
+        ) -> Result<CowBytes<'a>, CodecError> {
+            Ok(bytes.into_fixed()?)
+        }
+
+        fn decode<'a>(
+            &self,
+            bytes: CowBytes<'a>,
+            _: &[NonZeroU64],
+            _: &CodecOptions,
+            _: &ComputeResources,
+        ) -> Result<ArrayBytes<'a>, CodecError> {
+            Ok(ArrayBytes::Fixed(bytes))
+        }
+
+        fn encoded_representation(
+            &self,
+            shape: &[NonZeroU64],
+        ) -> Result<BytesRepresentation, CodecError> {
+            let n: u64 = shape.iter().map(|v| v.get()).product();
+            Ok(BytesRepresentation::FixedSize(n * 2))
+        }
+
+        fn partial_decoder(
+            self: Arc<Self>,
+            _: Arc<dyn SyncBytesPartialDecoderTraits>,
+            _: &[NonZeroU64],
+            _: &CodecOptions,
+            _: &Resources,
+        ) -> Result<Arc<dyn SyncArrayPartialDecoderTraits>, CodecError> {
+            Ok(Arc::new(TruncatingPartialDecoder {
+                data_type: self.data_type.clone(),
+            }))
+        }
+
+        #[cfg(feature = "async")]
+        async fn async_partial_decoder(
+            self: Arc<Self>,
+            _: Arc<dyn AsyncBytesPartialDecoderTraits>,
+            _: &[NonZeroU64],
+            _: &CodecOptions,
+            _: &Resources,
+        ) -> Result<Arc<dyn AsyncArrayPartialDecoderTraits>, CodecError> {
+            Ok(Arc::new(TruncatingPartialDecoder {
+                data_type: self.data_type.clone(),
+            }))
+        }
+    }
+
+    #[test]
+    fn cached_partial_decode_validates_decoded_bytes() {
+        let resources = Resources::default();
+        let store = Arc::new(MemoryStore::new());
+        let array = ArrayBuilder::new(vec![4], vec![4], data_type::uint16(), 0u16)
+            .array_to_bytes_codec(Arc::new(TruncatingPartialCodec))
+            .build(store, "/array")
+            .unwrap();
+        array
+            .store_chunk(&[0], vec![1u16, 2, 3, 4], &resources)
+            .unwrap();
+
+        let subset = ArraySubset::new_with_ranges(&[0..2]);
+        assert!(matches!(
+            array.retrieve_partial_chunk::<ArrayBytes>(&[0], &subset, &resources),
+            Err(ArrayError::CodecError(
+                CodecError::UnexpectedChunkDecodedSize(..)
+            ))
+        ));
+
+        let cached_encoded =
+            ArrayCached::new(array.clone(), SyncChunkCacheEncoded::new_chunk_limit(4));
+        assert!(matches!(
+            cached_encoded.retrieve_partial_chunk::<ArrayBytes>(&[0], &subset, &resources),
+            Err(ArrayError::CodecError(
+                CodecError::UnexpectedChunkDecodedSize(..)
+            ))
+        ));
+
+        let cached_pd = ArrayCached::new(
+            array.clone(),
+            SyncChunkCachePartialDecoder::new_chunk_limit(4),
+        );
+        assert!(matches!(
+            cached_pd.retrieve_partial_chunk::<ArrayBytes>(&[0], &subset, &resources),
+            Err(ArrayError::CodecError(
+                CodecError::UnexpectedChunkDecodedSize(..)
+            ))
+        ));
+        assert!(matches!(
+            cached_pd.retrieve_chunk_if_exists::<ArrayBytes>(&[0], &resources),
+            Err(ArrayError::CodecError(
+                CodecError::UnexpectedChunkDecodedSize(..)
+            ))
+        ));
+    }
+
+    #[cfg(feature = "async")]
+    #[tokio::test]
+    async fn async_cached_partial_decode_validates_decoded_bytes() {
+        use zarrs::array::cache::{AsyncChunkCacheEncoded, AsyncChunkCachePartialDecoder};
+
+        let resources = Resources::default();
+        let store = Arc::new(MemoryStore::new());
+        let array = ArrayBuilder::new(vec![4], vec![4], data_type::uint16(), 0u16)
+            .array_to_bytes_codec(Arc::new(TruncatingPartialCodec))
+            .build(store, "/array")
+            .unwrap();
+        array
+            .async_store_chunk(&[0], vec![1u16, 2, 3, 4], &resources)
+            .await
+            .unwrap();
+
+        let subset = ArraySubset::new_with_ranges(&[0..2]);
+        let cached_encoded =
+            ArrayCached::new(array.clone(), AsyncChunkCacheEncoded::new_chunk_limit(4));
+        assert!(matches!(
+            cached_encoded
+                .async_retrieve_partial_chunk::<ArrayBytes>(&[0], &subset, &resources)
+                .await,
+            Err(ArrayError::CodecError(
+                CodecError::UnexpectedChunkDecodedSize(..)
+            ))
+        ));
+
+        let cached_pd = ArrayCached::new(
+            array.clone(),
+            AsyncChunkCachePartialDecoder::new_chunk_limit(4),
+        );
+        assert!(matches!(
+            cached_pd
+                .async_retrieve_partial_chunk::<ArrayBytes>(&[0], &subset, &resources)
+                .await,
+            Err(ArrayError::CodecError(
+                CodecError::UnexpectedChunkDecodedSize(..)
+            ))
+        ));
+        assert!(matches!(
+            cached_pd
+                .async_retrieve_chunk_if_exists::<ArrayBytes>(&[0], &resources)
+                .await,
+            Err(ArrayError::CodecError(
+                CodecError::UnexpectedChunkDecodedSize(..)
+            ))
+        ));
+    }
+}
