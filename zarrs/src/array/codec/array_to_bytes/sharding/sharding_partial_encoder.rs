@@ -373,21 +373,26 @@ impl SyncArrayPartialEncoderTraits for SyncShardingPartialEncoder {
         // Get the byte ranges of the subchunks that need to be retrieved
         //   This only includes chunks that are not entirely replaced by the update.
         //   Sorting byte ranges may improves store retrieve efficiency in some cases
-        let (subchunks_straddling, byte_ranges): (Vec<u64>, Vec<ByteRange>) = updates
-            .iter()
-            .filter(|update| !update.fully_covered)
-            .filter_map(|update| {
-                let (offset, size) = super::subchunk_offset_size(
-                    &shard_index_guard,
-                    usize::try_from(update.subchunk_index).unwrap(),
+        let mut straddling_entries = Vec::new();
+        for update in updates.iter().filter(|update| !update.fully_covered) {
+            if let Some((offset, size)) = super::subchunk_offset_size(
+                &shard_index_guard,
+                usize::try_from(update.subchunk_index).unwrap(),
+            ) {
+                super::validate_subchunk_encoded_size(
+                    &self.inner_codecs,
+                    &update.subchunk_shape,
+                    size,
                 )?;
-                Some((
+                straddling_entries.push((
                     update.subchunk_index,
                     ByteRange::FromStart(offset, Some(size)),
-                ))
-            })
-            .sorted_by_key(|(_, byte_range)| *byte_range)
-            .unzip();
+                ));
+            }
+        }
+        straddling_entries.sort_by_key(|(_, byte_range)| *byte_range);
+        let (subchunks_straddling, byte_ranges): (Vec<u64>, Vec<ByteRange>) =
+            straddling_entries.into_iter().unzip();
 
         // Read the straddling subchunks
         let mut subchunks_encoded: HashMap<u64, Vec<u8>> = self

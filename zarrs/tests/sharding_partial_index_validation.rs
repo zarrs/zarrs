@@ -265,3 +265,58 @@ async fn async_rejects_corrupt_shard_index() {
         }
     }
 }
+
+#[test]
+fn partial_encode_rejects_corrupt_subchunk_encoded_size() {
+    let res = Resources::default();
+    let options = CodecOptions::default();
+    for location in LOCATIONS {
+        // Subchunk [1, 1] has size 1, but a 2x2 uint8 bytes subchunk must be 4 bytes.
+        let array = array(
+            location,
+            Inner::Bytes,
+            encoded_shard(location, data_start(location), 1),
+        );
+        let encoder = array.partial_encoder(&[0, 0], &res).unwrap();
+        let subset = ArraySubset::new_with_ranges(&[3..4, 3..4]);
+        assert!(
+            encoder
+                .partial_encode(
+                    &subset,
+                    &zarrs::array::ArrayBytes::from([99u8].as_slice()),
+                    &options,
+                    &res
+                )
+                .is_err(),
+            "{location:?}"
+        );
+    }
+}
+
+#[cfg(feature = "async")]
+#[tokio::test]
+async fn async_partial_encode_rejects_corrupt_subchunk_encoded_size() {
+    let res = Resources::default();
+    let options = CodecOptions::default();
+    for location in LOCATIONS {
+        let array = array(
+            location,
+            Inner::Bytes,
+            encoded_shard(location, data_start(location), 1),
+        );
+        let encoder = array.async_partial_encoder(&[0, 0], &res).await.unwrap();
+        let subset = ArraySubset::new_with_ranges(&[3..4, 3..4]);
+        assert!(
+            encoder
+                .partial_encode(
+                    &subset,
+                    &zarrs::array::ArrayBytes::from([99u8].as_slice()),
+                    &options,
+                    &res
+                )
+                .await
+                .is_err(),
+            "{location:?}"
+        );
+    }
+}
