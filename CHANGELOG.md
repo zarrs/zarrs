@@ -118,6 +118,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Add the `array_caching` example, which counts the storage reads of repeated reads through each kind of cache
   - Retrieve complete cached chunks without extracting a subset
   - Fix chunk subset retrieval from a chunk cache to validate the chunk subset and chunk indices if a chunk is absent, rather than returning fill values
+  - Validate partially decoded `ArrayBytes` returned by encoded and partial-decoder chunk caches
   - Fix a possible deadlock of chunk caches when `rayon` tasks retrieve the same uncached chunk, e.g. parallel reads of overlapping regions of a sharded array
   - Fix invalidating a whole chunk cache to discard retrievals in progress, as invalidating a chunk does, so a chunk read before a write is not cached after it
 - Subchunks
@@ -218,8 +219,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     - The chunk is erased if the update is entirely the fill value and `store_empty_chunks` is disabled, as with other partial encoders
     - Following bytes-to-bytes codecs (e.g. `zstd`) no longer decode the existing chunk, so an undecodable chunk can be replaced
   - Fix `Array::[async_]partial_encoder` leaving trailing bytes of the previous chunk if a bytes-to-bytes codec (e.g. `zstd`) re-encoded the chunk shorter, which could make it undecodable
-  - Fix partial chunk writes with `experimental_partial_encoding` storing a missing chunk if only the fill value is written, unless `store_empty_chunks` is enabled
+  - Fix partial chunk writes with `experimental_partial_encoding` (and direct `bytes` partial encoders) storing a missing chunk if only the fill value is written, unless `store_empty_chunks` is enabled
     - *Behavioural change*: an empty partial chunk write no longer stores a missing chunk, even if `store_empty_chunks` is enabled
+  - Fix partial decode and partial encode of lossy array-to-array codecs (`bitround`, `numcodecs.fixedscaleoffset`) to return the outer fill value for missing chunks and avoid erasing non-fill chunks whose encoded representation matches the encoded fill value
+  - Return errors instead of panicking on overflowing chunk/shard shapes or invalid custom `Indexer` coordinates and inverted byte ranges in `CodecChainBound`, `sharding_indexed`, `bytes`, and `packbits` partial codecs
   - Fix partial codecs to validate indexers against their own decoded shape
 - Fix the partial decode granularity potentially being incorrect with multiple array-to-array codecs
 - Fix the partial decoder cache in a codec chain to receive the encoded shape and data type
