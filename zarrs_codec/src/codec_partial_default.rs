@@ -186,6 +186,16 @@ where
         options: &super::CodecOptions,
         resources: &Resources,
     ) -> Result<ArrayBytes<'_>, super::CodecError> {
+        indexer.validate(self.decoded_representation.shape_u64())?;
+        if !self.input_output_handle.exists()? {
+            let fill_value = self.decoded_representation.fill_value()?;
+            return Ok(ArrayBytes::new_fill_value(
+                self.decoded_representation.data_type(),
+                indexer.len(),
+                fill_value,
+            )?);
+        }
+
         let output_shape = (|| {
             let output_shape = indexer.output_shape();
             let mut shape = Vec::with_capacity(output_shape.len());
@@ -240,22 +250,33 @@ where
             // The entire chunk is replaced, so the existing chunk is not read
             bytes.clone()
         } else {
-            // Read the entire chunk
-            let encoded_value =
-                self.input_output_handle
-                    .partial_decode(&array_subset_all, options, resources)?;
-            let decoded_value = self.codec.decode(
-                encoded_value,
-                self.decoded_representation.shape(),
-                options,
-                resources.compute(),
-            )?;
+            let decoded_value = if !self.input_output_handle.exists()? {
+                ArrayBytes::new_fill_value(
+                    self.decoded_representation.data_type(),
+                    self.decoded_representation.num_elements(),
+                    self.decoded_representation.fill_value()?,
+                )?
+            } else {
+                // Read the entire chunk
+                let encoded_value = self.input_output_handle.partial_decode(
+                    &array_subset_all,
+                    options,
+                    resources,
+                )?;
+                let decoded_value = self.codec.decode(
+                    encoded_value,
+                    self.decoded_representation.shape(),
+                    options,
+                    resources.compute(),
+                )?;
 
-            // Validate the bytes
-            decoded_value.validate(
-                self.decoded_representation.num_elements(),
-                self.decoded_representation.data_type(),
-            )?;
+                // Validate the bytes
+                decoded_value.validate(
+                    self.decoded_representation.num_elements(),
+                    self.decoded_representation.data_type(),
+                )?;
+                decoded_value
+            };
 
             update_array_bytes(
                 decoded_value,
@@ -272,17 +293,20 @@ where
         if is_fill_value {
             self.input_output_handle.erase()
         } else {
-            // Overwrite the entire chunk rather than erasing it first, so a failure leaves the existing chunk intact
+            // Overwrite the entire chunk rather than erasing it first, so a failure leaves the existing chunk intact.
+            // Store unconditionally in the inner encoder so lossy array-to-array codecs whose encoded output equals
+            // the encoded fill value do not erroneously erase a non-fill chunk.
             let encoded_value = self.codec.encode(
                 decoded_value,
                 self.decoded_representation.shape(),
                 options,
                 resources.compute(),
             )?;
+            let inner_options = options.with_store_empty_chunks(true);
             self.input_output_handle.partial_encode(
                 &array_subset_all,
                 &encoded_value,
-                options,
+                &inner_options,
                 resources,
             )
         }
@@ -596,6 +620,16 @@ where
         options: &super::CodecOptions,
         resources: &Resources,
     ) -> Result<ArrayBytes<'a>, super::CodecError> {
+        indexer.validate(self.decoded_representation.shape_u64())?;
+        if !self.input_output_handle.exists().await? {
+            let fill_value = self.decoded_representation.fill_value()?;
+            return Ok(ArrayBytes::new_fill_value(
+                self.decoded_representation.data_type(),
+                indexer.len(),
+                fill_value,
+            )?);
+        }
+
         let output_shape = (|| {
             let output_shape = indexer.output_shape();
             let mut shape = Vec::with_capacity(output_shape.len());
@@ -653,23 +687,32 @@ where
             // The entire chunk is replaced, so the existing chunk is not read
             bytes.clone()
         } else {
-            // Read the entire chunk
-            let encoded_value = self
-                .input_output_handle
-                .partial_decode(&array_subset_all, options, resources)
-                .await?;
-            let decoded_value = self.codec.decode(
-                encoded_value,
-                self.decoded_representation.shape(),
-                options,
-                resources.compute(),
-            )?;
+            let decoded_value = if !self.input_output_handle.exists().await? {
+                ArrayBytes::new_fill_value(
+                    self.decoded_representation.data_type(),
+                    self.decoded_representation.num_elements(),
+                    self.decoded_representation.fill_value()?,
+                )?
+            } else {
+                // Read the entire chunk
+                let encoded_value = self
+                    .input_output_handle
+                    .partial_decode(&array_subset_all, options, resources)
+                    .await?;
+                let decoded_value = self.codec.decode(
+                    encoded_value,
+                    self.decoded_representation.shape(),
+                    options,
+                    resources.compute(),
+                )?;
 
-            // Validate the bytes
-            decoded_value.validate(
-                self.decoded_representation.num_elements(),
-                self.decoded_representation.data_type(),
-            )?;
+                // Validate the bytes
+                decoded_value.validate(
+                    self.decoded_representation.num_elements(),
+                    self.decoded_representation.data_type(),
+                )?;
+                decoded_value
+            };
 
             update_array_bytes(
                 decoded_value,
@@ -686,15 +729,18 @@ where
         if is_fill_value {
             self.input_output_handle.erase().await
         } else {
-            // Overwrite the entire chunk rather than erasing it first, so a failure leaves the existing chunk intact
+            // Overwrite the entire chunk rather than erasing it first, so a failure leaves the existing chunk intact.
+            // Store unconditionally in the inner encoder so lossy array-to-array codecs whose encoded output equals
+            // the encoded fill value do not erroneously erase a non-fill chunk.
             let encoded_value = self.codec.encode(
                 decoded_value,
                 self.decoded_representation.shape(),
                 options,
                 resources.compute(),
             )?;
+            let inner_options = options.with_store_empty_chunks(true);
             self.input_output_handle
-                .partial_encode(&array_subset_all, &encoded_value, options, resources)
+                .partial_encode(&array_subset_all, &encoded_value, &inner_options, resources)
                 .await
         }
     }

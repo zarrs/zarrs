@@ -202,13 +202,16 @@ impl ArrayToArrayCodecTraits for BitroundCodecBound {
     fn partial_decoder(
         self: Arc<Self>,
         input_handle: Arc<dyn SyncArrayPartialDecoderTraits>,
-        _shape: &[NonZeroU64],
+        shape: &[NonZeroU64],
         _options: &CodecOptions,
         _resources: &Resources,
     ) -> Result<Arc<dyn SyncArrayPartialDecoderTraits>, CodecError> {
         Ok(Arc::new(bitround_codec_partial::BitroundCodecPartial::new(
             input_handle,
+            shape,
             &self.data_type,
+            self.fill_value.as_ref(),
+            self.encoded_fill_value.as_ref(),
             self.bitround.clone(),
             self.keepbits,
         )))
@@ -217,13 +220,16 @@ impl ArrayToArrayCodecTraits for BitroundCodecBound {
     fn partial_encoder(
         self: Arc<Self>,
         input_output_handle: Arc<dyn SyncArrayPartialEncoderTraits>,
-        _shape: &[NonZeroU64],
+        shape: &[NonZeroU64],
         _options: &CodecOptions,
         _resources: &Resources,
     ) -> Result<Arc<dyn SyncArrayPartialEncoderTraits>, CodecError> {
         Ok(Arc::new(bitround_codec_partial::BitroundCodecPartial::new(
             input_output_handle,
+            shape,
             &self.data_type,
+            self.fill_value.as_ref(),
+            self.encoded_fill_value.as_ref(),
             self.bitround.clone(),
             self.keepbits,
         )))
@@ -233,13 +239,16 @@ impl ArrayToArrayCodecTraits for BitroundCodecBound {
     async fn async_partial_decoder(
         self: Arc<Self>,
         input_handle: Arc<dyn AsyncArrayPartialDecoderTraits>,
-        _shape: &[NonZeroU64],
+        shape: &[NonZeroU64],
         _options: &CodecOptions,
         _resources: &Resources,
     ) -> Result<Arc<dyn AsyncArrayPartialDecoderTraits>, CodecError> {
         Ok(Arc::new(bitround_codec_partial::BitroundCodecPartial::new(
             input_handle,
+            shape,
             &self.data_type,
+            self.fill_value.as_ref(),
+            self.encoded_fill_value.as_ref(),
             self.bitround.clone(),
             self.keepbits,
         )))
@@ -249,13 +258,16 @@ impl ArrayToArrayCodecTraits for BitroundCodecBound {
     async fn async_partial_encoder(
         self: Arc<Self>,
         input_output_handle: Arc<dyn AsyncArrayPartialEncoderTraits>,
-        _shape: &[NonZeroU64],
+        shape: &[NonZeroU64],
         _options: &CodecOptions,
         _resources: &Resources,
     ) -> Result<Arc<dyn AsyncArrayPartialEncoderTraits>, CodecError> {
         Ok(Arc::new(bitround_codec_partial::BitroundCodecPartial::new(
             input_output_handle,
+            shape,
             &self.data_type,
+            self.fill_value.as_ref(),
+            self.encoded_fill_value.as_ref(),
             self.bitround.clone(),
             self.keepbits,
         )))
