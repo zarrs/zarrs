@@ -489,3 +489,25 @@ fn codec_chain_round_trip_pcodec() {
         &decoded_partial_chunk_true,
     );
 }
+
+#[test]
+fn codec_chain_encode_overflowing_shape_returns_error() {
+    let codec = CodecChain::new(vec![], Arc::new(BytesCodec::default()), vec![])
+        .with_context(
+            data_type::uint8(),
+            Some(FillValue::from(0u8)),
+            &CodecSpecificOptions::default(),
+        )
+        .unwrap();
+    let shape = [
+        NonZeroU64::new(1 << 32).unwrap(),
+        NonZeroU64::new(1 << 32).unwrap(),
+    ];
+    let err = codec.encode(
+        ArrayBytes::new_flen(vec![]),
+        &shape,
+        &CodecOptions::default(),
+        &ComputeResources::default(),
+    );
+    assert!(matches!(err, Err(CodecError::Other(_))));
+}

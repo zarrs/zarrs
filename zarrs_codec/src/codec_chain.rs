@@ -390,7 +390,7 @@ impl CodecChainBound {
         }
 
         let (shape, data_type) = &array_representations[index];
-        bytes.validate(shape.iter().map(|v| v.get()).product(), data_type)?;
+        bytes.validate(checked_shape_num_elements(shape)?, data_type)?;
 
         Ok(bytes)
     }
@@ -685,7 +685,7 @@ impl ArrayToBytesCodecTraits for CodecChainBound {
         options: &CodecOptions,
         resources: &ComputeResources,
     ) -> Result<CowBytes<'a>, CodecError> {
-        bytes.validate(shape.iter().map(|v| v.get()).product(), self.data_type())?;
+        bytes.validate(checked_shape_num_elements(shape)?, self.data_type())?;
 
         let mut shape = ChunkShape::from(shape.to_vec());
 
@@ -1168,4 +1168,11 @@ impl ArrayCodecTraits for CodecChainBound {
 
         Ok(recommended_concurrency)
     }
+}
+
+fn checked_shape_num_elements(shape: &[NonZeroU64]) -> Result<u64, CodecError> {
+    shape
+        .iter()
+        .try_fold(1u64, |acc, v| acc.checked_mul(v.get()))
+        .ok_or_else(|| CodecError::Other("chunk element count overflows u64".to_string()))
 }
