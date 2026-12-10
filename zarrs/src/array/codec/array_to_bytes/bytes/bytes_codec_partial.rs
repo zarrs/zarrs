@@ -299,6 +299,8 @@ where
                 options,
                 resources,
             )
+        } else if self.is_omittable(bytes, options) {
+            Ok(())
         } else {
             let chunk_bytes = self.encode_missing(indexer, bytes)?;
             self.input_output_handle
@@ -353,6 +355,8 @@ where
             self.input_output_handle
                 .partial_encode_many(Box::new(offset_bytes.into_iter()), options, resources)
                 .await
+        } else if self.is_omittable(bytes, options) {
+            Ok(())
         } else {
             let chunk_bytes = self.encode_missing(indexer, bytes)?;
             self.input_output_handle
