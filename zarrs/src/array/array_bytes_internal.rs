@@ -179,7 +179,169 @@ pub(crate) fn extract_strided(
         std::iter::zip(shape.iter().copied(), strides.iter().copied()),
     )
     .map_err(|error| CodecError::Other(error.to_string()))?;
+    // Runs of single elements (e.g. reordering between C and F order) are gathered by a tiled copy rather than one run at a time
+    if runs.contiguous_elements() == 1
+        && let Some(bytes) = gather_strided(bytes, data_type, offset, shape, strides)
+    {
+        return Ok(bytes);
+    }
     bytes.extract_runs(&runs, data_type)
+}
+
+/// The elements of `bytes` at a strided grid of element indices, in C order of the grid, gathered by a tiled copy.
+///
+/// Returns [`None`] if `bytes` are not fixed-length (or optional fixed-length) elements of a supported size, or the grid addresses elements beyond `bytes`.
+/// The caller falls back to [`ArrayBytes::extract_runs`], which reports the error.
+fn gather_strided(
+    bytes: &ArrayBytes<'_>,
+    data_type: &DataType,
+    offset: u64,
+    shape: &[u64],
+    strides: &[u64],
+) -> Option<ArrayBytes<'static>> {
+    match (bytes, data_type) {
+        (ArrayBytes::Fixed(bytes), DataType::Fixed(fixed)) => {
+            gather_strided_fixed(bytes, fixed.size(), offset, shape, strides)
+                .map(ArrayBytes::new_flen)
+        }
+        (ArrayBytes::Optional(optional), DataType::Optional(opt)) => {
+            let data = gather_strided(optional.data(), opt.data_type(), offset, shape, strides)?;
+            let mask = gather_strided_fixed(optional.mask(), 1, offset, shape, strides)?;
+            // SAFETY: the bytes are gathered from a mask of 0 or 1
+            let mask = unsafe { ArrayBytesMask::new_unchecked(mask) };
+            Some(data.with_optional_mask(mask))
+        }
+        _ => None,
+    }
+}
+
+/// Gather the elements of `element_size` bytes at a strided grid of element indices of `bytes`, in C order of the grid.
+///
+/// Returns [`None`] for an unsupported `element_size` or a grid addressing elements beyond `bytes`.
+fn gather_strided_fixed(
+    bytes: &[u8],
+    element_size: usize,
+    offset: u64,
+    shape: &[u64],
+    strides: &[u64],
+) -> Option<Vec<u8>> {
+    let num_elements =
+        usize::try_from(shape.iter().try_fold(1u64, |n, &s| n.checked_mul(s))?).ok()?;
+    if num_elements == 0 {
+        return Some(Vec::new());
+    }
+    // The grid is in bounds if its last element is, since strides are non-negative
+    let last = std::iter::zip(shape, strides).try_fold(offset, |last, (&n, &stride)| {
+        last.checked_add((n - 1).checked_mul(stride)?)
+    })?;
+    let end = usize::try_from(last)
+        .ok()?
+        .checked_add(1)?
+        .checked_mul(element_size)?;
+    if end > bytes.len() {
+        return None;
+    }
+    let src = bytes.get(usize::try_from(offset).ok()? * element_size..end)?;
+
+    // Dimensions of one element neither move data nor contribute to tiling
+    let (shape, strides): (Vec<usize>, Vec<usize>) = std::iter::zip(shape, strides)
+        .filter(|&(&n, _)| n > 1)
+        .map(|(&n, &stride)| Some((usize::try_from(n).ok()?, usize::try_from(stride).ok()?)))
+        .collect::<Option<Vec<_>>>()?
+        .into_iter()
+        .unzip();
+
+    let mut dst = vec![0u8; num_elements * element_size];
+    // SAFETY: the dimensions of one element are dropped, `dst` holds the elements of the grid, and `src` ends after the last element of the grid
+    match element_size {
+        1 => unsafe { gather_tiled::<1>(src, &mut dst, &shape, &strides) },
+        2 => unsafe { gather_tiled::<2>(src, &mut dst, &shape, &strides) },
+        4 => unsafe { gather_tiled::<4>(src, &mut dst, &shape, &strides) },
+        8 => unsafe { gather_tiled::<8>(src, &mut dst, &shape, &strides) },
+        16 => unsafe { gather_tiled::<16>(src, &mut dst, &shape, &strides) },
+        _ => return None,
+    }
+    Some(dst)
+}
+
+/// Copy the elements of `N` bytes of `src` at a strided grid (starting at element 0) into `dst` in C order of the grid.
+///
+/// The source-fastest dimension (smallest stride) is tiled against the destination-fastest (last) dimension, so the reads and writes of each tile stay within a few cache lines.
+/// The other dimensions are iterated by an odometer.
+///
+/// # Safety
+/// `shape` must have no dimensions of one element, `dst` must hold exactly the elements of the grid, and every element of the grid must be within `src`.
+unsafe fn gather_tiled<const N: usize>(
+    src: &[u8],
+    dst: &mut [u8],
+    shape: &[usize],
+    strides: &[usize],
+) {
+    // Tile sizes (in elements) of the source-fastest and destination-fastest dimensions
+    const TILE_SRC: usize = 64;
+    const TILE_DST: usize = 16;
+
+    // Both hold whole elements: `src` ends after the last element of the grid, and `dst` holds the elements of the grid
+    let (src, _) = src.as_chunks::<N>();
+    let (dst, _) = dst.as_chunks_mut::<N>();
+    let ndim = shape.len();
+    let Some(last) = ndim.checked_sub(1) else {
+        // A single element
+        dst[0] = src[0];
+        return;
+    };
+    let mut dst_strides = vec![1; ndim];
+    for i in (0..last).rev() {
+        dst_strides[i] = dst_strides[i + 1] * shape[i + 1];
+    }
+    // The tiled dimensions `a` (source-fastest) and `last`, which coincide if the last dimension is source-fastest
+    let a = (0..ndim).min_by_key(|&i| strides[i]).unwrap_or(last);
+    let (sa, da) = (strides[a], dst_strides[a]);
+    let (nl, sl) = (shape[last], strides[last]);
+    // If the last dimension is source-fastest, each of its rows is copied as one tile
+    let (na, tile_a, tile_l) = if a == last {
+        (1, 1, nl)
+    } else {
+        (shape[a], TILE_SRC, TILE_DST)
+    };
+    let odometer: Vec<usize> = (0..last).filter(|&i| i != a).collect();
+    let mut indices = vec![0; odometer.len()];
+    let (mut src_base, mut dst_base) = (0, 0);
+    loop {
+        for ia in (0..na).step_by(tile_a) {
+            for il in (0..nl).step_by(tile_l) {
+                for l in il..(il + tile_l).min(nl) {
+                    let mut s = src_base + l * sl + ia * sa;
+                    let mut d = dst_base + l + ia * da;
+                    for _ in ia..(ia + tile_a).min(na) {
+                        debug_assert!(s < src.len() && d < dst.len());
+                        // SAFETY: `d` indexes an element of the grid, which `dst` holds, and `s` an element of the grid within `src`
+                        unsafe { *dst.get_unchecked_mut(d) = *src.get_unchecked(s) };
+                        s += sa;
+                        d += da;
+                    }
+                }
+            }
+        }
+        // Advance the odometer, innermost dimension first
+        let mut k = odometer.len();
+        loop {
+            let Some(next) = k.checked_sub(1) else {
+                return;
+            };
+            k = next;
+            let dim = odometer[k];
+            indices[k] += 1;
+            if indices[k] < shape[dim] {
+                src_base += strides[dim];
+                dst_base += dst_strides[dim];
+                break;
+            }
+            indices[k] = 0;
+            src_base -= strides[dim] * (shape[dim] - 1);
+            dst_base -= dst_strides[dim] * (shape[dim] - 1);
+        }
+    }
 }
 
 /// Extract the elements of `subset` in C order from `bytes`, the elements of an array of `shape` in `order`.
@@ -452,6 +614,110 @@ mod tests {
         copy_fill_value_into, copy_fill_value_into_elements, decode_into_array_bytes_target,
         decode_into_array_bytes_target_elements,
     };
+
+    #[test]
+    fn extract_strided_gathers_runs_of_single_elements() {
+        // (array shape, grid start, grid shape, dimension order of the strides), in elements
+        type Grid<'a> = (&'a [u64], &'a [u64], &'a [u64], &'a [usize]);
+        let grids: &[Grid] = &[
+            (&[7], &[2], &[3], &[0]),
+            (&[5, 3], &[0, 0], &[5, 3], &[1, 0]),
+            (&[130, 70], &[3, 1], &[100, 40], &[1, 0]),
+            (&[37, 29, 21], &[1, 2, 3], &[35, 20, 17], &[2, 1, 0]),
+            (&[37, 29, 21], &[1, 2, 3], &[35, 20, 17], &[1, 2, 0]),
+            (&[37, 29, 21], &[1, 2, 3], &[35, 20, 17], &[2, 0, 1]),
+            (&[37, 29, 21], &[0, 0, 4], &[37, 29, 1], &[2, 1, 0]),
+            (&[37, 29, 21], &[5, 0, 0], &[1, 29, 21], &[2, 1, 0]),
+            (&[37, 29, 21], &[5, 7, 0], &[1, 1, 21], &[2, 1, 0]),
+            (&[37, 29, 21], &[5, 7, 9], &[1, 1, 1], &[2, 1, 0]),
+            (&[9, 8, 7, 6], &[1, 2, 0, 1], &[8, 3, 7, 4], &[3, 2, 1, 0]),
+            (&[9, 8, 7, 6], &[1, 2, 0, 1], &[8, 3, 7, 4], &[1, 3, 0, 2]),
+            (&[9, 8, 7, 6], &[0, 0, 0, 0], &[0, 8, 7, 6], &[3, 2, 1, 0]),
+        ];
+        let data_types = [
+            data_type::uint8(),
+            data_type::uint16(),
+            data_type::uint32(),
+            data_type::uint64(),
+            data_type::complex128(),
+            data_type::uint16().to_optional(),
+        ];
+        for (array_shape, start, shape, order) in grids {
+            // Strides of the array with its dimensions laid out in `order`, outermost first
+            let mut strides = vec![0; array_shape.len()];
+            let mut stride = 1;
+            for &dim in order.iter().rev() {
+                strides[dim] = stride;
+                stride *= array_shape[dim];
+            }
+            let offset = std::iter::zip(*start, &strides).map(|(s, st)| s * st).sum();
+            let num_elements = usize::try_from(array_shape.iter().product::<u64>()).unwrap();
+            let runs = ContiguousLinearisedIndices::new_strided(
+                if shape.contains(&0) { 0 } else { offset },
+                std::iter::zip(shape.iter().copied(), strides.iter().copied()),
+            )
+            .unwrap();
+            for data_type in &data_types {
+                let size = data_type.as_fixed().map_or(2, |fixed| fixed.size());
+                let data: Vec<u8> = (0..num_elements * size)
+                    .map(|i| u8::try_from(i * 31 % 251).unwrap())
+                    .collect();
+                let bytes = if data_type.is_optional() {
+                    ArrayBytes::new_flen(data).with_optional_mask(
+                        (0..num_elements).map(|i| i % 3 == 0).collect::<Vec<_>>(),
+                    )
+                } else {
+                    ArrayBytes::new_flen(data)
+                };
+                // The tiled gather (used for runs of single elements) matches copying the runs one at a time
+                let expected = bytes.extract_runs(&runs, data_type).unwrap();
+                let message = format!(
+                    "array shape {array_shape:?} start {start:?} shape {shape:?} order {order:?} data type {data_type:?}"
+                );
+                assert_eq!(
+                    gather_strided(&bytes, data_type, offset, shape, &strides).as_ref(),
+                    Some(&expected),
+                    "{message}"
+                );
+                assert_eq!(
+                    extract_strided(&bytes, data_type, offset, shape, &strides).unwrap(),
+                    expected,
+                    "{message}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn extract_strided_copies_runs_of_unsupported_elements() {
+        // A 2x3 array in C order, gathered in F order (runs of single elements)
+        let (shape, strides) = ([3, 2], [1, 3]);
+        let runs = ContiguousLinearisedIndices::new_strided(
+            0,
+            std::iter::zip(shape.iter().copied(), strides.iter().copied()),
+        )
+        .unwrap();
+        assert_eq!(runs.contiguous_elements(), 1);
+
+        // Fixed-length elements of a size without a tiled gather
+        let raw_bits = data_type::raw_bits(3);
+        let bytes = ArrayBytes::new_flen((0u8..18).collect::<Vec<u8>>());
+        assert!(gather_strided(&bytes, &raw_bits, 0, &shape, &strides).is_none());
+        assert_eq!(
+            extract_strided(&bytes, &raw_bits, 0, &shape, &strides).unwrap(),
+            bytes.extract_runs(&runs, &raw_bits).unwrap()
+        );
+
+        // Variable-length elements
+        let string = data_type::string();
+        let elements: Vec<String> = (0..6).map(|e| "x".repeat(e)).collect();
+        let vlen = <String as crate::array::Element>::into_array_bytes(&string, elements).unwrap();
+        assert!(gather_strided(&vlen, &string, 0, &shape, &strides).is_none());
+        assert_eq!(
+            extract_strided(&vlen, &string, 0, &shape, &strides).unwrap(),
+            vlen.extract_runs(&runs, &string).unwrap()
+        );
+    }
 
     #[test]
     fn reorder_between_element_orders() {
