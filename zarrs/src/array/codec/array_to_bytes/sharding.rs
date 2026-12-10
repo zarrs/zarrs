@@ -89,6 +89,7 @@ pub use sharding_partial_decoder_sync::ShardingPartialDecoder;
 
 #[cfg(not(target_arch = "wasm32"))]
 use rayon::iter::{IntoParallelIterator, ParallelIterator};
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, HashSet};
 use std::num::NonZeroU64;
 use std::ops::Range;
@@ -492,19 +493,33 @@ fn group_indices_by_subchunk(
     let mut num_elements = 0;
     for (position, indices) in indexer.iter_indices().enumerate() {
         num_elements = position + 1;
+        if indices.len() != subchunk_shape.len() {
+            return Err(CodecError::IncompatibleDimensionalityError(
+                zarrs_chunk_grid::IncompatibleDimensionalityError::new(
+                    indices.len(),
+                    subchunk_shape.len(),
+                ),
+            ));
+        }
         let subchunk_indices: ArrayIndices = std::iter::zip(&indices, subchunk_shape)
             .map(|(&i, &cs)| i / cs)
             .collect();
         let subchunk_index = ravel_indices(&subchunk_indices, subchunk_grid.grid_shape())
-            .expect("validated indexer");
-        let group = groups.entry(subchunk_index).or_insert_with(|| {
-            SubchunkIndices::new(
-                subchunk_grid
+            .ok_or_else(|| {
+                CodecError::Other("indexer coordinate out of bounds of shard".to_string())
+            })?;
+        let group = match groups.entry(subchunk_index) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => {
+                let shape = subchunk_grid
                     .chunk_shape(&subchunk_indices)
-                    .expect("matching dimensionality")
-                    .expect("validated indexer"),
-            )
-        });
+                    .map_err(CodecError::IncompatibleDimensionalityError)?
+                    .ok_or_else(|| {
+                        CodecError::Other("indexer coordinate out of bounds of shard".to_string())
+                    })?;
+                entry.insert(SubchunkIndices::new(shape))
+            }
+        };
         group
             .indices
             .extend(std::iter::zip(&indices, subchunk_shape).map(|(&i, &cs)| i % cs));

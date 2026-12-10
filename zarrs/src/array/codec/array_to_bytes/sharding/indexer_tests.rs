@@ -621,3 +621,62 @@ async fn async_sharding_indexer_batches() {
         counts.check(&[]);
     }
 }
+
+#[test]
+fn group_indices_by_subchunk_rejects_invalid_custom_indexer_without_panicking() {
+    struct BadIndexer {
+        coords: Vec<ArrayIndices>,
+    }
+
+    impl Indexer for BadIndexer {
+        fn dimensionality(&self) -> usize {
+            2
+        }
+
+        fn output_shape(&self) -> Vec<u64> {
+            vec![self.coords.len() as u64]
+        }
+
+        fn len(&self) -> u64 {
+            self.coords.len() as u64
+        }
+
+        fn validate(&self, _array_shape: &[u64]) -> Result<(), IndexerError> {
+            Ok(())
+        }
+
+        fn iter_indices(&self) -> Box<dyn IndexerIterator<Item = ArrayIndices>> {
+            Box::new(self.coords.clone().into_iter())
+        }
+
+        fn iter_linearised_indices(
+            &self,
+            _array_shape: &[u64],
+        ) -> Result<Box<dyn IndexerIterator<Item = u64>>, IndexerError> {
+            Ok(Box::new(std::iter::empty()))
+        }
+
+        fn iter_contiguous_linearised_indices(
+            &self,
+            _array_shape: &[u64],
+        ) -> Result<Box<dyn IndexerIterator<Item = (u64, u64)>>, IndexerError> {
+            Ok(Box::new(std::iter::empty()))
+        }
+    }
+
+    let shard_shape = [NonZeroU64::new(4).unwrap(), NonZeroU64::new(4).unwrap()];
+    let subchunk_shape = [NonZeroU64::new(2).unwrap(), NonZeroU64::new(2).unwrap()];
+    let grid = subchunk_grid(&shard_shape, &subchunk_shape).unwrap();
+
+    // Out-of-bounds coordinate must return an error rather than panicking.
+    let oob = BadIndexer {
+        coords: vec![ArrayIndices::from([4, 0].as_slice())],
+    };
+    assert!(group_indices_by_subchunk(&grid, &subchunk_shape, &oob).is_err());
+
+    // Wrong-dimensionality coordinate must return an error rather than panicking.
+    let wrong_dim = BadIndexer {
+        coords: vec![ArrayIndices::from([0].as_slice())],
+    };
+    assert!(group_indices_by_subchunk(&grid, &subchunk_shape, &wrong_dim).is_err());
+}
