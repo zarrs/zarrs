@@ -17,6 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - Remove redundant slice conversions in rectangular chunk grids and sharding codecs to satisfy Clippy
+- Fixed decoding of some Blosc-encoded data on `wasm32` targets by bumping `blusc` to 0.0.8
+  - The `blosc` codec now passes a positive `typesize` to `blusc` when shuffling is disabled
 
 ## [0.23.14](https://github.com/zarrs/zarrs/releases/tag/zarrs-v0.23.14) - 2026-08-15
 
