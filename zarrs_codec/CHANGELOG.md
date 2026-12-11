@@ -47,6 +47,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - Borrow the chunk shape during encoding when the codec chain has no array-to-array stages
+- Avoid allocating codec representation vectors during whole-chunk decoding when the corresponding codec stages are absent
 - **Breaking change.** `CodecTraits` and `Codec` configuration methods return `Result<Option<Configuration>, CodecCreateError>`. Return `Ok(None)` to omit a codec from chain metadata for the requested version or options.
 - **Breaking change.** Replace `CodecChain::create_metadatas` with `try_metadata`. It returns configuration errors and errors for codecs with a configuration but no Zarr V3 name.
 - **Breaking change.** Chunk and subchunk grids in codec APIs use the `ChunkGrid` alias for `Arc<dyn ChunkGridTraits>`. Pass an existing `Arc<ConcreteGrid>` directly or import `zarrs_chunk_grid::ChunkGridExt` to call `ChunkGrid::new(grid)`.

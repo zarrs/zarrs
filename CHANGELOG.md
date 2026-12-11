@@ -190,6 +190,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 #### General
 - Borrow the chunk shape during encoding when the codec chain has no array-to-array stages
+- Avoid allocating codec representation vectors during whole-chunk decoding when the corresponding codec stages are absent
 - Add aliases for shared codec and partial codec handles, re-exported from `zarrs::array` and available through `zarrs::array::codec::api`
 - **Breaking**: `ArrayBytes` and `ArrayBytesTarget` are non-exhaustive, so downstream matches require a wildcard arm
 - **Breaking**: `update_array_bytes` takes `&DataType` instead of `DataTypeSize`, validating each optional layer, and `CodecError::CodecCreateError` holds a `Box<CodecCreateError>` to keep array results small

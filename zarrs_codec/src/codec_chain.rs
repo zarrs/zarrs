@@ -352,6 +352,31 @@ impl CodecChainBound {
         Ok(bytes)
     }
 
+    /// Decode through the byte codecs and the array-to-bytes codec.
+    fn decode_to_array<'a>(
+        &self,
+        bytes: CowBytes<'a>,
+        shape: &[NonZeroU64],
+        options: &CodecOptions,
+        resources: &ComputeResources,
+    ) -> Result<ArrayBytes<'a>, CodecError> {
+        let bytes = if self.bytes_to_bytes.is_empty() {
+            // The array-to-bytes codec can reject the shape even with no following byte codecs.
+            self.array_to_bytes.encoded_representation(shape)?;
+            bytes
+        } else {
+            let bytes_representations = self.get_bytes_representations(shape)?;
+            self.decode_bytes_to_bytes(
+                bytes,
+                &bytes_representations,
+                0..self.bytes_to_bytes.len(),
+                options,
+                resources,
+            )?
+        };
+        self.array_to_bytes.decode(bytes, shape, options, resources)
+    }
+
     /// Decode `bytes` from the encoded representation of the chain to the decoded representation of array-to-array codec `index` (or of the array-to-bytes codec, if `index` is the number of array-to-array codecs).
     fn decode_from<'a>(
         &self,
@@ -361,35 +386,23 @@ impl CodecChainBound {
         options: &CodecOptions,
         resources: &ComputeResources,
     ) -> Result<ArrayBytes<'a>, CodecError> {
-        let bytes_representations =
-            self.get_bytes_representations(&array_representations.last().unwrap().0)?;
-
-        // bytes->bytes
-        let bytes = self.decode_bytes_to_bytes(
-            bytes,
-            &bytes_representations,
-            0..self.bytes_to_bytes.len(),
-            options,
-            resources,
-        )?;
-
-        // bytes->array
-        let mut bytes = self.array_to_bytes.decode(
-            bytes,
-            &array_representations.last().unwrap().0,
-            options,
-            resources,
-        )?;
+        let decoded_representation = array_representations.get(index).ok_or_else(|| {
+            CodecError::Other("codec chain is missing a decoded representation".to_string())
+        })?;
+        let (a2b_shape, _) = array_representations
+            .last()
+            .unwrap_or(decoded_representation);
+        let mut bytes = self.decode_to_array(bytes, a2b_shape, options, resources)?;
 
         // array->array
         for (codec, (shape, _data_type)) in std::iter::zip(
-            self.array_to_array[index..].iter().rev(),
-            array_representations[index..].iter().rev().skip(1),
+            self.array_to_array.iter().skip(index).rev(),
+            array_representations.iter().skip(index).rev().skip(1),
         ) {
             bytes = codec.decode(bytes, shape, options, resources)?;
         }
 
-        let (shape, data_type) = &array_representations[index];
+        let (shape, data_type) = decoded_representation;
         bytes.validate(checked_shape_num_elements(shape)?, data_type)?;
 
         Ok(bytes)
@@ -718,6 +731,11 @@ impl ArrayToBytesCodecTraits for CodecChainBound {
         options: &CodecOptions,
         resources: &ComputeResources,
     ) -> Result<ArrayBytes<'a>, CodecError> {
+        if self.array_to_array.is_empty() {
+            let bytes = self.decode_to_array(bytes, shape, options, resources)?;
+            bytes.validate(checked_shape_num_elements(shape)?, self.data_type())?;
+            return Ok(bytes);
+        }
         let array_representations = self.get_array_representations(shape)?;
         self.decode_from(0, &array_representations, bytes, options, resources)
     }
