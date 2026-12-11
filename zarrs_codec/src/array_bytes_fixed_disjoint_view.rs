@@ -430,6 +430,51 @@ impl<'a> ArrayBytesFixedDisjointView<'a> {
         unsafe { self.with_layout(self.offset, shape, strides) }.ok()
     }
 
+    /// Permute the dimensions of this view in place, keeping its lifetime.
+    ///
+    /// Dimension `i` becomes dimension `order[i]` of this view.
+    /// Returns `false` without modifying this view if `order` is not a permutation of its dimensions.
+    #[must_use]
+    pub fn permute_axes_in_place(&mut self, order: &[usize]) -> bool {
+        let Some((shape, strides)) = self.permuted_layout(order) else {
+            return false;
+        };
+        let Ok(runs) = ContiguousLinearisedIndices::new_strided(
+            self.offset,
+            std::iter::zip(shape.iter().copied(), strides.iter().copied()),
+        ) else {
+            return false;
+        };
+        self.shape = shape;
+        self.strides = strides;
+        self.runs = runs;
+        true
+    }
+
+    /// Reshape this view in place to `shape` in C order, keeping its lifetime.
+    ///
+    /// Returns `false` without modifying this view if `shape` has a different number of elements
+    /// or merged dimensions are not uniformly spaced.
+    #[must_use]
+    pub fn reshape_in_place(&mut self, shape: &[u64]) -> bool {
+        if shape == self.shape.as_slice() {
+            return true;
+        }
+        let Some((new_shape, strides)) = self.reshaped_layout(shape) else {
+            return false;
+        };
+        let Ok(runs) = ContiguousLinearisedIndices::new_strided(
+            self.offset,
+            std::iter::zip(new_shape.iter().copied(), strides.iter().copied()),
+        ) else {
+            return false;
+        };
+        self.shape = new_shape;
+        self.strides = strides;
+        self.runs = runs;
+        true
+    }
+
     /// Return the size in bytes of each element.
     #[must_use]
     pub fn data_type_size(&self) -> usize {

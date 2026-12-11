@@ -213,6 +213,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Direct run copying enforces the same selection-count limit as extraction, irrespective of the target layout
 - Map ascending element positions in output views by stepping through their contiguous regions, rather than unravelling each position
 - Add pure element, subset, and chunk-local subchunk grid mappings for built-in array-to-array codecs
+- Add `permute_axes_in_place` and `reshape_in_place` to `ArrayBytesFixedDisjointView` and `ArrayBytesTarget`
 - Re-export `ArrayBytesTargetOptional`, `ArrayBytesMask[CreateError]`, `IncompatibleOptionalMaskError`, and `WithOptionalMaskError` from `zarrs::array`
 - Decode through codec chains directly into output views, forwarding deferred decoding through transparent nested chains
 - Decode through `bitround`, `reshape`, `squeeze` and `transpose` codecs directly into output views by remapping the view to the encoded shape, rather than decoding into an intermediate buffer and copying
