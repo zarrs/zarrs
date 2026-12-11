@@ -44,7 +44,10 @@ impl ExtensionName for Producer {
 }
 
 impl CodecTraits for Producer {
-    fn partial_decoder_capability(&self) -> zarrs_codec::PartialDecoderCapability {
+    fn partial_decoder_capability(
+        &self,
+        _options: &zarrs_codec::CodecOptions,
+    ) -> zarrs_codec::PartialDecoderCapability {
         zarrs_codec::PartialDecoderCapability {
             partial_read: false,
             partial_decode: false,
@@ -323,7 +326,10 @@ impl ExtensionName for PlacingReceiver {
 }
 
 impl CodecTraits for PlacingReceiver {
-    fn partial_decoder_capability(&self) -> zarrs_codec::PartialDecoderCapability {
+    fn partial_decoder_capability(
+        &self,
+        _options: &zarrs_codec::CodecOptions,
+    ) -> zarrs_codec::PartialDecoderCapability {
         zarrs_codec::PartialDecoderCapability {
             partial_read: false,
             partial_decode: false,

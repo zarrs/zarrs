@@ -64,7 +64,7 @@ impl CodecTraits for GDeflateCodec {
         Ok(Some(configuration.into()))
     }
 
-    fn partial_decoder_capability(&self) -> PartialDecoderCapability {
+    fn partial_decoder_capability(&self, _options: &CodecOptions) -> PartialDecoderCapability {
         PartialDecoderCapability {
             partial_read: false,
             partial_decode: false,

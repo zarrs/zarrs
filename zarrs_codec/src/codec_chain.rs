@@ -139,11 +139,12 @@ impl CodecChain {
             );
         }
 
+        let options = &CodecOptions::default();
         let mut cache_index_must = None;
         let mut cache_index_should = None;
         let mut codec_index = 0;
         for codec in bytes_to_bytes.iter().rev() {
-            let capability = codec.partial_decoder_capability();
+            let capability = codec.partial_decoder_capability(options);
             if !capability.partial_read {
                 cache_index_should = Some(codec_index);
             }
@@ -155,7 +156,7 @@ impl CodecChain {
 
         {
             let codec = &self.array_to_bytes;
-            let capability = codec.partial_decoder_capability();
+            let capability = codec.partial_decoder_capability(options);
             if !capability.partial_read {
                 cache_index_should = Some(codec_index);
             }
@@ -166,7 +167,7 @@ impl CodecChain {
         }
 
         for codec in self.array_to_array.iter().rev() {
-            let capability = codec.partial_decoder_capability();
+            let capability = codec.partial_decoder_capability(options);
             if !capability.partial_read {
                 cache_index_should = Some(codec_index);
             }
@@ -534,16 +535,17 @@ impl CodecTraits for CodecChain {
         Ok(None)
     }
 
-    fn partial_decoder_capability(&self) -> PartialDecoderCapability {
+    fn partial_decoder_capability(&self, options: &CodecOptions) -> PartialDecoderCapability {
         // All codecs in the chain must support partial decoding capabilities
         itertools::chain!(
             self.array_to_array
                 .iter()
-                .map(|codec| codec.partial_decoder_capability()),
-            std::iter::once(&self.array_to_bytes).map(|codec| codec.partial_decoder_capability()),
+                .map(|codec| codec.partial_decoder_capability(options)),
+            std::iter::once(&self.array_to_bytes)
+                .map(|codec| codec.partial_decoder_capability(options)),
             self.bytes_to_bytes
                 .iter()
-                .map(|codec| codec.partial_decoder_capability())
+                .map(|codec| codec.partial_decoder_capability(options))
         )
         .fold(
             PartialDecoderCapability {

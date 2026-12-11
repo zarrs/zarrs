@@ -355,7 +355,10 @@ fn indexer_partial_encode_impl<T: ElementOwned>(
     );
     assert_eq!(
         partial_encoder.supports_partial_decode(),
-        codec.partial_decoder_capability().partial_decode && output.supports_partial_decode()
+        codec
+            .partial_decoder_capability(&CodecOptions::default())
+            .partial_decode
+            && output.supports_partial_decode()
     );
 
     partial_encoder

@@ -4,7 +4,7 @@ use zarrs_metadata::v3::MetadataV3;
 use zarrs_plugin::{ExtensionName, MaybeSend, MaybeSync, ZarrVersion};
 
 use crate::{
-    Codec, CodecCreateError, CodecMetadataOptions, PartialDecoderCapability,
+    Codec, CodecCreateError, CodecMetadataOptions, CodecOptions, PartialDecoderCapability,
     PartialEncoderCapability,
 };
 
@@ -83,7 +83,7 @@ pub trait CodecTraits: ExtensionName + MaybeSend + MaybeSync {
     }
 
     /// Returns the partial decoder capability of this codec.
-    fn partial_decoder_capability(&self) -> PartialDecoderCapability;
+    fn partial_decoder_capability(&self, options: &CodecOptions) -> PartialDecoderCapability;
 
     /// Returns the partial encoder capability of this codec.
     fn partial_encoder_capability(&self) -> PartialEncoderCapability;

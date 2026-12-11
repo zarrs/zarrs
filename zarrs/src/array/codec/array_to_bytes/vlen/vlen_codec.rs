@@ -135,7 +135,7 @@ impl CodecTraits for VlenCodec {
         Ok(Some(configuration.into()))
     }
 
-    fn partial_decoder_capability(&self) -> PartialDecoderCapability {
+    fn partial_decoder_capability(&self, _options: &CodecOptions) -> PartialDecoderCapability {
         PartialDecoderCapability {
             partial_read: false, // TODO: could read offsets first, ideally cached, then grab values as needed
             partial_decode: false, // TODO
