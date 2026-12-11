@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Add `BytesDecodeInput` and `BytesDecodeSource` for single-use deferred decoding into array targets
 - Add `ArrayBytesFixedDisjointView::copy_from_slice_with` to transform each region of a view once it is copied
 - Add per-operation `Resources` and `ComputeResources`
+  - Use `ComputeResources::new` to set an explicit compute target
 - Add `UnboundArrayTo{Array,Bytes}CodecTraits`, the codecs held by `Codec::ArrayTo{Array,Bytes}`
   - `with_context` binds a codec to a data type, fill value, and `CodecSpecificOptions`, and codecs must bind any nested codecs with the same options
   - The fill value is `None` if it is undefined (e.g. in the `data_codecs` of an `optional` codec with a `null` fill value), and codecs whose encoded representation depends on the fill value must reject it
