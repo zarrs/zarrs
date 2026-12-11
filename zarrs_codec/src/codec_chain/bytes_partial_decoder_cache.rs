@@ -3,8 +3,9 @@
 #[cfg(feature = "async")]
 use crate::AsyncBytesPartialDecoderTraits;
 use crate::{CodecError, CodecOptions, CowBytes, Resources, SyncBytesPartialDecoderTraits};
+use zarrs_byte_range::{ByteRange, extract_byte_ranges};
 use zarrs_storage::StorageError;
-use zarrs_storage::byte_range::{ByteRange, ByteRangeIterator, extract_byte_ranges};
+use zarrs_storage::byte_range::ByteRangeIterator;
 
 /// A cache for a [`SyncBytesPartialDecoderTraits`] partial decoder.
 pub(crate) struct BytesPartialDecoderCache {

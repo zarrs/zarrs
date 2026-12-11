@@ -3,10 +3,10 @@ use std::ops::IndexMut;
 use derive_more::derive::Display;
 use thiserror::Error;
 use unsafe_cell_slice::UnsafeCellSlice;
+use zarrs_byte_range::{ByteRange, InvalidByteRangeError, extract_byte_ranges_concat};
 use zarrs_chunk_grid::iterators::ContiguousLinearisedIndices;
 use zarrs_chunk_grid::{ArraySubsetTraits, ravel_indices};
 use zarrs_data_type::DataTypeFillValueError;
-use zarrs_storage::byte_range::{ByteRange, InvalidByteRangeError, extract_byte_ranges_concat};
 
 use crate::small_copy::with_small_len;
 use crate::{
@@ -44,7 +44,7 @@ fn offsets_from_usize(
     }
 }
 
-pub use zarrs_storage::CowBytes;
+pub use cowbytes::CowBytes;
 
 mod array_bytes_variable_length;
 pub use array_bytes_variable_length::ArrayBytesVariableLength;

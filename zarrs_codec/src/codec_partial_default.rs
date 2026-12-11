@@ -17,7 +17,8 @@ use crate::{
     AsyncArrayPartialDecoderSubchunkingTraits, AsyncArrayPartialDecoderTraits,
     AsyncArrayPartialEncoderTraits, AsyncBytesPartialDecoderTraits, AsyncBytesPartialEncoderTraits,
 };
-use zarrs_storage::byte_range::{ByteRangeIterator, extract_byte_ranges};
+use zarrs_byte_range::extract_byte_ranges;
+use zarrs_storage::byte_range::ByteRangeIterator;
 use zarrs_storage::{OffsetBytesIterator, StorageError};
 
 /// Decoded representation for array codecs shape, data type, and fill value.

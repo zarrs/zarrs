@@ -13,7 +13,7 @@ use crate::{
     CodecError, InvalidBytesLengthError, InvalidNumberOfElementsError, SubsetOutOfBoundsError,
     write_copy_of_slice,
 };
-use zarrs_storage::byte_range::{ByteRange, InvalidByteRangeError};
+use zarrs_byte_range::{ByteRange, InvalidByteRangeError};
 
 /// A disjoint view of the bytes in an array with a fixed-length data type.
 ///

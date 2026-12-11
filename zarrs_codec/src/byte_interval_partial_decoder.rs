@@ -1,9 +1,8 @@
 use std::sync::Arc;
 
+use zarrs_byte_range::{ByteLength, ByteOffset, ByteRange, InvalidByteRangeError};
 use zarrs_storage::StorageError;
-use zarrs_storage::byte_range::{
-    ByteLength, ByteOffset, ByteRange, ByteRangeIterator, InvalidByteRangeError,
-};
+use zarrs_storage::byte_range::ByteRangeIterator;
 
 use crate::{CodecError, CodecOptions, CowBytes, Resources};
 

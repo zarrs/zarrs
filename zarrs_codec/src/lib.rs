@@ -93,9 +93,9 @@ pub use byte_interval_partial_decoder::ByteIntervalPartialDecoder;
 use derive_more::derive::Display;
 pub use options::{CodecMetadataOptions, CodecOptions};
 use thiserror::Error;
+use zarrs_byte_range::InvalidByteRangeError;
 use zarrs_metadata::{ArrayShape, ChunkShape, Configuration};
 use zarrs_storage::StorageError;
-use zarrs_storage::byte_range::InvalidByteRangeError;
 
 use std::sync::{Arc, LazyLock};
 

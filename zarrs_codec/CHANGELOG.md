@@ -80,7 +80,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking**: Codec creation (`Codec::from_metadata`, `CodecTraitsV{2,3}::create`, `Codec[Runtime]PluginV{2,3}`) returns `CodecCreateError` rather than `PluginCreateError`, and `BytesToBytesCodecTraits::with_codec_specific_options` is fallible
 - **Breaking**: Add the required `{Sync,Async}BytesPartialEncoderTraits::encode` method, which replaces the entire chunk
 - **Breaking**: Use `CowBytes` for encoded and raw bytes throughout the crate to avoid copies in some circumstances
-  - Replaces `ArrayBytesRaw = Cow<'a, [u8]>`, and is re-exported from `zarrs_storage` as `zarrs_codec::CowBytes`
+  - Replaces `ArrayBytesRaw = Cow<'a, [u8]>`, and is re-exported as `zarrs_codec::CowBytes`
   - `{Sync,Async}BytesPartialDecoderTraits` is implemented for `CowBytes<'static>` rather than `Cow<'static, [u8]>`
 - **Breaking**: `ArrayBytesOffsets` stores native-endian `u32` or `u64` offsets in a `CowBytes<'static>` instead of a `Cow<'a, [usize]>` and no longer has a lifetime parameter
   - Cloning shares the offset allocation rather than copying its elements

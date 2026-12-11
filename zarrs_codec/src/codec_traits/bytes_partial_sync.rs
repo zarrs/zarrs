@@ -1,8 +1,9 @@
 use std::any::Any;
 use std::sync::{Arc, Mutex};
 
+use zarrs_byte_range::{ByteRange, extract_byte_ranges};
 use zarrs_plugin::{MaybeSend, MaybeSync};
-use zarrs_storage::byte_range::{ByteRange, ByteRangeIterator, extract_byte_ranges};
+use zarrs_storage::byte_range::ByteRangeIterator;
 use zarrs_storage::{
     OffsetBytesIterator, StorageError, StoreKey, SyncReadableStorageTraits,
     SyncReadableWritableStorageTraits,
