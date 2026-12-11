@@ -687,13 +687,16 @@ impl ArrayToBytesCodecTraits for CodecChainBound {
     ) -> Result<CowBytes<'a>, CodecError> {
         bytes.validate(checked_shape_num_elements(shape)?, self.data_type())?;
 
-        let mut shape = ChunkShape::from(shape.to_vec());
-
-        // array->array
-        for codec in &self.array_to_array {
-            bytes = codec.encode(bytes, &shape, options, resources)?;
-            shape = codec.encoded_shape(&shape)?;
-        }
+        let shape = if self.array_to_array.is_empty() {
+            std::borrow::Cow::Borrowed(shape)
+        } else {
+            let mut encoded_shape = shape.to_vec();
+            for codec in &self.array_to_array {
+                bytes = codec.encode(bytes, &encoded_shape, options, resources)?;
+                encoded_shape = codec.encoded_shape(&encoded_shape)?;
+            }
+            std::borrow::Cow::Owned(encoded_shape)
+        };
 
         // array->bytes
         let mut bytes = self
