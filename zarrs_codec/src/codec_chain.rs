@@ -1149,27 +1149,32 @@ impl ArrayCodecTraits for CodecChainBound {
         let mut concurrency_min = usize::MAX;
         let mut concurrency_max = 0;
 
-        let array_representations = self.get_array_representations(shape)?;
-        let bytes_representations = self.get_bytes_representations(
-            &array_representations
-                .last()
-                .expect("array representations is non-empty")
-                .0,
-        )?;
+        let array_representations = if self.array_to_array.is_empty() {
+            Vec::new()
+        } else {
+            self.get_array_representations(shape)?
+        };
+        let a2b_shape = array_representations
+            .last()
+            .map_or(shape, |(shape, _)| shape.as_slice());
 
         // bytes->bytes
-        for (codec, bytes_representation) in std::iter::zip(
-            self.bytes_to_bytes.iter().rev(),
-            bytes_representations.iter().rev().skip(1),
-        ) {
-            let recommended_concurrency = &codec.recommended_concurrency(bytes_representation)?;
-            concurrency_min = std::cmp::min(concurrency_min, recommended_concurrency.min());
-            concurrency_max = std::cmp::max(concurrency_max, recommended_concurrency.max());
+        if self.bytes_to_bytes.is_empty() {
+            self.array_to_bytes.encoded_representation(a2b_shape)?;
+        } else {
+            let bytes_representations = self.get_bytes_representations(a2b_shape)?;
+            for (codec, bytes_representation) in std::iter::zip(
+                self.bytes_to_bytes.iter().rev(),
+                bytes_representations.iter().rev().skip(1),
+            ) {
+                let recommended_concurrency =
+                    codec.recommended_concurrency(bytes_representation)?;
+                concurrency_min = std::cmp::min(concurrency_min, recommended_concurrency.min());
+                concurrency_max = std::cmp::max(concurrency_max, recommended_concurrency.max());
+            }
         }
 
-        let recommended_concurrency = self
-            .array_to_bytes
-            .recommended_concurrency(&array_representations.last().unwrap().0)?;
+        let recommended_concurrency = self.array_to_bytes.recommended_concurrency(a2b_shape)?;
         concurrency_min = std::cmp::min(concurrency_min, recommended_concurrency.min());
         concurrency_max = std::cmp::max(concurrency_max, recommended_concurrency.max());
 
