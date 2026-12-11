@@ -84,6 +84,15 @@ fn checked_num_elements(shape: &[u64]) -> Option<u64> {
     }
 }
 
+/// Return `true` if `order` is a permutation of `0..dimensionality`.
+pub(crate) fn is_valid_permutation(order: &[usize], dimensionality: usize) -> bool {
+    order.len() == dimensionality
+        && !order
+            .iter()
+            .enumerate()
+            .any(|(i, &axis)| axis >= dimensionality || order[..i].contains(&axis))
+}
+
 /// The element offset of `start` in a grid with `strides` from `offset`.
 fn offset_of(offset: u64, start: &[u64], strides: &[u64]) -> u64 {
     std::iter::zip(start, strides).fold(offset, |offset, (&start, &stride)| offset + start * stride)
@@ -371,6 +380,30 @@ impl<'a> ArrayBytesFixedDisjointView<'a> {
         }
     }
 
+    fn permuted_layout(&self, order: &[usize]) -> Option<(ArrayIndices, ArrayIndices)> {
+        if !is_valid_permutation(order, self.shape.len()) {
+            return None;
+        }
+        let shape = order.iter().map(|&axis| self.shape[axis]).collect();
+        let strides = order.iter().map(|&axis| self.strides[axis]).collect();
+        Some((shape, strides))
+    }
+
+    fn reshaped_layout(&self, shape: &[u64]) -> Option<(ArrayIndices, ArrayIndices)> {
+        let num_elements = checked_num_elements(shape)?;
+        if num_elements != self.num_elements {
+            return None;
+        }
+        let strides = if shape == self.shape.as_slice() {
+            self.strides.clone()
+        } else if num_elements == 0 {
+            shape.iter().map(|_| 0).collect()
+        } else {
+            reshaped_strides(&self.shape, &self.strides, shape)?
+        };
+        Some((shape.iter().copied().collect(), strides))
+    }
+
     /// Return a view of the same elements with permuted dimensions.
     ///
     /// Dimension `i` of the returned view is dimension `order[i]` of this view, like [`ndarray::ArrayBase::permuted_axes`].
@@ -379,17 +412,7 @@ impl<'a> ArrayBytesFixedDisjointView<'a> {
     /// [`ndarray::ArrayBase::permuted_axes`]: https://docs.rs/ndarray/latest/ndarray/struct.ArrayBase.html#method.permuted_axes
     #[must_use]
     pub fn permuted_axes(&mut self, order: &[usize]) -> Option<ArrayBytesFixedDisjointView<'_>> {
-        let dimensionality = self.shape.len();
-        if order.len() != dimensionality
-            || order
-                .iter()
-                .enumerate()
-                .any(|(i, &axis)| axis >= dimensionality || order[..i].contains(&axis))
-        {
-            return None;
-        }
-        let shape = order.iter().map(|&axis| self.shape[axis]).collect();
-        let strides = order.iter().map(|&axis| self.strides[axis]).collect();
+        let (shape, strides) = self.permuted_layout(order)?;
         // SAFETY: the returned view borrows `self` mutably, so this view cannot be accessed while it is live.
         unsafe { self.with_layout(self.offset, shape, strides) }.ok()
     }
@@ -402,19 +425,9 @@ impl<'a> ArrayBytesFixedDisjointView<'a> {
     /// Returns [`None`] if `shape` has a different number of elements, or the merged dimensions are not uniformly spaced.
     #[must_use]
     pub fn reshaped(&mut self, shape: &[u64]) -> Option<ArrayBytesFixedDisjointView<'_>> {
-        let num_elements = checked_num_elements(shape)?;
-        if num_elements != self.num_elements {
-            return None;
-        }
-        let strides = if shape == self.shape.as_slice() {
-            self.strides.clone()
-        } else if num_elements == 0 {
-            shape.iter().map(|_| 0).collect()
-        } else {
-            reshaped_strides(&self.shape, &self.strides, shape)?
-        };
+        let (shape, strides) = self.reshaped_layout(shape)?;
         // SAFETY: the returned view borrows `self` mutably, so this view cannot be accessed while it is live.
-        unsafe { self.with_layout(self.offset, shape.iter().copied().collect(), strides) }.ok()
+        unsafe { self.with_layout(self.offset, shape, strides) }.ok()
     }
 
     /// Return the size in bytes of each element.
