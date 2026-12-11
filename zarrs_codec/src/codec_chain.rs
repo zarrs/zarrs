@@ -99,7 +99,9 @@ pub struct CodecChainBound {
     array_to_array: Vec<ArrayToArrayCodec>,
     array_to_bytes: ArrayToBytesCodec,
     bytes_to_bytes: Vec<BytesToBytesCodec>,
-    cache_index: Option<usize>, // for partial decoders
+    // The unbound array codecs report the partial decoder capability.
+    array_to_array_unbound: Vec<UnboundArrayToArrayCodec>,
+    array_to_bytes_unbound: UnboundArrayToBytesCodec,
 }
 
 impl CodecChain {
@@ -139,56 +141,12 @@ impl CodecChain {
             );
         }
 
-        let options = &CodecOptions::default();
-        let mut cache_index_must = None;
-        let mut cache_index_should = None;
-        let mut codec_index = 0;
-        for codec in bytes_to_bytes.iter().rev() {
-            let capability = codec.partial_decoder_capability(options);
-            if !capability.partial_read {
-                cache_index_should = Some(codec_index);
-            }
-            if !capability.partial_decode {
-                cache_index_must = Some(codec_index + 1);
-            }
-            codec_index += 1;
-        }
-
-        {
-            let codec = &self.array_to_bytes;
-            let capability = codec.partial_decoder_capability(options);
-            if !capability.partial_read {
-                cache_index_should = Some(codec_index);
-            }
-            if !capability.partial_decode {
-                cache_index_must = Some(codec_index + 1);
-            }
-            codec_index += 1;
-        }
-
-        for codec in self.array_to_array.iter().rev() {
-            let capability = codec.partial_decoder_capability(options);
-            if !capability.partial_read {
-                cache_index_should = Some(codec_index);
-            }
-            if !capability.partial_decode {
-                cache_index_must = Some(codec_index + 1);
-            }
-            codec_index += 1;
-        }
-
-        let cache_index = match (cache_index_must, cache_index_should) {
-            (Some(m), Some(s)) => Some(m.max(s)),
-            (Some(m), None) => Some(m),
-            (None, Some(s)) => Some(s),
-            (None, None) => None,
-        };
-
         Ok(Arc::new(CodecChainBound {
             array_to_array,
             array_to_bytes,
             bytes_to_bytes,
-            cache_index,
+            array_to_array_unbound: self.array_to_array.clone(),
+            array_to_bytes_unbound: self.array_to_bytes.clone(),
         }))
     }
 
@@ -305,6 +263,36 @@ impl CodecChain {
 }
 
 impl CodecChainBound {
+    /// Return the index of the codec whose input a partial decoder caches, counting from the last bytes to bytes codec.
+    fn cache_index(&self, options: &CodecOptions) -> Option<usize> {
+        let capabilities = itertools::chain!(
+            self.bytes_to_bytes
+                .iter()
+                .rev()
+                .map(|codec| codec.partial_decoder_capability(options)),
+            std::iter::once(
+                self.array_to_bytes_unbound
+                    .partial_decoder_capability(options)
+            ),
+            self.array_to_array_unbound
+                .iter()
+                .rev()
+                .map(|codec| codec.partial_decoder_capability(options)),
+        );
+        let mut cache_index_must = None;
+        let mut cache_index_should = None;
+        for (codec_index, capability) in capabilities.enumerate() {
+            if !capability.partial_read {
+                cache_index_should = Some(codec_index);
+            }
+            if !capability.partial_decode {
+                cache_index_must = Some(codec_index + 1);
+            }
+        }
+        // `None` orders before `Some`
+        cache_index_must.max(cache_index_should)
+    }
+
     fn get_array_representations(
         &self,
         shape: &[NonZeroU64],
@@ -772,12 +760,13 @@ impl ArrayToBytesCodecTraits for CodecChainBound {
         resources: &Resources,
     ) -> Result<SyncArrayPartialDecoder, CodecError> {
         let (array_representations, bytes_representations) = self.get_representations(shape)?;
+        let cache_index = self.cache_index(options);
         let mut codec_index = 0;
         for (codec, bytes_representation) in std::iter::zip(
             self.bytes_to_bytes.iter().rev(),
             bytes_representations.iter().rev().skip(1),
         ) {
-            if Some(codec_index) == self.cache_index {
+            if Some(codec_index) == cache_index {
                 input_handle = Arc::new(BytesPartialDecoderCache::new(
                     &*input_handle,
                     options,
@@ -793,7 +782,7 @@ impl ArrayToBytesCodecTraits for CodecChainBound {
             )?;
         }
 
-        if Some(codec_index) == self.cache_index {
+        if Some(codec_index) == cache_index {
             input_handle = Arc::new(BytesPartialDecoderCache::new(
                 &*input_handle,
                 options,
@@ -816,7 +805,7 @@ impl ArrayToBytesCodecTraits for CodecChainBound {
             let [(shape, _), (encoded_shape, encoded_data_type)] = representations else {
                 unreachable!()
             };
-            if Some(codec_index) == self.cache_index {
+            if Some(codec_index) == cache_index {
                 // The cache wraps the input handle, which decodes to this codec's encoded representation
                 input_handle = Arc::new(ArrayPartialDecoderCache::new(
                     &*input_handle,
@@ -833,7 +822,7 @@ impl ArrayToBytesCodecTraits for CodecChainBound {
                     .partial_decoder(input_handle, shape, options, resources)?;
         }
 
-        if Some(codec_index) == self.cache_index {
+        if Some(codec_index) == cache_index {
             let (shape, data_type) = array_representations.first().unwrap();
             input_handle = Arc::new(ArrayPartialDecoderCache::new(
                 &*input_handle,
@@ -897,12 +886,13 @@ impl ArrayToBytesCodecTraits for CodecChainBound {
         resources: &Resources,
     ) -> Result<AsyncArrayPartialDecoder, CodecError> {
         let (array_representations, bytes_representations) = self.get_representations(shape)?;
+        let cache_index = self.cache_index(options);
         let mut codec_index = 0;
         for (codec, bytes_representation) in std::iter::zip(
             self.bytes_to_bytes.iter().rev(),
             bytes_representations.iter().rev().skip(1),
         ) {
-            if Some(codec_index) == self.cache_index {
+            if Some(codec_index) == cache_index {
                 input_handle = Arc::new(
                     BytesPartialDecoderCache::async_new(&*input_handle, options, resources).await?,
                 );
@@ -914,7 +904,7 @@ impl ArrayToBytesCodecTraits for CodecChainBound {
                 .await?;
         }
 
-        if Some(codec_index) == self.cache_index {
+        if Some(codec_index) == cache_index {
             input_handle = Arc::new(
                 BytesPartialDecoderCache::async_new(&*input_handle, options, resources).await?,
             );
@@ -936,7 +926,7 @@ impl ArrayToBytesCodecTraits for CodecChainBound {
             let [(shape, _), (encoded_shape, encoded_data_type)] = representations else {
                 unreachable!()
             };
-            if Some(codec_index) == self.cache_index {
+            if Some(codec_index) == cache_index {
                 // The cache wraps the input handle, which decodes to this codec's encoded representation
                 input_handle = Arc::new(
                     ArrayPartialDecoderCache::async_new(
@@ -956,7 +946,7 @@ impl ArrayToBytesCodecTraits for CodecChainBound {
                 .await?;
         }
 
-        if Some(codec_index) == self.cache_index {
+        if Some(codec_index) == cache_index {
             let (shape, data_type) = array_representations.first().unwrap();
             input_handle = Arc::new(
                 ArrayPartialDecoderCache::async_new(
