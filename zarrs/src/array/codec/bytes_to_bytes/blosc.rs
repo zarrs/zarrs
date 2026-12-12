@@ -36,6 +36,7 @@
 // TODO: Need to validate blosc typesize matches element size and also that endianness is specified if typesize > 1
 mod blosc_codec;
 mod blosc_partial_decoder;
+mod blosc_range_decoder;
 
 #[cfg(not(target_arch = "wasm32"))]
 #[path = "blosc/blosc_via_blosc_src.rs"]
@@ -299,6 +300,69 @@ mod tests {
                     &CodecOptions::default(),
                     &Resources::default()
                 ),
+                Err(CodecError::InvalidByteRangeError(_))
+            ));
+        }
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn codec_blosc_planned_decode_unaligned() {
+        // The decoded size (21) is not a multiple of the typesize (4)
+        let bytes: Vec<u8> = (0..21).collect();
+        let bytes_representation = BytesRepresentation::FixedSize(bytes.len() as u64);
+        let codec_configuration: BloscCodecConfiguration = serde_json::from_str(
+            JSON_VALID1
+                .replace(r#""typesize": 2"#, r#""typesize": 4"#)
+                .as_str(),
+        )
+        .unwrap();
+        let codec = Arc::new(BloscCodec::new_with_configuration(&codec_configuration).unwrap());
+        let encoded = codec
+            .encode(
+                CowBytes::from(bytes.clone()),
+                &CodecOptions::default(),
+                &ComputeResources::default(),
+            )
+            .unwrap();
+        let source = zarrs_codec::plan::ByteSource::range_decoded(
+            encoded,
+            blosc_range_decoder::blosc_range_decoder(),
+            bytes_representation,
+        )
+        .unwrap();
+        let decoded_regions = [
+            ByteRange::FromStart(0, None),
+            ByteRange::FromStart(4, Some(8)),
+            ByteRange::FromStart(1, Some(6)),
+            ByteRange::Suffix(5),
+            // Empty byte ranges aligned to the typesize
+            ByteRange::FromStart(0, Some(0)),
+            ByteRange::FromStart(8, Some(0)),
+        ];
+        let zarrs_codec::plan::Reads::Present {
+            slices: decoded, ..
+        } = source.read_inline(&decoded_regions, false).unwrap()
+        else {
+            panic!("expected Present");
+        };
+        assert_eq!(decoded[0].as_ref(), &bytes);
+        assert_eq!(decoded[1].as_ref(), &bytes[4..12]);
+        assert_eq!(decoded[2].as_ref(), &bytes[1..7]);
+        assert_eq!(decoded[3].as_ref(), &bytes[16..]);
+        assert!(decoded[4].is_empty());
+        assert!(decoded[5].is_empty());
+
+        // Byte ranges beyond the decoded size are an error
+        for byte_range in [
+            ByteRange::FromStart(18, Some(5)),
+            ByteRange::FromStart(16, Some(8)),
+            ByteRange::FromStart(22, None),
+            ByteRange::Suffix(22),
+            ByteRange::FromStart(1, Some(u64::MAX)),
+        ] {
+            assert!(matches!(
+                source.read_inline(&[byte_range], false),
                 Err(CodecError::InvalidByteRangeError(_))
             ));
         }

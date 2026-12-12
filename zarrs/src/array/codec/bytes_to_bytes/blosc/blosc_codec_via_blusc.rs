@@ -249,6 +249,12 @@ impl BytesToBytesCodecTraits for BloscCodec {
         Some(self)
     }
 
+    fn source_step(&self) -> zarrs_codec::SourceStep {
+        zarrs_codec::SourceStep::RangeDecode(
+            super::super::blosc_range_decoder::blosc_range_decoder(),
+        )
+    }
+
     fn partial_decoder(
         self: Arc<Self>,
         input_handle: Arc<dyn SyncBytesPartialDecoderTraits>,
