@@ -17,6 +17,53 @@ fn fixed_scale_offset_f32_to_i32() -> Arc<FixedScaleOffsetCodec> {
 }
 
 #[test]
+fn same_type_fixedscaleoffset_distinguishes_missing_and_stored_zeros() {
+    let resources = Resources::default();
+    let config = serde_json::from_str(r#"{"offset":-0.25,"scale":1,"dtype":"f4"}"#).unwrap();
+    let codec = FixedScaleOffsetCodec::new_with_configuration(&config).unwrap();
+    let array = ArrayBuilder::new(vec![8], vec![4], data_type::float32(), 0.0f32)
+        .array_to_array_codecs(vec![Arc::new(codec)])
+        .bytes_to_bytes_codecs(vec![])
+        .build(Arc::new(MemoryStore::new()), "/array")
+        .unwrap();
+    // SAFETY: sixteen zero bytes encode four f32 elements with this codec chain.
+    unsafe { array.store_encoded_chunk(&[1], vec![0; 16].into()).unwrap() };
+    let subset = ArraySubset::new_with_ranges(&[1..3]);
+    for (index, fill) in [(0, 0.0f32), (1, -0.25)] {
+        use zarrs_codec::ArrayToBytesCodecTraits;
+        use zarrs_codec::plan::{ByteSource, DecodeRequest, PlanIndexer, TaskTarget, TaskValue};
+        let task = array
+            .codecs_bound()
+            .plan_decode(
+                ByteSource::external(),
+                &[std::num::NonZeroU64::new(4).unwrap()],
+                DecodeRequest {
+                    indexer: PlanIndexer::Subset(subset.clone()),
+                    target: TaskTarget::Value,
+                },
+                array.codec_options(),
+            )
+            .unwrap();
+        let bytes = std::sync::Mutex::new(
+            array
+                .retrieve_encoded_chunk(&[index])
+                .unwrap()
+                .map(|b| b.to_vec()),
+        );
+        let TaskValue::Array(values) =
+            zarrs::array::codec::driver::drive(task, &bytes, array.codec_options(), &resources)
+                .unwrap()
+        else {
+            panic!("expected decoded values")
+        };
+        assert_eq!(
+            values.into_fixed().unwrap().as_ref(),
+            fill.to_ne_bytes().repeat(2)
+        );
+    }
+}
+
+#[test]
 fn fixedscaleoffset_missing_chunk_partial_decode_returns_outer_fill_value() {
     let resources = Resources::default();
     let store = Arc::new(MemoryStore::new());
@@ -82,6 +129,29 @@ fn bitround_missing_chunk_partial_decode_and_partial_encode() {
         .unwrap()
         .with_codec_options(options);
 
+    {
+        use zarrs_codec::ArrayToBytesCodecTraits;
+        use zarrs_codec::plan::{ByteSource, DecodeRequest, PlanIndexer, TaskTarget, TaskValue};
+        let task = array
+            .codecs_bound()
+            .plan_decode(
+                ByteSource::missing(),
+                &[std::num::NonZeroU64::new(2).unwrap()],
+                DecodeRequest {
+                    indexer: PlanIndexer::Subset(ArraySubset::new_with_ranges(&[0..1])),
+                    target: TaskTarget::Value,
+                },
+                &options,
+            )
+            .unwrap();
+        let TaskValue::Array(bytes) =
+            zarrs::array::codec::driver::drive(task, &Vec::<u8>::new(), &options, &resources)
+                .unwrap()
+        else {
+            panic!("expected decoded values")
+        };
+        assert_eq!(bytes.into_fixed().unwrap().as_ref(), 1.1f32.to_ne_bytes());
+    }
     // Missing chunk partial decode must return outer fill value (1.1), not encoded fill value (1.0).
     let partial: Vec<f32> = array
         .retrieve_partial_chunk(&[0], &ArraySubset::new_with_ranges(&[0..1]), &resources)

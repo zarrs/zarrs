@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use zarrs_codec::ArrayToArrayCodecDirectDecodeTraits;
 
 use zarrs_plugin::ZarrVersion;
 
@@ -195,7 +196,30 @@ impl ArrayToArrayCodecTraits for BitroundCodecBound {
         Ok(bytes)
     }
 
-    fn as_direct_decoder(&self) -> Option<&dyn zarrs_codec::ArrayToArrayCodecDirectDecodeTraits> {
+    fn as_direct_decoder(&self) -> Option<&dyn ArrayToArrayCodecDirectDecodeTraits> {
+        Some(self)
+    }
+
+    fn preserves_fill_value(&self) -> bool {
+        self.encoded_fill_value == self.fill_value
+    }
+
+    fn supports_partial_decode(&self) -> bool {
+        true
+    }
+
+    fn plan_decode_request<'a>(
+        &self,
+        shape: &[NonZeroU64],
+        request: zarrs_codec::plan::DecodeRequest<'a>,
+    ) -> Result<zarrs_codec::plan::ArrayToArrayDecodePlan<'a>, CodecError> {
+        request.indexer.validate(shape)?;
+        Ok(zarrs_codec::plan::ArrayToArrayDecodePlan::PassThrough(
+            request,
+        ))
+    }
+
+    fn as_partial_encoder(&self) -> Option<&dyn zarrs_codec::ArrayToArrayCodecPartialEncodeTraits> {
         Some(self)
     }
 
@@ -283,5 +307,14 @@ unsafe impl zarrs_codec::ArrayToArrayCodecDirectDecodeTraits for BitroundCodecBo
     ) -> Option<ArrayBytesTarget<'t>> {
         // Decoding is the identity
         Some(target.reborrow())
+    }
+}
+impl zarrs_codec::ArrayToArrayCodecPartialEncodeTraits for BitroundCodecBound {
+    fn plan_partial_encode_request<'a>(
+        &self,
+        shape: &[NonZeroU64],
+        indexer: zarrs_codec::plan::PlanIndexer<'a>,
+    ) -> Result<zarrs_codec::plan::ArrayToArrayEncodePlan<'a>, CodecError> {
+        zarrs_codec::plan::plan_elementwise_encode_request(shape, indexer)
     }
 }
