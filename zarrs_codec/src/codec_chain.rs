@@ -34,6 +34,68 @@ use zarrs_data_type::{DataType, FillValue};
 use zarrs_metadata::v3::MetadataV3;
 use zarrs_metadata::{ChunkShape, Configuration};
 
+use crate::plan::{
+    ByteSource, DecodeRequest, PrepareDecode, PreparedDecoder, Task, TaskValue, place_decoded,
+};
+
+/// Plan `request` with `plan`, a planner that is not trusted to initialise targets.
+///
+/// A target of `request` is withheld from `plan`, which decodes to a value that is then copied
+/// into the target.
+fn plan_decode_untrusted<'a>(
+    request: DecodeRequest<'a>,
+    plan: impl FnOnce(DecodeRequest<'a>) -> Result<Task<'a>, CodecError>,
+) -> Result<Task<'a>, CodecError> {
+    let DecodeRequest { indexer, target } = request;
+    if target.as_target().is_none() {
+        return plan(DecodeRequest { indexer, target });
+    }
+    let task = plan(DecodeRequest {
+        indexer,
+        target: crate::plan::TaskTarget::Value,
+    })?;
+    Ok(task.and_then_outcome(move |value, _ctx| match value {
+        TaskValue::Array(bytes) => place_decoded(bytes, target),
+        value => Err(CodecError::Other(format!(
+            "expected an array task value to place into a decode target, got {value:?}"
+        ))),
+    }))
+}
+
+/// A [`PreparedDecoder`] of an array-to-bytes codec that is not trusted to initialise targets.
+///
+/// Partial decodes into a target are planned with [`plan_decode_untrusted`].
+#[derive(Debug)]
+struct UntrustedPreparedDecoder(Arc<dyn PreparedDecoder>);
+
+impl PreparedDecoder for UntrustedPreparedDecoder {
+    fn plan_decode<'a>(
+        self: Arc<Self>,
+        request: DecodeRequest<'a>,
+        options: &CodecOptions,
+    ) -> Result<Task<'a>, CodecError> {
+        plan_decode_untrusted(request, |request| {
+            Arc::clone(&self.0).plan_decode(request, options)
+        })
+    }
+
+    fn exists(&self) -> Option<bool> {
+        self.0.exists()
+    }
+
+    fn size_held(&self) -> usize {
+        self.0.size_held()
+    }
+
+    fn needs_external_io(&self) -> bool {
+        self.0.needs_external_io()
+    }
+
+    fn local_subchunk_grids(&self) -> Result<Vec<Option<ChunkGrid>>, CodecError> {
+        self.0.local_subchunk_grids()
+    }
+}
+
 type ArrayRepresentations = Vec<(ChunkShape, DataType)>;
 type BytesRepresentations = Vec<BytesRepresentation>;
 
@@ -353,6 +415,40 @@ impl CodecChainBound {
             plan.decodes_whole_chunk_reads = wraps;
         }
         plan
+    }
+
+    /// Plan decoding `request` with the array-to-bytes codec, withholding a target from it if it is
+    /// not trusted to initialise targets.
+    fn plan_array_to_bytes<'a>(
+        &self,
+        source: ByteSource<'a>,
+        shape: &[NonZeroU64],
+        request: DecodeRequest<'a>,
+        options: &CodecOptions,
+    ) -> Result<Task<'a>, CodecError> {
+        match self.array_to_bytes.clone().try_into_direct_decoder() {
+            Ok(decoder) => decoder.plan_decode(source, shape, request, options),
+            Err(codec) => plan_decode_untrusted(request, |request| {
+                codec.plan_decode(source, shape, request, options)
+            }),
+        }
+    }
+
+    /// Prepare the array-to-bytes codec, wrapping its prepared decoder if it is not trusted to
+    /// initialise targets.
+    fn prepare_array_to_bytes(
+        &self,
+        source: ByteSource<'static>,
+        shape: &[NonZeroU64],
+        options: &CodecOptions,
+    ) -> Result<PrepareDecode, CodecError> {
+        match self.array_to_bytes.clone().try_into_direct_decoder() {
+            Ok(decoder) => decoder.prepare_decode(source, shape, options),
+            Err(codec) => {
+                let prepare = codec.prepare_decode(source, shape, options)?;
+                Ok(prepare.map_prepared(|prepared| Arc::new(UntrustedPreparedDecoder(prepared))))
+            }
+        }
     }
 
     fn get_array_representations(
@@ -850,6 +946,33 @@ impl ArrayToBytesCodecTraits for CodecChainBound {
 
     fn as_subchunking(&self) -> Option<&dyn ArrayToBytesCodecSubchunkingTraits> {
         self.array_to_bytes.as_subchunking().map(|_| self as _)
+    }
+
+    fn plan_decode<'a>(
+        self: Arc<Self>,
+        source: ByteSource<'a>,
+        shape: &[NonZeroU64],
+        request: DecodeRequest<'a>,
+        options: &CodecOptions,
+    ) -> Result<Task<'a>, CodecError> {
+        if self.array_to_array.is_empty() && self.bytes_to_bytes.is_empty() {
+            self.plan_array_to_bytes(source, shape, request, options)
+        } else {
+            crate::plan::plan_decode_whole(self, source, shape, request, options)
+        }
+    }
+
+    fn prepare_decode(
+        self: Arc<Self>,
+        source: ByteSource<'static>,
+        shape: &[NonZeroU64],
+        options: &CodecOptions,
+    ) -> Result<PrepareDecode, CodecError> {
+        if self.array_to_array.is_empty() && self.bytes_to_bytes.is_empty() {
+            self.prepare_array_to_bytes(source, shape, options)
+        } else {
+            crate::plan::prepare_decode_default(self, source, shape, options)
+        }
     }
 
     async fn async_partial_decoder(

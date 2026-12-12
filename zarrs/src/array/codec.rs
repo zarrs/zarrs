@@ -67,7 +67,11 @@ pub use bytes_to_bytes::zlib::*;
 #[cfg(feature = "zstd")]
 pub use bytes_to_bytes::zstd::*;
 
-pub(crate) mod driver;
+pub mod driver;
+
+#[cfg(feature = "async")]
+pub use zarrs_codec::AsyncBytesPartialDecoderTraits;
+pub use zarrs_codec::SyncBytesPartialDecoderTraits;
 
 /// Re-export the `zarrs_codec` API.
 ///

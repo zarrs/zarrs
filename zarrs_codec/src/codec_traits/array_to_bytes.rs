@@ -19,6 +19,9 @@ pub type UnboundArrayToBytesCodec = Arc<dyn UnboundArrayToBytesCodecTraits>;
 /// A shared array-to-bytes codec bound to a data type and fill value.
 pub type ArrayToBytesCodec = Arc<dyn ArrayToBytesCodecTraits>;
 
+/// A shared array-to-bytes codec that can decode directly into a target.
+pub type ArrayToBytesCodecDirectDecoder = Arc<dyn ArrayToBytesCodecDirectDecodeTraits>;
+
 /// Subchunking traits for an array-to-bytes codec bound to a data type and fill value.
 ///
 /// A subchunking codec (such as `sharding_indexed`) splits chunks into independently encoded
@@ -207,6 +210,17 @@ pub trait ArrayToBytesCodecTraits: ArrayCodecTraits + core::fmt::Debug {
         None
     }
 
+    /// Return the implementation trusted to plan writes into decode targets.
+    /// Call its planning methods through the returned handle.
+    ///
+    /// # Errors
+    /// Returns the codec for fallback decoding when it has no owned direct decoder.
+    fn try_into_direct_decoder(
+        self: Arc<Self>,
+    ) -> Result<ArrayToBytesCodecDirectDecoder, ArrayToBytesCodec> {
+        Err(self.into_dyn())
+    }
+
     /// Returns whether decoding valid encoded bytes produces identical fixed bytes in native
     /// in-memory order.
     ///
@@ -242,6 +256,23 @@ pub trait ArrayToBytesCodecTraits: ArrayCodecTraits + core::fmt::Debug {
         options: &CodecOptions,
     ) -> Result<crate::plan::Task<'a>, CodecError> {
         crate::plan::plan_decode_whole(self.into_dyn(), source, shape, request, options)
+    }
+
+    /// Prepare reusable state for repeated partial decodes of a single chunk.
+    ///
+    /// The default implementation reads and decodes the whole chunk once into a
+    /// [`DecodedDecoder`](crate::plan::DecodedDecoder) (or [`MissingDecoder`](crate::plan::MissingDecoder)
+    /// when absent).
+    ///
+    /// # Errors
+    /// Returns a [`CodecError`] if `shape` is invalid or preparation fails.
+    fn prepare_decode(
+        self: Arc<Self>,
+        source: crate::plan::ByteSource<'static>,
+        shape: &[NonZeroU64],
+        options: &CodecOptions,
+    ) -> Result<crate::plan::PrepareDecode, CodecError> {
+        crate::plan::prepare_decode_default(self.into_dyn(), source, shape, options)
     }
 
     #[doc(hidden)]
@@ -341,14 +372,16 @@ pub trait ArrayToBytesCodecTraits: ArrayCodecTraits + core::fmt::Debug {
 
 /// Direct decoding of an array-to-bytes codec into a preallocated target.
 ///
-/// Return a codec from [`ArrayToBytesCodecTraits::as_direct_decoder`] to use it.
+/// Return a borrowed implementation from [`ArrayToBytesCodecTraits::as_direct_decoder`] for immediate decoding.
+/// Return an owned implementation from [`ArrayToBytesCodecTraits::try_into_direct_decoder`] for planned decoding, preparation and partial encode states.
 /// Decode with [`ArrayToBytesCodecDecodeIntoExt::decode_into`], which falls back to [`ArrayToBytesCodecTraits::decode`] and a copy for codecs without a direct decoder.
 ///
 /// # Safety
-/// Callers may assume that a successful decode initialises the target.
-/// Implementations must:
+/// Callers may assume that a target is initialised when any of the following succeed, so an implementation must:
 /// - never write uninitialised values to a target, and write only mask bytes with the representation defined by [`ArrayBytesMask`](crate::ArrayBytesMask);
-/// - initialise every element of `output_target` (the data and every optional mask) before [`decode_into_direct`](Self::decode_into_direct) returns `Ok`.
+/// - initialise every element of `output_target` (the data and every optional mask) before [`decode_into_direct`](Self::decode_into_direct) returns `Ok`;
+/// - for a [`Task`](crate::plan::Task) from [`ArrayToBytesCodecTraits::plan_decode`], or from [`PreparedDecoder::plan_decode`](crate::plan::PreparedDecoder::plan_decode) of a decoder prepared by [`ArrayToBytesCodecTraits::prepare_decode`], with a [`TaskTarget::Into`](crate::plan::TaskTarget::Into) or [`TaskTarget::Owned`](crate::plan::TaskTarget::Owned) target:
+///   initialise every element of that target before the task completes with `Ok`.
 pub unsafe trait ArrayToBytesCodecDirectDecodeTraits: ArrayToBytesCodecTraits {
     /// Decode into a preallocated target, which may be uninitialised.
     ///

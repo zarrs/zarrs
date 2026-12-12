@@ -22,6 +22,20 @@ pub trait SyncBytesPartialDecoderTraits: Any + MaybeSend + MaybeSync {
     /// Returns [`StorageError`] if a storage operation fails.
     fn exists(&self) -> Result<bool, StorageError>;
 
+    /// Returns the total size in bytes of the chunk, or [`None`] if it does not exist.
+    ///
+    /// # Errors
+    /// Returns [`StorageError`] if a storage operation fails or size queries are unsupported.
+    fn size(&self) -> Result<Option<u64>, StorageError> {
+        if self.exists()? {
+            Err(StorageError::Unsupported(
+                "size queries are not supported by this bytes partial decoder".to_string(),
+            ))
+        } else {
+            Ok(None)
+        }
+    }
+
     /// Returns the size of chunk bytes held by the partial decoder.
     ///
     /// Intended for use by size-constrained partial decoder caches.
@@ -141,6 +155,10 @@ impl SyncBytesPartialDecoderTraits for CowBytes<'static> {
         Ok(true)
     }
 
+    fn size(&self) -> Result<Option<u64>, StorageError> {
+        Ok(Some(self.as_ref().len() as u64))
+    }
+
     fn size_held(&self) -> usize {
         self.as_ref().len()
     }
@@ -169,6 +187,10 @@ impl SyncBytesPartialDecoderTraits for Vec<u8> {
         Ok(true)
     }
 
+    fn size(&self) -> Result<Option<u64>, StorageError> {
+        Ok(Some(self.len() as u64))
+    }
+
     fn size_held(&self) -> usize {
         self.len()
     }
@@ -195,6 +217,10 @@ impl SyncBytesPartialDecoderTraits for Vec<u8> {
 impl SyncBytesPartialDecoderTraits for Mutex<Option<Vec<u8>>> {
     fn exists(&self) -> Result<bool, StorageError> {
         Ok(self.lock().unwrap().is_some())
+    }
+
+    fn size(&self) -> Result<Option<u64>, StorageError> {
+        Ok(self.lock().unwrap().as_ref().map(|v| v.len() as u64))
     }
 
     fn size_held(&self) -> usize {
@@ -270,6 +296,10 @@ impl<TStorage: SyncReadableStorageTraits + 'static> SyncBytesPartialDecoderTrait
 {
     fn exists(&self) -> Result<bool, StorageError> {
         Ok(self.0.size_key(&self.1)?.is_some())
+    }
+
+    fn size(&self) -> Result<Option<u64>, StorageError> {
+        self.0.size_key(&self.1)
     }
 
     fn size_held(&self) -> usize {

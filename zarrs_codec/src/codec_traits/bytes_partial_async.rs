@@ -23,6 +23,20 @@ pub trait AsyncBytesPartialDecoderTraits: Any + MaybeSend + MaybeSync {
     /// Returns [`StorageError`] if a storage operation fails.
     async fn exists(&self) -> Result<bool, StorageError>;
 
+    /// Returns the total size in bytes of the chunk, or [`None`] if it does not exist.
+    ///
+    /// # Errors
+    /// Returns [`StorageError`] if a storage operation fails or size queries are unsupported.
+    async fn size(&self) -> Result<Option<u64>, StorageError> {
+        if self.exists().await? {
+            Err(StorageError::Unsupported(
+                "size queries are not supported by this bytes partial decoder".to_string(),
+            ))
+        } else {
+            Ok(None)
+        }
+    }
+
     /// Returns the size of chunk bytes held by the partial decoder.
     ///
     /// Intended for use by size-constrained partial decoder caches.
@@ -147,6 +161,10 @@ impl AsyncBytesPartialDecoderTraits for CowBytes<'static> {
         Ok(true)
     }
 
+    async fn size(&self) -> Result<Option<u64>, StorageError> {
+        Ok(Some(self.as_ref().len() as u64))
+    }
+
     fn size_held(&self) -> usize {
         self.as_ref().len()
     }
@@ -174,6 +192,10 @@ impl AsyncBytesPartialDecoderTraits for CowBytes<'static> {
 impl AsyncBytesPartialDecoderTraits for Vec<u8> {
     async fn exists(&self) -> Result<bool, StorageError> {
         Ok(true)
+    }
+
+    async fn size(&self) -> Result<Option<u64>, StorageError> {
+        Ok(Some(self.len() as u64))
     }
 
     fn size_held(&self) -> usize {
@@ -205,6 +227,10 @@ impl<TStorage: AsyncReadableStorageTraits + 'static> AsyncBytesPartialDecoderTra
 {
     async fn exists(&self) -> Result<bool, StorageError> {
         Ok(self.0.size_key(&self.1).await?.is_some())
+    }
+
+    async fn size(&self) -> Result<Option<u64>, StorageError> {
+        self.0.size_key(&self.1).await
     }
 
     fn size_held(&self) -> usize {

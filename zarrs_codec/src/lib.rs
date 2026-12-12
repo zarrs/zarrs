@@ -44,8 +44,8 @@ pub use codec_traits::array_to_array::{
 };
 pub use codec_traits::array_to_bytes::{
     ArrayToBytesCodec, ArrayToBytesCodecDecodeIntoExt, ArrayToBytesCodecDirectDecodeTraits,
-    ArrayToBytesCodecSubchunkingTraits, ArrayToBytesCodecTraits, UnboundArrayToBytesCodec,
-    UnboundArrayToBytesCodecTraits,
+    ArrayToBytesCodecDirectDecoder, ArrayToBytesCodecSubchunkingTraits, ArrayToBytesCodecTraits,
+    UnboundArrayToBytesCodec, UnboundArrayToBytesCodecTraits,
 };
 pub use codec_traits::bytes_partial_sync::{
     SyncBytesPartialDecoder, SyncBytesPartialDecoderTraits, SyncBytesPartialEncoder,
@@ -122,9 +122,10 @@ use zarrs_plugin::{
 ///
 /// # Output requirements
 ///
-/// A successful decode must initialize every element of the target, including all optional masks.
+/// A target may be uninitialised.
+/// Decoders that callers may trust to initialise every element of a target (including all optional masks) with valid mask bytes implement [`ArrayToBytesCodecDirectDecodeTraits`] or [`ArrayToArrayCodecDirectDecodeTraits`], whose safety contracts state the requirements.
+/// Decode with [`ArrayToBytesCodecDecodeIntoExt::decode_into`] or [`ArrayToArrayCodecDecodeIntoExt::decode_into`] to initialise a target with any codec.
 /// Mask bytes must use the representation defined by [`ArrayBytesMask`].
-/// Callers may rely on this contract to adopt decoded masks without checking them again.
 ///
 /// # Variable-sized data types
 ///
@@ -355,6 +356,14 @@ impl<'a> ArrayBytesTarget<'a> {
     pub fn reborrow(&mut self) -> ArrayBytesTarget<'_> {
         self.map_views(&mut |view| Some(view.reborrow()))
             .expect("reborrow is infallible")
+    }
+
+    /// Set every byte of the data view and every optional mask view to zero.
+    pub(crate) fn fill_zero(&mut self) {
+        self.apply_in_place(&mut |view| {
+            view.fill_byte(0);
+            true
+        });
     }
 
     /// Apply an in-place view transform to the data view and every optional mask view.

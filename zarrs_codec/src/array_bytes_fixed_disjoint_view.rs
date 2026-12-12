@@ -74,7 +74,7 @@ fn c_order_strides(shape: &[u64]) -> ArrayIndices {
 }
 
 /// The number of elements in `shape`, short-circuiting on zero dimensions so large non-zero dimensions do not overflow.
-fn checked_num_elements(shape: &[u64]) -> Option<u64> {
+pub(crate) fn checked_num_elements(shape: &[u64]) -> Option<u64> {
     if shape.contains(&0) {
         Some(0)
     } else {
