@@ -33,6 +33,7 @@ pub enum ValidateChecksums {
     /// Validate checksums only when a whole chunk is decoded.
     ///
     /// A partial read strips the checksum without validating it.
+    /// A partial decoder read covering the whole chunk is validated.
     WholeChunks,
     /// Never validate checksums.
     Never,

@@ -62,10 +62,12 @@ impl CodecTraits for Adler32Codec {
         Ok(Some(configuration.into()))
     }
 
-    fn partial_decoder_capability(&self, _options: &CodecOptions) -> PartialDecoderCapability {
+    fn partial_decoder_capability(&self, options: &CodecOptions) -> PartialDecoderCapability {
+        // An unvalidated partial read strips the checksum, reading only the requested bytes.
+        let partial = !options.validate_checksums().validate_partial_read();
         PartialDecoderCapability {
-            partial_read: false,   // TODO
-            partial_decode: false, // TODO
+            partial_read: partial,
+            partial_decode: partial,
         }
     }
 
@@ -182,7 +184,11 @@ impl BytesToBytesCodecTraits for Adler32Codec {
                 Arc::new(StripSuffixPartialDecoder::new(input_handle, CHECKSUM_SIZE))
             }
         };
-        Ok(Arc::new(ChecksumPartialDecoder::new(checked, unchecked)))
+        Ok(Arc::new(ChecksumPartialDecoder::new(
+            checked,
+            unchecked,
+            decoded_representation,
+        )))
     }
 
     #[cfg(feature = "async")]
@@ -207,7 +213,11 @@ impl BytesToBytesCodecTraits for Adler32Codec {
                 Arc::new(StripSuffixPartialDecoder::new(input_handle, CHECKSUM_SIZE))
             }
         };
-        Ok(Arc::new(ChecksumPartialDecoder::new(checked, unchecked)))
+        Ok(Arc::new(ChecksumPartialDecoder::new(
+            checked,
+            unchecked,
+            decoded_representation,
+        )))
     }
 
     fn encoded_representation(

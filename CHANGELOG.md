@@ -226,6 +226,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Fix partial codecs to validate indexers against their own decoded shape
 - Fix the partial decode granularity potentially being incorrect with multiple array-to-array codecs
 - Fix the partial decoder cache in a codec chain to receive the encoded shape and data type
+- **Breaking**: `CodecTraits::partial_decoder_capability` takes `&CodecOptions`, and a codec chain selects its partial decoder cache using the options of each partial decoder
 
 #### `sharding_indexed`
 - Support subchunk shapes that do not evenly divide the shard shape ([#233](https://github.com/zarrs/zarrs/issues/233))
@@ -318,7 +319,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `numcodecs.fletcher32`: Fix checksums of data with an odd length, which omitted the last byte, and read those written by `zarrs` 0.19 to 0.23 for backwards compatibility
 - `crc32c`/`adler32`/`fletcher32`: Validate the checksum on partial reads, and configure that with the new `ValidateChecksums` mode instead of the `validate_checksums` boolean
   - **Breaking**: `CodecOptions::validate_checksums` and `Config::validate_checksums` are a `ValidateChecksums` (`Always` (default), `WholeChunks` or `Never`), and a serialised `Config` stores the mode as a string
-  - `Always` validates every decode, so a partial read decodes the entire encoded chunk; `WholeChunks` only validates whole-chunk decodes and strips the checksum on partial reads; `Never` never validates
+  - `Always` validates every decode, so a partial read decodes the entire encoded chunk; `WholeChunks` only validates whole-chunk decodes (including a whole subchunk of a shard) and strips the checksum on partial reads, which read only the requested bytes; `Never` never validates
 - `numcodecs.fixedscaleoffset`: Decode directly into output views whose contiguous regions have at least 16 elements
 - `numcodecs.fixedscaleoffset`: Decode twice as fast, and encode faster, by transforming elements into a pre-sized output
 - `numcodecs.fixedscaleoffset`: Fix encoding to match `numcodecs`
