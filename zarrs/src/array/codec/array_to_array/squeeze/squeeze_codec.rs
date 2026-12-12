@@ -1,5 +1,6 @@
 use std::num::NonZeroU64;
 use std::sync::Arc;
+use zarrs_codec::ArrayToArrayCodecDirectDecodeTraits;
 
 use zarrs_chunk_grid::ChunkGridCreateError;
 use zarrs_plugin::ZarrVersion;
@@ -309,7 +310,42 @@ impl ArrayToArrayCodecTraits for SqueezeCodecBound {
         Ok(bytes)
     }
 
-    fn as_direct_decoder(&self) -> Option<&dyn zarrs_codec::ArrayToArrayCodecDirectDecodeTraits> {
+    fn as_direct_decoder(&self) -> Option<&dyn ArrayToArrayCodecDirectDecodeTraits> {
+        Some(self)
+    }
+
+    fn preserves_fill_value(&self) -> bool {
+        true
+    }
+
+    fn supports_partial_decode(&self) -> bool {
+        true
+    }
+
+    fn plan_decode_request<'a>(
+        &self,
+        shape: &[NonZeroU64],
+        mut request: zarrs_codec::plan::DecodeRequest<'a>,
+    ) -> Result<zarrs_codec::plan::ArrayToArrayDecodePlan<'a>, CodecError> {
+        use zarrs_codec::plan::{ArrayToArrayDecodePlan, DecodeRequest, PlanIndexer};
+
+        if let Some(subset) = request.indexer.as_array_subset() {
+            let squeezed = super::get_squeezed_array_subset(subset, shape)?;
+            let _ = request.target.reshape_in_place(squeezed.shape());
+            Ok(ArrayToArrayDecodePlan::PassThrough(DecodeRequest {
+                indexer: PlanIndexer::Subset(squeezed),
+                target: request.target,
+            }))
+        } else {
+            let squeezed = super::get_squeezed_indexer(request.indexer.as_indexer(), shape)?;
+            Ok(ArrayToArrayDecodePlan::PassThrough(DecodeRequest {
+                indexer: PlanIndexer::Shared(Arc::new(squeezed)),
+                target: request.target,
+            }))
+        }
+    }
+
+    fn as_partial_encoder(&self) -> Option<&dyn zarrs_codec::ArrayToArrayCodecPartialEncodeTraits> {
         Some(self)
     }
 
@@ -398,6 +434,27 @@ unsafe impl zarrs_codec::ArrayToArrayCodecDirectDecodeTraits for SqueezeCodecBou
             1,
         );
         target.reshaped(&encoded_shape)
+    }
+}
+impl zarrs_codec::ArrayToArrayCodecPartialEncodeTraits for SqueezeCodecBound {
+    fn plan_partial_encode_request<'a>(
+        &self,
+        shape: &[NonZeroU64],
+        indexer: zarrs_codec::plan::PlanIndexer<'a>,
+    ) -> Result<zarrs_codec::plan::ArrayToArrayEncodePlan<'a>, CodecError> {
+        use zarrs_codec::plan::{ArrayToArrayEncodePlan, PlanIndexer};
+
+        if let Some(subset) = indexer.as_array_subset() {
+            let squeezed = super::get_squeezed_array_subset(subset, shape)?;
+            Ok(ArrayToArrayEncodePlan::PassThrough(PlanIndexer::Subset(
+                squeezed,
+            )))
+        } else {
+            let squeezed = super::get_squeezed_indexer(indexer.as_indexer(), shape)?;
+            Ok(ArrayToArrayEncodePlan::PassThrough(PlanIndexer::Shared(
+                Arc::new(squeezed),
+            )))
+        }
     }
 }
 

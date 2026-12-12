@@ -1,5 +1,6 @@
 use std::num::NonZeroU64;
 use std::sync::Arc;
+use zarrs_codec::ArrayToArrayCodecDirectDecodeTraits;
 
 use zarrs_chunk_grid::ChunkGridCreateError;
 use zarrs_plugin::ZarrVersion;
@@ -77,6 +78,42 @@ impl ReshapeCodecBound {
             &self.data_type,
             encoded_shape,
         ))
+    }
+
+    fn map_indexer<'a>(
+        &self,
+        shape: &[NonZeroU64],
+        indexer: &zarrs_codec::plan::PlanIndexer<'a>,
+    ) -> Result<zarrs_codec::plan::PlanIndexer<'a>, CodecError> {
+        use zarrs_codec::ArrayToArrayCodecGeometryTraits;
+        use zarrs_codec::plan::PlanIndexer;
+
+        let encoded_shape = self.encoded_shape(shape)?;
+        indexer.validate(shape)?;
+        let subset_owned;
+        let subset_ref = match indexer {
+            PlanIndexer::Subset(subset) => Some(subset),
+            PlanIndexer::Borrowed(_) | PlanIndexer::Shared(_) => {
+                if let Some(subset) = indexer.as_indexer().as_array_subset() {
+                    subset_owned = subset.to_array_subset();
+                    Some(&subset_owned)
+                } else {
+                    None
+                }
+            }
+        };
+        if let Some(subset) = subset_ref
+            && !subset.is_empty()
+            && let Some(encoded_subset) = self.encoded_subset(shape, subset)?
+        {
+            return Ok(PlanIndexer::Subset(encoded_subset));
+        }
+        let encoded_indexer =
+            match super::get_reshaped_indexer(indexer.as_indexer(), shape, &encoded_shape)? {
+                super::ReshapedIndexer::Empty(subset) => PlanIndexer::Subset(subset),
+                super::ReshapedIndexer::Indices(indices) => PlanIndexer::Shared(Arc::new(indices)),
+            };
+        Ok(encoded_indexer)
     }
 }
 
@@ -258,7 +295,38 @@ impl ArrayToArrayCodecTraits for ReshapeCodecBound {
         Ok(bytes)
     }
 
-    fn as_direct_decoder(&self) -> Option<&dyn zarrs_codec::ArrayToArrayCodecDirectDecodeTraits> {
+    fn as_direct_decoder(&self) -> Option<&dyn ArrayToArrayCodecDirectDecodeTraits> {
+        Some(self)
+    }
+
+    fn preserves_fill_value(&self) -> bool {
+        true
+    }
+
+    fn supports_partial_decode(&self) -> bool {
+        true
+    }
+
+    fn plan_decode_request<'a>(
+        &self,
+        shape: &[NonZeroU64],
+        mut request: zarrs_codec::plan::DecodeRequest<'a>,
+    ) -> Result<zarrs_codec::plan::ArrayToArrayDecodePlan<'a>, CodecError> {
+        use zarrs_codec::plan::{ArrayToArrayDecodePlan, DecodeRequest, PlanIndexer};
+
+        let encoded_indexer = self.map_indexer(shape, &request.indexer)?;
+        if let PlanIndexer::Subset(subset) = &encoded_indexer
+            && !subset.is_empty()
+        {
+            let _ = request.target.reshape_in_place(subset.shape());
+        }
+        Ok(ArrayToArrayDecodePlan::PassThrough(DecodeRequest {
+            indexer: encoded_indexer,
+            target: request.target,
+        }))
+    }
+
+    fn as_partial_encoder(&self) -> Option<&dyn zarrs_codec::ArrayToArrayCodecPartialEncodeTraits> {
         Some(self)
     }
 
@@ -315,6 +383,18 @@ unsafe impl zarrs_codec::ArrayToArrayCodecDirectDecodeTraits for ReshapeCodecBou
         // Reshaping keeps elements in C order
         let encoded_shape = super::get_encoded_shape(&self.shape, decoded_shape).ok()?;
         target.reshaped(bytemuck::must_cast_slice(&encoded_shape))
+    }
+}
+impl zarrs_codec::ArrayToArrayCodecPartialEncodeTraits for ReshapeCodecBound {
+    fn plan_partial_encode_request<'a>(
+        &self,
+        shape: &[NonZeroU64],
+        indexer: zarrs_codec::plan::PlanIndexer<'a>,
+    ) -> Result<zarrs_codec::plan::ArrayToArrayEncodePlan<'a>, CodecError> {
+        let encoded_indexer = self.map_indexer(shape, &indexer)?;
+        Ok(zarrs_codec::plan::ArrayToArrayEncodePlan::PassThrough(
+            encoded_indexer,
+        ))
     }
 }
 

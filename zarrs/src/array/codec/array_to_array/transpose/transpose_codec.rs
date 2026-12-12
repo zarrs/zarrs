@@ -1,5 +1,6 @@
 use std::num::NonZeroU64;
 use std::sync::Arc;
+use zarrs_codec::ArrayToArrayCodecDirectDecodeTraits;
 
 use zarrs_chunk_grid::ChunkGridCreateError;
 use zarrs_plugin::ZarrVersion;
@@ -74,6 +75,31 @@ impl TransposeCodecBound {
         }
         Ok(())
     }
+    /// Return `true` if permuting an array of `shape` by `self.order` preserves element order.
+    fn order_is_identity(&self, shape: &[u64]) -> bool {
+        let mut prev = None;
+        for &axis in &self.order.0 {
+            if shape[axis] > 1 {
+                if let Some(p) = prev
+                    && axis < p
+                {
+                    return false;
+                }
+                prev = Some(axis);
+            }
+        }
+        true
+    }
+
+    fn non_zero_shape(shape: &[u64]) -> Result<ChunkShape, CodecError> {
+        shape
+            .iter()
+            .map(|&d| {
+                NonZeroU64::new(d)
+                    .ok_or_else(|| CodecError::Other("unexpected zero subset dim".to_string()))
+            })
+            .collect()
+    }
 }
 
 impl CodecTraits for TransposeCodec {
@@ -146,11 +172,7 @@ impl ArrayCodecTraits for TransposeCodecBound {
 
 impl zarrs_codec::ArrayToArrayCodecGeometryTraits for TransposeCodecBound {
     fn encoded_shape(&self, decoded_shape: &[NonZeroU64]) -> Result<ChunkShape, CodecError> {
-        if self.order.0.len() != decoded_shape.len() {
-            return Err(CodecError::Other(
-                "Length of transpose codec `order` does not match array dimensionality".to_string(),
-            ));
-        }
+        self.validate(decoded_shape)?;
         Ok(permute(decoded_shape, &self.order.0).expect("matching dimensionality"))
     }
 
@@ -293,7 +315,76 @@ impl ArrayToArrayCodecTraits for TransposeCodecBound {
         )
     }
 
-    fn as_direct_decoder(&self) -> Option<&dyn zarrs_codec::ArrayToArrayCodecDirectDecodeTraits> {
+    fn as_direct_decoder(&self) -> Option<&dyn ArrayToArrayCodecDirectDecodeTraits> {
+        Some(self)
+    }
+
+    fn preserves_fill_value(&self) -> bool {
+        true
+    }
+
+    fn supports_partial_decode(&self) -> bool {
+        true
+    }
+
+    fn plan_decode_request<'a>(
+        &self,
+        shape: &[NonZeroU64],
+        request: zarrs_codec::plan::DecodeRequest<'a>,
+    ) -> Result<zarrs_codec::plan::ArrayToArrayDecodePlan<'a>, CodecError> {
+        use zarrs_codec::plan::{ArrayToArrayDecodePlan, DecodeRequest, PlanIndexer};
+
+        self.validate(shape)?;
+        request.indexer.validate(shape)?;
+
+        if let Some(subset) = request.indexer.as_array_subset() {
+            let transposed_subset = get_transposed_array_subset(&self.order.0, shape, subset)?;
+            let sub_shape = subset.shape();
+            if subset.is_empty() || self.order_is_identity(&sub_shape) {
+                return Ok(ArrayToArrayDecodePlan::PassThrough(DecodeRequest {
+                    indexer: PlanIndexer::Subset(transposed_subset),
+                    target: request.target,
+                }));
+            }
+            let mut target = request.target;
+            if let Some(target_num_elements) = target.num_elements() {
+                if target_num_elements != subset.num_elements() {
+                    return Err(zarrs_codec::InvalidNumberOfElementsError::new(
+                        target_num_elements,
+                        subset.num_elements(),
+                    )
+                    .into());
+                }
+                let permuted = target
+                    .with_target_mut(|t| {
+                        (t.shape() == sub_shape.as_ref() || t.reshape_in_place(sub_shape.as_ref()))
+                            && t.permute_axes_in_place(&self.order.0)
+                    })
+                    .unwrap_or(false);
+                if permuted {
+                    return Ok(ArrayToArrayDecodePlan::PassThrough(DecodeRequest {
+                        indexer: PlanIndexer::Subset(transposed_subset),
+                        target,
+                    }));
+                }
+            }
+            let decoded_shape = Self::non_zero_shape(&sub_shape)?;
+            Ok(ArrayToArrayDecodePlan::Subarray {
+                encoded_indexer: PlanIndexer::Subset(transposed_subset),
+                decoded_shape,
+                target,
+            })
+        } else {
+            let transposed =
+                super::get_transposed_indexer(&self.order.0, shape, request.indexer.as_indexer())?;
+            Ok(ArrayToArrayDecodePlan::PassThrough(DecodeRequest {
+                indexer: PlanIndexer::Shared(Arc::new(transposed)),
+                target: request.target,
+            }))
+        }
+    }
+
+    fn as_partial_encoder(&self) -> Option<&dyn zarrs_codec::ArrayToArrayCodecPartialEncodeTraits> {
         Some(self)
     }
 
@@ -384,6 +475,39 @@ unsafe impl zarrs_codec::ArrayToArrayCodecDirectDecodeTraits for TransposeCodecB
             return None;
         }
         target.permuted_axes(&self.order.0)
+    }
+}
+impl zarrs_codec::ArrayToArrayCodecPartialEncodeTraits for TransposeCodecBound {
+    fn plan_partial_encode_request<'a>(
+        &self,
+        shape: &[NonZeroU64],
+        indexer: zarrs_codec::plan::PlanIndexer<'a>,
+    ) -> Result<zarrs_codec::plan::ArrayToArrayEncodePlan<'a>, CodecError> {
+        use zarrs_codec::plan::{ArrayToArrayEncodePlan, PlanIndexer};
+
+        self.validate(shape)?;
+        indexer.validate(shape)?;
+
+        if let Some(subset) = indexer.as_array_subset() {
+            let transposed_subset = get_transposed_array_subset(&self.order.0, shape, subset)?;
+            let sub_shape = subset.shape();
+            if subset.is_empty() || self.order_is_identity(&sub_shape) {
+                return Ok(ArrayToArrayEncodePlan::PassThrough(PlanIndexer::Subset(
+                    transposed_subset,
+                )));
+            }
+            let fragment_shape = Self::non_zero_shape(&sub_shape)?;
+            Ok(ArrayToArrayEncodePlan::Transform {
+                encoded_indexer: PlanIndexer::Subset(transposed_subset),
+                fragment_shape,
+            })
+        } else {
+            let transposed =
+                super::get_transposed_indexer(&self.order.0, shape, indexer.as_indexer())?;
+            Ok(ArrayToArrayEncodePlan::PassThrough(PlanIndexer::Shared(
+                Arc::new(transposed),
+            )))
+        }
     }
 }
 
