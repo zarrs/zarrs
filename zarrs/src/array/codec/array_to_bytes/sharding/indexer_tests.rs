@@ -2,21 +2,22 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-#[cfg(feature = "async")]
-use zarrs_codec::AsyncArrayPartialDecoderDecodeIntoExt as _;
 
 use super::*;
-use crate::array::codec::default_array_to_bytes_codec;
-use crate::array::{ArrayBytesFixedDisjointView, ArraySubset, Element, data_type};
+#[cfg(feature = "async")]
+use crate::array::codec::{
+    AsyncArrayPartialDecoderDecodeIntoExt as _, AsyncBytesPartialDecoderTraits,
+};
+use crate::array::codec::{
+    SyncArrayPartialDecoderDecodeIntoExt as _, SyncBytesPartialDecoderTraits,
+    default_array_to_bytes_codec,
+};
+use crate::array::{ArrayBytesFixedDisjointView, ArraySubset, Element, Resources, data_type};
 use unsafe_cell_slice::UnsafeCellSlice;
 use zarrs_codec::{
-    ArrayBytesTarget, ArrayPartialDecoderNoSubchunkingTraits, CodecCreateError,
-    CodecMetadataOptions, CodecSpecificOptions, CodecTraits, ComputeResources,
-    PartialDecoderCapability, PartialEncoderCapability, SyncArrayPartialDecoderDecodeIntoExt as _,
-    SyncArrayPartialDecoderTraits, UnboundArrayToBytesCodecTraits,
+    ArrayBytesTarget, CodecCreateError, CodecMetadataOptions, CodecSpecificOptions, CodecTraits,
+    ComputeResources, UnboundArrayToBytesCodecTraits,
 };
-#[cfg(feature = "async")]
-use zarrs_codec::{AsyncArrayPartialDecoderTraits, AsyncBytesPartialDecoderTraits};
 use zarrs_metadata::Configuration;
 use zarrs_plugin::ZarrVersion;
 use zarrs_storage::StorageError;
@@ -62,20 +63,6 @@ impl CodecTraits for CountingCodec<dyn UnboundArrayToBytesCodecTraits> {
     ) -> Result<Option<Configuration>, CodecCreateError> {
         Ok(None)
     }
-
-    fn partial_decoder_capability(&self) -> PartialDecoderCapability {
-        // Keep the wrapper visible even when its inner codec caches decoded data.
-        PartialDecoderCapability {
-            partial_read: true,
-            partial_decode: true,
-        }
-    }
-
-    fn partial_encoder_capability(&self) -> PartialEncoderCapability {
-        PartialEncoderCapability {
-            partial_encode: false,
-        }
-    }
 }
 
 impl UnboundArrayToBytesCodecTraits for CountingCodec<dyn UnboundArrayToBytesCodecTraits> {
@@ -116,7 +103,6 @@ impl ArrayCodecTraits for CountingCodec<dyn ArrayToBytesCodecTraits> {
     }
 }
 
-#[cfg_attr(feature = "async", maybe_send_sync::async_trait)]
 impl ArrayToBytesCodecTraits for CountingCodec<dyn ArrayToBytesCodecTraits> {
     fn into_dyn(self: Arc<Self>) -> Arc<dyn ArrayToBytesCodecTraits> {
         self
@@ -145,102 +131,46 @@ impl ArrayToBytesCodecTraits for CountingCodec<dyn ArrayToBytesCodecTraits> {
     ) -> Result<ArrayBytes<'a>, CodecError> {
         self.inner.decode(bytes, shape, options, resources)
     }
-    fn partial_decoder(
+    fn plan_decode<'a>(
         self: Arc<Self>,
-        input_handle: Arc<dyn SyncBytesPartialDecoderTraits>,
+        source: zarrs_codec::plan::ByteSource<'a>,
         shape: &[NonZeroU64],
+        request: zarrs_codec::plan::DecodeRequest<'a>,
         options: &CodecOptions,
-        resources: &Resources,
-    ) -> Result<Arc<dyn SyncArrayPartialDecoderTraits>, CodecError> {
+    ) -> Result<zarrs_codec::plan::Task<'a>, CodecError> {
+        struct ActiveGuard(Arc<Counts>);
+        impl Drop for ActiveGuard {
+            fn drop(&mut self) {
+                self.0.active.fetch_sub(1, Ordering::SeqCst);
+            }
+        }
         self.counts.decoders.fetch_add(1, Ordering::SeqCst);
-        Ok(Arc::new(CountingDecoder {
-            inner: self
-                .inner
-                .clone()
-                .partial_decoder(input_handle, shape, options, resources)?,
-            counts: self.counts.clone(),
-        }))
-    }
-    #[cfg(feature = "async")]
-    async fn async_partial_decoder(
-        self: Arc<Self>,
-        input_handle: Arc<dyn AsyncBytesPartialDecoderTraits>,
-        shape: &[NonZeroU64],
-        options: &CodecOptions,
-        resources: &Resources,
-    ) -> Result<Arc<dyn AsyncArrayPartialDecoderTraits>, CodecError> {
-        self.counts.decoders.fetch_add(1, Ordering::SeqCst);
-        Ok(Arc::new(CountingDecoder {
-            inner: self
-                .inner
-                .clone()
-                .async_partial_decoder(input_handle, shape, options, resources)
-                .await?,
-            counts: self.counts.clone(),
-        }))
-    }
-}
-
-struct CountingDecoder<T: ?Sized> {
-    inner: Arc<T>,
-    counts: Arc<Counts>,
-}
-
-impl<T: ?Sized> ArrayPartialDecoderNoSubchunkingTraits for CountingDecoder<T> {}
-
-impl SyncArrayPartialDecoderTraits for CountingDecoder<dyn SyncArrayPartialDecoderTraits> {
-    fn data_type(&self) -> &DataType {
-        self.inner.data_type()
-    }
-    fn exists(&self) -> Result<bool, StorageError> {
-        self.inner.exists()
-    }
-    fn size_held(&self) -> usize {
-        self.inner.size_held()
-    }
-    fn supports_partial_decode(&self) -> bool {
-        self.inner.supports_partial_decode()
-    }
-    fn partial_decode(
-        &self,
-        indexer: &dyn Indexer,
-        options: &CodecOptions,
-        resources: &Resources,
-    ) -> Result<ArrayBytes<'_>, CodecError> {
-        self.counts.batch_sizes.lock().unwrap().push(indexer.len());
-        self.inner.partial_decode(indexer, options, resources)
-    }
-}
-
-#[cfg(feature = "async")]
-#[maybe_send_sync::async_trait]
-impl AsyncArrayPartialDecoderTraits for CountingDecoder<dyn AsyncArrayPartialDecoderTraits> {
-    fn data_type(&self) -> &DataType {
-        self.inner.data_type()
-    }
-    async fn exists(&self) -> Result<bool, StorageError> {
-        self.inner.exists().await
-    }
-    fn size_held(&self) -> usize {
-        self.inner.size_held()
-    }
-    fn supports_partial_decode(&self) -> bool {
-        self.inner.supports_partial_decode()
-    }
-    async fn partial_decode<'a>(
-        &'a self,
-        indexer: &dyn Indexer,
-        options: &CodecOptions,
-        resources: &Resources,
-    ) -> Result<ArrayBytes<'a>, CodecError> {
-        self.counts.batch_sizes.lock().unwrap().push(indexer.len());
+        self.counts
+            .batch_sizes
+            .lock()
+            .unwrap()
+            .push(request.indexer.as_indexer().len());
         let active = self.counts.active.fetch_add(1, Ordering::SeqCst) + 1;
         self.counts.peak.fetch_max(active, Ordering::SeqCst);
-        // Force overlap without timing assumptions to exercise the bounded future stream.
-        tokio::task::yield_now().await;
-        let result = self.inner.partial_decode(indexer, options, resources).await;
-        self.counts.active.fetch_sub(1, Ordering::SeqCst);
-        result
+        let guard = ActiveGuard(self.counts.clone());
+        let task = self
+            .inner
+            .clone()
+            .plan_decode(source, shape, request, options)?;
+        Ok(task.map(move |value| {
+            drop(guard);
+            value
+        }))
+    }
+    fn prepare_decode(
+        self: Arc<Self>,
+        source: zarrs_codec::plan::ByteSource<'static>,
+        shape: &[NonZeroU64],
+        _options: &CodecOptions,
+    ) -> Result<zarrs_codec::plan::PrepareDecode, CodecError> {
+        Ok(zarrs_codec::plan::PrepareDecode::Ready(Arc::new(
+            zarrs_codec::plan::SourceDecoder::new(self, source, shape),
+        )))
     }
 }
 
@@ -527,6 +457,42 @@ fn sharding_indexer_batches() {
 }
 
 #[cfg(feature = "async")]
+struct YieldingBytesPartialDecoder(Vec<u8>);
+
+#[cfg(feature = "async")]
+#[maybe_send_sync::async_trait]
+impl AsyncBytesPartialDecoderTraits for YieldingBytesPartialDecoder {
+    async fn exists(&self) -> Result<bool, StorageError> {
+        Ok(true)
+    }
+
+    fn size_held(&self) -> usize {
+        self.0.len()
+    }
+
+    async fn partial_decode_many<'a>(
+        &'a self,
+        decoded_regions: zarrs_storage::byte_range::ByteRangeIterator<'a>,
+        options: &CodecOptions,
+        resources: &Resources,
+    ) -> Result<Option<Vec<CowBytes<'a>>>, StorageError> {
+        // Yield once per async read to exercise bounded concurrency across concurrent subchunk tasks.
+        tokio::task::yield_now().await;
+        AsyncBytesPartialDecoderTraits::partial_decode_many(
+            &self.0,
+            decoded_regions,
+            options,
+            resources,
+        )
+        .await
+    }
+
+    fn supports_partial_decode(&self) -> bool {
+        true
+    }
+}
+
+#[cfg(feature = "async")]
 #[tokio::test]
 async fn async_sharding_indexer_batches() {
     let shape = vec![NonZeroU64::new(4).unwrap(); 2];
@@ -545,12 +511,12 @@ async fn async_sharding_indexer_batches() {
                 zarrs_storage::StoreKey::new("absent").unwrap(),
             ))
         } else {
-            Arc::new(
+            Arc::new(YieldingBytesPartialDecoder(
                 codec
                     .encode(bytes.clone(), &shape, &options, resources.compute())
                     .unwrap()
                     .into_vec(),
-            )
+            ))
         };
         let decoder = crate::array::codec::test_helpers::bound_a2b_async_partial_decoder(
             codec.clone(),
@@ -626,6 +592,7 @@ async fn async_sharding_indexer_batches() {
 fn group_indices_by_subchunk_rejects_invalid_custom_indexer_without_panicking() {
     struct BadIndexer {
         coords: Vec<ArrayIndices>,
+        reported_len: u64,
     }
 
     impl Indexer for BadIndexer {
@@ -634,11 +601,11 @@ fn group_indices_by_subchunk_rejects_invalid_custom_indexer_without_panicking() 
         }
 
         fn output_shape(&self) -> Vec<u64> {
-            vec![self.coords.len() as u64]
+            vec![self.reported_len]
         }
 
         fn len(&self) -> u64 {
-            self.coords.len() as u64
+            self.reported_len
         }
 
         fn validate(&self, _array_shape: &[u64]) -> Result<(), IndexerError> {
@@ -671,12 +638,63 @@ fn group_indices_by_subchunk_rejects_invalid_custom_indexer_without_panicking() 
     // Out-of-bounds coordinate must return an error rather than panicking.
     let oob = BadIndexer {
         coords: vec![ArrayIndices::from([4, 0].as_slice())],
+        reported_len: 1,
     };
     assert!(group_indices_by_subchunk(&grid, &subchunk_shape, &oob).is_err());
 
     // Wrong-dimensionality coordinate must return an error rather than panicking.
     let wrong_dim = BadIndexer {
         coords: vec![ArrayIndices::from([0].as_slice())],
+        reported_len: 1,
     };
     assert!(group_indices_by_subchunk(&grid, &subchunk_shape, &wrong_dim).is_err());
+
+    // Custom indexer whose `len()` exceeds its yielded coordinates must return an error
+    // rather than leaving direct-decode targets uninitialised or dropping trailing encode bytes.
+    let short = BadIndexer {
+        coords: vec![
+            ArrayIndices::from([0, 0].as_slice()),
+            ArrayIndices::from([2, 2].as_slice()),
+        ],
+        reported_len: 4,
+    };
+    assert!(group_indices_by_subchunk(&grid, &subchunk_shape, &short).is_err());
+
+    let Fixture { codec, bytes, .. } = fixture(false, false, ShardingIndexLocation::End);
+    let shape = shard_shape.to_vec();
+    let options = CodecOptions::default();
+    let resources = Resources::default();
+    let encoded = codec
+        .encode(bytes, &shape, &options, resources.compute())
+        .unwrap()
+        .into_vec();
+    let handle = Arc::new(std::sync::Mutex::new(Some(encoded)));
+    let decoder = crate::array::codec::test_helpers::bound_a2b_partial_decoder(
+        codec.clone(),
+        handle.clone(),
+        &shape,
+        &options,
+        &resources,
+    )
+    .unwrap();
+    let mut output = vec![0u8; 4 * 2];
+    let mut target = ArrayBytesTarget::Fixed(fixed_view(
+        &mut output,
+        &[4],
+        ArraySubset::new_with_shape(vec![4]),
+    ));
+    assert!(
+        decoder
+            .partial_decode_into(&short, &mut target, &options, &resources)
+            .is_err()
+    );
+
+    use crate::array::{SyncArrayPartialEncoderTraits, SyncPlannedArrayPartialEncoder};
+    let encoder = SyncPlannedArrayPartialEncoder::new(codec, handle, &shape);
+    let write_bytes = ArrayBytes::new_flen(vec![1u8; 4 * 2]);
+    assert!(
+        encoder
+            .partial_encode(&short, &write_bytes, &options, &resources)
+            .is_err()
+    );
 }

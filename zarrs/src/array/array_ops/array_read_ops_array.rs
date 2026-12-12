@@ -4,8 +4,7 @@ use std::sync::Arc;
 use ambisync::ambisync;
 use inherent::inherent;
 use zarrs_codec::{
-    ArrayBytesTarget, ArrayToBytesCodecTraits, CodecError, InvalidNumberOfElementsError,
-    copy_fill_value_into,
+    ArrayBytesTarget, CodecError, InvalidNumberOfElementsError, copy_fill_value_into,
 };
 use zarrs_storage::Bytes;
 
@@ -20,12 +19,15 @@ use super::{
 };
 #[ambisync]
 use super::{AsyncArrayReadOps, AsyncReadableStorageTraits};
-use crate::array::{ArrayBytes, ArraySubset, ChunkShapeTraits};
 #[ambisync]
-use zarrs_codec::AsyncArrayPartialDecoder;
-#[ambisync]
-use zarrs_codec::AsyncArrayPartialDecoderDecodeIntoExt as _;
-use zarrs_codec::Resources;
+use crate::array::codec::AsyncArrayPartialDecoder;
+use crate::array::codec::planned_partial_decoder::PlannedArrayPartialDecoder;
+#[ambisync(sync(fns("{}_async => {}_sync")))]
+use crate::array::codec::planned_partial_decoder::{
+    plan_and_drive_decode_async, plan_and_drive_decode_into_async,
+};
+use crate::array::{ArrayBytes, ArraySubset, ChunkShapeTraits, Resources};
+use zarrs_codec::plan::ByteSource;
 
 #[ambisync]
 #[inherent]
@@ -313,7 +315,7 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits + 'static> AsyncArrayReadOps
     }
 }
 
-#[ambisync]
+#[ambisync(sync(fns("{}_async => {}_sync")))]
 impl<TStorage: ?Sized + AsyncReadableStorageTraits + 'static> Array<TStorage> {
     /// Retrieve `array_subset`, which spans `chunks`, with elements in C order.
     ///
@@ -499,14 +501,17 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits + 'static> Array<TStorage> {
 
         let chunk_key = self.chunk_key(chunk_indices)?;
         let storage_transformer = self.async_readable_storage().await?;
-        let input_handle = Arc::new((storage_transformer, chunk_key));
-        let bytes = self
-            .codecs_bound()
-            .async_partial_decoder(input_handle, chunk_shape, options, resources)
-            .await?
-            .partial_decode(indexer, options, resources)
-            .await?
-            .into_owned();
+        let input_handle = (storage_transformer, chunk_key);
+        let bytes = plan_and_drive_decode_async(
+            self.codecs_bound().clone(),
+            ByteSource::external(),
+            &input_handle,
+            chunk_shape,
+            indexer,
+            options,
+            resources,
+        )
+        .await?;
         bytes.validate(indexer.len(), self.data_type())?;
         Ok(bytes)
     }
@@ -557,14 +562,18 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits + 'static> Array<TStorage> {
 
         let chunk_key = self.chunk_key(chunk_indices)?;
         let storage_transformer = self.async_readable_storage().await?;
-        let input_handle = Arc::new((storage_transformer, chunk_key));
-        let decoder = self
-            .codecs_bound()
-            .async_partial_decoder(input_handle, chunk_shape, options, resources)
-            .await?;
-        decoder
-            .partial_decode_into(indexer, output_target, options, resources)
-            .await?;
+        let input_handle = (storage_transformer, chunk_key);
+        plan_and_drive_decode_into_async(
+            self.codecs_bound().clone(),
+            ByteSource::external(),
+            &input_handle,
+            chunk_shape,
+            indexer,
+            output_target,
+            options,
+            resources,
+        )
+        .await?;
         Ok(())
     }
 
@@ -592,15 +601,16 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits + 'static> Array<TStorage> {
         let chunk_key = self.chunk_key(chunk_indices)?;
         let storage_transformer = self.async_readable_storage().await?;
         let input_handle = Arc::new((storage_transformer, chunk_key));
-        Ok(self
-            .codecs_bound()
-            .async_partial_decoder(
+        Ok(Arc::new(
+            PlannedArrayPartialDecoder::prepare_async(
+                self.codecs_bound().clone(),
                 input_handle,
                 &self.chunk_shape(chunk_indices)?,
                 options,
                 resources,
             )
-            .await?)
+            .await?,
+        ))
     }
 
     /// Helper method to retrieve multiple chunks with variable-length data types.
@@ -670,7 +680,7 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits + 'static> Array<TStorage> {
             },
         )
         .await?;
-        // SAFETY: the chunk overlaps cover the subset, and checked decoder dispatch or a complete copy initialises each target.
+        // SAFETY: the chunks cover the array subset, and each is decoded by `CodecChainBound`, which implements `ArrayToBytesCodecDirectDecodeTraits`, or placed by zarrs_codec helpers.
         Ok(unsafe { buffers.into_array_bytes() })
     }
 }

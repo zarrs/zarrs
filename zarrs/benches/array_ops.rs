@@ -27,13 +27,13 @@ use unsafe_cell_slice::UnsafeCellSlice;
 use zarrs::array::codec::array_to_bytes::sharding::{ShardingCodecOptions, SubchunkWriteOrder};
 use zarrs::array::codec::{Crc32cCodec, ShardingCodecBuilder, ZstdCodec};
 use zarrs::array::{
-    ArrayBuilder, ArrayBytes, ArraySubset, DataType, FillValue, Resources, data_type,
+    ArrayBuilder, ArrayBytes, ArraySubset, DataType, FillValue, Resources,
+    SyncArrayPartialDecoderDecodeIntoExt as _, data_type,
 };
 use zarrs::storage::SyncReadableWritableListableStorageTraits;
 use zarrs::storage::store::MemoryStore;
 use zarrs_codec::{
     ArrayBytesFixedDisjointView, ArrayBytesTarget, CodecOptions, CodecSpecificOptions,
-    SyncArrayPartialDecoderDecodeIntoExt as _,
 };
 
 /// 100 000 chunks of 64 bytes.

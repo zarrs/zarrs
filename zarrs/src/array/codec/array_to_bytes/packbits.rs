@@ -33,13 +33,12 @@
 
 mod data_type_extension_packbits_codec;
 mod packbits_codec;
-mod packbits_partial_decoder;
 
 use std::mem::MaybeUninit;
 use std::sync::Arc;
 
 pub use packbits_codec::PackBitsCodec;
-pub(crate) use packbits_codec::PackBitsCodecBound;
+pub(crate) use packbits_codec::{PackBitsCodecBound, PackedRanges};
 use zarrs_metadata::Endianness;
 use zarrs_metadata::v3::MetadataV3;
 
@@ -546,12 +545,12 @@ mod tests {
     use zarrs_metadata::v3::MetadataV3;
     use zarrs_plugin::ExtensionName;
 
-    use crate::array::codec::BytesCodec;
+    use crate::array::codec::{BytesCodec, SyncBytesPartialDecoderTraits};
     use crate::array::element::{Element, ElementOwned};
-    use crate::array::{ArrayBytes, ArraySubset, CowBytes, data_type};
+    use crate::array::{ArrayBytes, ArraySubset, CowBytes, Resources, data_type};
     use zarrs_codec::{
         Codec, CodecMetadataOptions, CodecOptions, CodecSpecificOptions, ComputeResources,
-        Resources, SyncBytesPartialDecoderTraits, UnboundArrayToBytesCodecTraits,
+        UnboundArrayToBytesCodecTraits,
     };
     use zarrs_metadata_ext::codec::packbits::PackBitsPaddingEncoding;
 
@@ -1355,7 +1354,7 @@ mod tests {
             decoded_regions: zarrs_storage::byte_range::ByteRangeIterator,
             options: &CodecOptions,
             resources: &Resources,
-        ) -> Result<Option<Vec<CowBytes<'_>>>, zarrs_codec::CodecError> {
+        ) -> Result<Option<Vec<CowBytes<'_>>>, zarrs_storage::StorageError> {
             Ok(self
                 .0
                 .partial_decode_many(decoded_regions, options, resources)?

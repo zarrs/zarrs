@@ -4,19 +4,16 @@ use zarrs_plugin::ZarrVersion;
 
 use super::{
     BitroundCodecConfiguration, BitroundCodecConfigurationV1, BitroundDataTypeExt,
-    BitroundDataTypeTraits, BitroundDataTypeTraitsArc, bitround_codec_partial,
+    BitroundDataTypeTraits, BitroundDataTypeTraitsArc,
 };
 use crate::array::{DataType, FillValue};
 use std::num::NonZeroU64;
 use zarrs_codec::{
-    ArrayBytes, ArrayBytesTarget, ArrayCodecTraits, ArrayToArrayCodecGeometryIdentityTraits,
-    ArrayToArrayCodecTraits, CodecCreateError, CodecError, CodecMetadataOptions, CodecOptions,
-    CodecSpecificOptions, CodecTraits, ComputeResources, PartialDecoderCapability,
-    PartialEncoderCapability, RecommendedConcurrency, Resources, SyncArrayPartialDecoderTraits,
-    SyncArrayPartialEncoderTraits, UnboundArrayToArrayCodecTraits,
+    ArrayBytes, ArrayBytesTarget, ArrayCodecTraits, ArrayToArrayCodecDirectDecodeTraits,
+    ArrayToArrayCodecGeometryIdentityTraits, ArrayToArrayCodecTraits, CodecCreateError, CodecError,
+    CodecMetadataOptions, CodecOptions, CodecSpecificOptions, CodecTraits, ComputeResources,
+    RecommendedConcurrency, UnboundArrayToArrayCodecTraits,
 };
-#[cfg(feature = "async")]
-use zarrs_codec::{AsyncArrayPartialDecoderTraits, AsyncArrayPartialEncoderTraits};
 use zarrs_metadata::Configuration;
 
 /// A `bitround` codec implementation.
@@ -76,19 +73,6 @@ impl CodecTraits for BitroundCodec {
             Ok(Some(configuration.into()))
         } else {
             Ok(None)
-        }
-    }
-
-    fn partial_decoder_capability(&self) -> PartialDecoderCapability {
-        PartialDecoderCapability {
-            partial_read: true,
-            partial_decode: true,
-        }
-    }
-
-    fn partial_encoder_capability(&self) -> PartialEncoderCapability {
-        PartialEncoderCapability {
-            partial_encode: true,
         }
     }
 }
@@ -159,14 +143,17 @@ impl ArrayCodecTraits for BitroundCodecBound {
 
 impl ArrayToArrayCodecGeometryIdentityTraits for BitroundCodecBound {}
 
-#[cfg_attr(feature = "async", maybe_send_sync::async_trait)]
 impl ArrayToArrayCodecTraits for BitroundCodecBound {
-    fn as_direct_decoder(&self) -> Option<&dyn zarrs_codec::ArrayToArrayCodecDirectDecodeTraits> {
-        Some(self)
-    }
-
     fn into_dyn(self: Arc<Self>) -> Arc<dyn ArrayToArrayCodecTraits> {
         self as Arc<dyn ArrayToArrayCodecTraits>
+    }
+
+    fn preserves_fill_value(&self) -> bool {
+        self.encoded_fill_value == self.fill_value
+    }
+
+    fn as_direct_decoder(&self) -> Option<&dyn ArrayToArrayCodecDirectDecodeTraits> {
+        Some(self)
     }
 
     fn encoded_data_type(&self) -> &DataType {
@@ -199,83 +186,29 @@ impl ArrayToArrayCodecTraits for BitroundCodecBound {
         Ok(bytes)
     }
 
-    fn partial_decoder(
-        self: Arc<Self>,
-        input_handle: Arc<dyn SyncArrayPartialDecoderTraits>,
-        shape: &[NonZeroU64],
-        _options: &CodecOptions,
-        _resources: &Resources,
-    ) -> Result<Arc<dyn SyncArrayPartialDecoderTraits>, CodecError> {
-        Ok(Arc::new(bitround_codec_partial::BitroundCodecPartial::new(
-            input_handle,
-            shape,
-            &self.data_type,
-            self.fill_value.as_ref(),
-            self.encoded_fill_value.as_ref(),
-            self.bitround.clone(),
-            self.keepbits,
-        )))
+    fn supports_partial_decode(&self) -> bool {
+        true
     }
 
-    fn partial_encoder(
-        self: Arc<Self>,
-        input_output_handle: Arc<dyn SyncArrayPartialEncoderTraits>,
+    fn plan_decode_request<'a>(
+        &self,
         shape: &[NonZeroU64],
-        _options: &CodecOptions,
-        _resources: &Resources,
-    ) -> Result<Arc<dyn SyncArrayPartialEncoderTraits>, CodecError> {
-        Ok(Arc::new(bitround_codec_partial::BitroundCodecPartial::new(
-            input_output_handle,
-            shape,
-            &self.data_type,
-            self.fill_value.as_ref(),
-            self.encoded_fill_value.as_ref(),
-            self.bitround.clone(),
-            self.keepbits,
-        )))
+        request: zarrs_codec::plan::DecodeRequest<'a>,
+    ) -> Result<zarrs_codec::plan::ArrayToArrayDecodePlan<'a>, CodecError> {
+        request.indexer.validate(shape)?;
+        Ok(zarrs_codec::plan::ArrayToArrayDecodePlan::PassThrough(
+            request,
+        ))
     }
 
-    #[cfg(feature = "async")]
-    async fn async_partial_decoder(
-        self: Arc<Self>,
-        input_handle: Arc<dyn AsyncArrayPartialDecoderTraits>,
-        shape: &[NonZeroU64],
-        _options: &CodecOptions,
-        _resources: &Resources,
-    ) -> Result<Arc<dyn AsyncArrayPartialDecoderTraits>, CodecError> {
-        Ok(Arc::new(bitround_codec_partial::BitroundCodecPartial::new(
-            input_handle,
-            shape,
-            &self.data_type,
-            self.fill_value.as_ref(),
-            self.encoded_fill_value.as_ref(),
-            self.bitround.clone(),
-            self.keepbits,
-        )))
-    }
-
-    #[cfg(feature = "async")]
-    async fn async_partial_encoder(
-        self: Arc<Self>,
-        input_output_handle: Arc<dyn AsyncArrayPartialEncoderTraits>,
-        shape: &[NonZeroU64],
-        _options: &CodecOptions,
-        _resources: &Resources,
-    ) -> Result<Arc<dyn AsyncArrayPartialEncoderTraits>, CodecError> {
-        Ok(Arc::new(bitround_codec_partial::BitroundCodecPartial::new(
-            input_output_handle,
-            shape,
-            &self.data_type,
-            self.fill_value.as_ref(),
-            self.encoded_fill_value.as_ref(),
-            self.bitround.clone(),
-            self.keepbits,
-        )))
+    fn as_partial_encoder(&self) -> Option<&dyn zarrs_codec::ArrayToArrayCodecPartialEncodeTraits> {
+        Some(self)
     }
 }
 
-// SAFETY: `encoded_target` is `target` itself, since decoding is the identity.
-unsafe impl zarrs_codec::ArrayToArrayCodecDirectDecodeTraits for BitroundCodecBound {
+// SAFETY: `decode_into_direct` is the default decode and checked copy.
+// `encoded_target` returns the target itself, as decoding is the identity, and `plan_decode_request` carries the request target unchanged.
+unsafe impl ArrayToArrayCodecDirectDecodeTraits for BitroundCodecBound {
     fn encoded_target<'t>(
         &self,
         _decoded_shape: &[NonZeroU64],
@@ -283,5 +216,15 @@ unsafe impl zarrs_codec::ArrayToArrayCodecDirectDecodeTraits for BitroundCodecBo
     ) -> Option<ArrayBytesTarget<'t>> {
         // Decoding is the identity
         Some(target.reborrow())
+    }
+}
+
+impl zarrs_codec::ArrayToArrayCodecPartialEncodeTraits for BitroundCodecBound {
+    fn plan_partial_encode_request<'a>(
+        &self,
+        shape: &[NonZeroU64],
+        indexer: zarrs_codec::plan::PlanIndexer<'a>,
+    ) -> Result<zarrs_codec::plan::ArrayToArrayEncodePlan<'a>, CodecError> {
+        zarrs_codec::plan::plan_elementwise_encode_request(shape, indexer)
     }
 }

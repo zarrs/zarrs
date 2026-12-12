@@ -28,7 +28,6 @@
 //! ```
 
 mod squeeze_codec;
-mod squeeze_codec_partial;
 
 use std::num::NonZeroU64;
 use std::sync::Arc;
@@ -84,7 +83,7 @@ fn get_squeezed_array_subset(
 fn get_squeezed_indexer(
     indexer: &dyn Indexer,
     shape: &[NonZeroU64],
-) -> Result<impl Indexer, CodecError> {
+) -> Result<impl Indexer + use<>, CodecError> {
     // The indices of size-1 dimensions are dropped below, so they cannot be bounds checked by the inner codec.
     indexer.validate(bytemuck::must_cast_slice(shape))?;
 

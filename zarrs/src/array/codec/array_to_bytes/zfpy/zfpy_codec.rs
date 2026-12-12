@@ -8,18 +8,13 @@ use crate::array::{BytesRepresentation, DataType, FillValue};
 use zarrs_codec::{
     ArrayBytes, ArrayCodecTraits, ArrayToBytesCodecTraits, CodecCreateError, CodecError,
     CodecMetadataOptions, CodecOptions, CodecSpecificOptions, CodecTraits, ComputeResources,
-    CowBytes, PartialDecoderCapability, PartialEncoderCapability, RecommendedConcurrency,
-    Resources, UnboundArrayToBytesCodecTraits,
+    CowBytes, RecommendedConcurrency, UnboundArrayToBytesCodecTraits,
 };
 use zarrs_metadata::Configuration;
 use zarrs_metadata_ext::codec::zfp::ZfpMode;
 use zarrs_metadata_ext::codec::zfpy::{
     ZfpyCodecConfiguration, ZfpyCodecConfigurationMode, ZfpyCodecConfigurationNumcodecs,
 };
-
-#[cfg(feature = "async")]
-use zarrs_codec::{AsyncArrayPartialDecoderTraits, AsyncBytesPartialDecoderTraits};
-use zarrs_codec::{SyncArrayPartialDecoderTraits, SyncBytesPartialDecoderTraits};
 
 /// A `zfpy` codec implementation.
 ///
@@ -114,17 +109,8 @@ impl CodecTraits for ZfpyCodec {
             ZfpyCodecConfiguration::Numcodecs(ZfpyCodecConfigurationNumcodecs { mode }).into(),
         ))
     }
-
-    fn partial_decoder_capability(&self) -> PartialDecoderCapability {
-        self.inner.partial_decoder_capability()
-    }
-
-    fn partial_encoder_capability(&self) -> PartialEncoderCapability {
-        self.inner.partial_encoder_capability()
-    }
 }
 
-#[cfg_attr(feature = "async", maybe_send_sync::async_trait)]
 impl UnboundArrayToBytesCodecTraits for ZfpyCodec {
     fn into_dyn(self: Arc<Self>) -> Arc<dyn UnboundArrayToBytesCodecTraits> {
         self as Arc<dyn UnboundArrayToBytesCodecTraits>
@@ -163,7 +149,6 @@ impl ArrayCodecTraits for ZfpyCodecBound {
     }
 }
 
-#[cfg_attr(feature = "async", maybe_send_sync::async_trait)]
 impl ArrayToBytesCodecTraits for ZfpyCodecBound {
     fn into_dyn(self: Arc<Self>) -> Arc<dyn ArrayToBytesCodecTraits> {
         self as Arc<dyn ArrayToBytesCodecTraits>
@@ -187,32 +172,6 @@ impl ArrayToBytesCodecTraits for ZfpyCodecBound {
         resources: &ComputeResources,
     ) -> Result<ArrayBytes<'a>, CodecError> {
         self.inner.decode(bytes, shape, options, resources)
-    }
-
-    fn partial_decoder(
-        self: Arc<Self>,
-        input_handle: Arc<dyn SyncBytesPartialDecoderTraits>,
-        shape: &[NonZeroU64],
-        options: &CodecOptions,
-        resources: &Resources,
-    ) -> Result<Arc<dyn SyncArrayPartialDecoderTraits>, CodecError> {
-        self.inner
-            .clone()
-            .partial_decoder(input_handle, shape, options, resources)
-    }
-
-    #[cfg(feature = "async")]
-    async fn async_partial_decoder(
-        self: Arc<Self>,
-        input_handle: Arc<dyn AsyncBytesPartialDecoderTraits>,
-        shape: &[NonZeroU64],
-        options: &CodecOptions,
-        resources: &Resources,
-    ) -> Result<Arc<dyn AsyncArrayPartialDecoderTraits>, CodecError> {
-        self.inner
-            .clone()
-            .async_partial_decoder(input_handle, shape, options, resources)
-            .await
     }
 
     fn encoded_representation(

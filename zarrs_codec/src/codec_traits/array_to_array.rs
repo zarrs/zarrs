@@ -5,15 +5,11 @@ use zarrs_chunk_grid::{ArrayIndices, ArraySubset, ChunkGrid, ChunkGridCreateErro
 use zarrs_data_type::{DataType, FillValue};
 use zarrs_metadata::ChunkShape;
 
-use crate::codec_partial_default::ArrayToArrayCodecPartialDefault;
 use crate::{
     ArrayBytes, ArrayBytesTarget, ArrayCodecTraits, ChunkGridDecoded, ChunkGridDecodedRef,
     ChunkGridEncoded, ChunkGridEncodedRef, CodecCreateError, CodecError, CodecOptions,
-    CodecSpecificOptions, CodecTraits, ComputeResources, Resources, SyncArrayPartialDecoder,
-    SyncArrayPartialEncoder,
+    CodecSpecificOptions, CodecTraits, ComputeResources,
 };
-#[cfg(feature = "async")]
-use crate::{AsyncArrayPartialDecoder, AsyncArrayPartialEncoder};
 
 /// A shared array-to-array codec awaiting its data type and fill value.
 pub type UnboundArrayToArrayCodec = Arc<dyn UnboundArrayToArrayCodecTraits>;
@@ -234,7 +230,6 @@ where
 }
 
 /// Traits for array to array codecs.
-#[cfg_attr(feature = "async", maybe_send_sync::async_trait)]
 pub trait UnboundArrayToArrayCodecTraits: CodecTraits + core::fmt::Debug {
     /// Return a dynamic version of the codec.
     fn into_dyn(self: Arc<Self>) -> UnboundArrayToArrayCodec;
@@ -259,7 +254,6 @@ pub trait UnboundArrayToArrayCodecTraits: CodecTraits + core::fmt::Debug {
 }
 
 /// Runtime traits for an array-to-array codec bound to a data type and fill value.
-#[cfg_attr(feature = "async", maybe_send_sync::async_trait)]
 pub trait ArrayToArrayCodecTraits: ArrayToArrayCodecGeometryTraits + core::fmt::Debug {
     /// Return a dynamic version of the bound codec.
     fn into_dyn(self: Arc<Self>) -> ArrayToArrayCodec;
@@ -314,106 +308,65 @@ pub trait ArrayToArrayCodecTraits: ArrayToArrayCodecGeometryTraits + core::fmt::
     /// Return the direct decoder of this codec if it initialises decode targets itself.
     ///
     /// The default implementation returns [`None`].
-    /// A codec chain then decodes targets with a copy (see [`ArrayToArrayCodecDecodeIntoExt::decode_into`]) and ignores [`ArrayToArrayCodecDirectDecodeTraits::encoded_target`].
+    /// A codec chain then decodes targets with a copy (see [`ArrayToArrayCodecDecodeIntoExt::decode_into`]), ignores [`ArrayToArrayCodecDirectDecodeTraits::encoded_target`], and plans this codec's partial decodes with [`TaskTarget::Value`](crate::plan::TaskTarget::Value).
     /// Implement [`ArrayToArrayCodecDirectDecodeTraits`] and return `Some(self)` to decode directly into targets.
     fn as_direct_decoder(&self) -> Option<&dyn ArrayToArrayCodecDirectDecodeTraits> {
         None
     }
 
-    #[doc(hidden)]
-    fn plans_partial_decode(&self) -> bool {
+    /// Whether decoding the encoded fill value reproduces the decoded fill value exactly.
+    fn preserves_fill_value(&self) -> bool {
         false
     }
 
-    /// Initialise a partial decoder.
+    /// Returns whether this codec can map partial decode requests onto its encoded array without
+    /// decoding the entire chunk.
     ///
-    /// # Errors
-    /// Returns a [`CodecError`] if initialisation fails.
-    fn partial_decoder(
-        self: Arc<Self>,
-        input_handle: SyncArrayPartialDecoder,
-        shape: &[NonZeroU64],
-        options: &CodecOptions,
-        resources: &Resources,
-    ) -> Result<SyncArrayPartialDecoder, CodecError> {
-        _ = options;
-        _ = resources;
-        Ok(Arc::new(ArrayToArrayCodecPartialDefault::new(
-            input_handle,
-            shape.to_vec(),
-            self.data_type().clone(),
-            self.fill_value().cloned(),
-            self.into_dyn(),
-        )))
+    /// Defaults to `false`.
+    fn supports_partial_decode(&self) -> bool {
+        false
     }
 
-    /// Initialise a partial encoder.
+    /// Map a partial decode `request` for chunks of decoded `shape` onto the encoded array.
+    ///
+    /// The default implementation returns [`crate::plan::ArrayToArrayDecodePlan::Whole`], causing the chain to
+    /// decode the whole encoded chunk before extracting the requested elements.
     ///
     /// # Errors
-    /// Returns a [`CodecError`] if initialisation fails.
-    fn partial_encoder(
-        self: Arc<Self>,
-        input_output_handle: SyncArrayPartialEncoder,
+    /// Returns a [`CodecError`] if `request` is incompatible with `shape` or mapping fails.
+    fn plan_decode_request<'a>(
+        &self,
         shape: &[NonZeroU64],
-        options: &CodecOptions,
-        resources: &Resources,
-    ) -> Result<SyncArrayPartialEncoder, CodecError> {
-        _ = options;
-        _ = resources;
-        Ok(Arc::new(ArrayToArrayCodecPartialDefault::new(
-            input_output_handle,
-            shape.to_vec(),
-            self.data_type().clone(),
-            self.fill_value().cloned(),
-            self.into_dyn(),
-        )))
+        request: crate::plan::DecodeRequest<'a>,
+    ) -> Result<crate::plan::ArrayToArrayDecodePlan<'a>, CodecError> {
+        let _ = shape;
+        Ok(crate::plan::ArrayToArrayDecodePlan::Whole(request))
     }
 
-    #[cfg(feature = "async")]
-    /// Initialise an asynchronous partial decoder.
+    /// Return the partial encoder of this codec if it maps partial encodes onto its encoded array.
     ///
-    /// # Errors
-    /// Returns a [`CodecError`] if initialisation fails.
-    async fn async_partial_decoder(
-        self: Arc<Self>,
-        input_handle: AsyncArrayPartialDecoder,
-        shape: &[NonZeroU64],
-        options: &CodecOptions,
-        resources: &Resources,
-    ) -> Result<AsyncArrayPartialDecoder, CodecError> {
-        _ = options;
-        _ = resources;
-        Ok(Arc::new(ArrayToArrayCodecPartialDefault::new(
-            input_handle,
-            shape.to_vec(),
-            self.data_type().clone(),
-            self.fill_value().cloned(),
-            self.into_dyn(),
-        )))
+    /// The default implementation returns [`None`], so a codec chain reads, updates and rewrites whole chunks.
+    /// Implement [`ArrayToArrayCodecPartialEncodeTraits`] and return `Some(self)` to encode chunks partially.
+    fn as_partial_encoder(&self) -> Option<&dyn ArrayToArrayCodecPartialEncodeTraits> {
+        None
     }
+}
 
-    #[cfg(feature = "async")]
-    /// Initialise an asynchronous partial encoder.
+/// Partial encoding of an array-to-array codec without reading and rewriting the entire chunk.
+///
+/// Return a codec from [`ArrayToArrayCodecTraits::as_partial_encoder`] to use it.
+pub trait ArrayToArrayCodecPartialEncodeTraits: ArrayToArrayCodecTraits {
+    /// Map a partial encode `indexer` for chunks of decoded `shape` onto the encoded array.
+    ///
+    /// Return [`ArrayToArrayEncodePlan::Unmapped`](crate::plan::ArrayToArrayEncodePlan::Unmapped) to read, update and rewrite the chunk from this codec inward.
     ///
     /// # Errors
-    /// Returns a [`CodecError`] if initialisation fails.
-    async fn async_partial_encoder(
-        self: Arc<Self>,
-        input_output_handle: AsyncArrayPartialEncoder,
+    /// Returns a [`CodecError`] if `indexer` is incompatible with `shape` or mapping fails.
+    fn plan_partial_encode_request<'a>(
+        &self,
         shape: &[NonZeroU64],
-        options: &CodecOptions,
-        resources: &Resources,
-    ) -> Result<AsyncArrayPartialEncoder, CodecError> {
-        _ = options;
-        _ = resources;
-        Ok(Arc::new(ArrayToArrayCodecPartialDefault::new(
-            input_output_handle,
-            shape.to_vec(),
-            self.data_type().clone(),
-            self.fill_value().cloned(),
-            self.into_dyn(),
-        )))
-    }
+        indexer: crate::plan::PlanIndexer<'a>,
+    ) -> Result<crate::plan::ArrayToArrayEncodePlan<'a>, CodecError>;
 }
 
 /// Direct decoding of an array-to-array codec into a preallocated target.
@@ -424,11 +377,13 @@ pub trait ArrayToArrayCodecTraits: ArrayToArrayCodecGeometryTraits + core::fmt::
 /// Decode with [`ArrayToArrayCodecDecodeIntoExt::decode_into`], which falls back to [`ArrayToArrayCodecTraits::decode`] and a copy for codecs without a direct decoder.
 ///
 /// # Safety
-/// Callers may assume that a successful decode initialises the target.
-/// Implementations must:
+/// Callers may assume that a target is initialised when any of the following succeed, so an implementation must:
 /// - never write uninitialised values to a target, and write only mask bytes with the representation defined by [`ArrayBytesMask`](crate::ArrayBytesMask);
-/// - initialise every element of `target` (the data and every optional mask) before [`decode_into_direct`](Self::decode_into_direct) returns `Ok`.
-/// - return from [`encoded_target`](Self::encoded_target) a target that addresses exactly the elements of `target`, so that initialising it initialises `target`.
+/// - initialise every element of `target` (the data and every optional mask) before [`decode_into_direct`](Self::decode_into_direct) returns `Ok`;
+/// - return from [`encoded_target`](Self::encoded_target) a target that addresses exactly the elements of `target`, so that initialising it initialises `target`;
+/// - for a [`Mapped`](crate::plan::ArrayToArrayDecodePlan::Mapped) or [`Subarray`](crate::plan::ArrayToArrayDecodePlan::Subarray) plan from [`plan_decode_request`](ArrayToArrayCodecTraits::plan_decode_request) of a request with a [`TaskTarget::Into`](crate::plan::TaskTarget::Into) or [`TaskTarget::Owned`](crate::plan::TaskTarget::Owned) target:
+///   initialise every element of that target when the mapped decode, or [`decode_into_direct`](Self::decode_into_direct) of the subarray into its `target`, succeeds.
+///   A [`PassThrough`](crate::plan::ArrayToArrayDecodePlan::PassThrough) or [`Whole`](crate::plan::ArrayToArrayDecodePlan::Whole) plan must carry that target unchanged.
 pub unsafe trait ArrayToArrayCodecDirectDecodeTraits: ArrayToArrayCodecTraits {
     /// Decode `bytes`, the encoded representation of a chunk with the decoded `shape`, into `target`, which may be uninitialised.
     ///

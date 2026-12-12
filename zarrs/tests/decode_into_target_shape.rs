@@ -5,19 +5,21 @@
 use std::num::NonZeroU64;
 use std::sync::Arc;
 #[cfg(feature = "async")]
-use zarrs_codec::AsyncArrayPartialDecoderDecodeIntoExt as _;
-use zarrs_codec::{ArrayToBytesCodecDecodeIntoExt as _, SyncArrayPartialDecoderDecodeIntoExt as _};
+use zarrs::array::AsyncArrayPartialDecoderDecodeIntoExt as _;
+use zarrs::array::SyncArrayPartialDecoderDecodeIntoExt as _;
+use zarrs_codec::ArrayToBytesCodecDecodeIntoExt as _;
 
 use unsafe_cell_slice::UnsafeCellSlice;
 use zarrs::array::cache::SyncChunkCacheEncoded;
 use zarrs::array::codec::ShardingCodecBuilder;
 use zarrs::array::{
-    ArrayBuilder, ArrayCached, ArraySubset, ComputeResources, DataType, FillValue, data_type,
+    ArrayBuilder, ArrayCached, ArraySubset, ComputeResources, DataType, FillValue, Resources,
+    data_type,
 };
 use zarrs::storage::store::MemoryStore;
 use zarrs_codec::{
     ArrayBytes, ArrayBytesFixedDisjointView, ArrayBytesMask, ArrayBytesTarget,
-    ArrayToBytesCodecTraits, CodecOptions, CodecSpecificOptions, Resources,
+    ArrayToBytesCodecTraits, CodecOptions, CodecSpecificOptions,
 };
 
 const ARRAY_SHAPE: [u64; 2] = [8, 8];
@@ -183,24 +185,27 @@ async fn sharding_decode_into_target_shape() -> Result<(), Box<dyn std::error::E
             &options,
             &ComputeResources::default(),
         )?;
-        let partial_decoder = codec.clone().partial_decoder(
-            Arc::new(encoded.clone()),
-            &shard_shape,
-            &options,
-            &Resources::default(),
-        )?;
+        let partial_decoder: zarrs::array::SyncArrayPartialDecoder =
+            Arc::new(zarrs::array::PlannedArrayPartialDecoder::prepare_sync(
+                codec.clone(),
+                Arc::new(encoded.clone()),
+                &shard_shape,
+                &options,
+                &Resources::default(),
+            )?);
         let decoded_subset =
             partial_decoder.partial_decode(&subset, &options, &Resources::default())?;
         #[cfg(feature = "async")]
-        let async_partial_decoder = codec
-            .clone()
-            .async_partial_decoder(
+        let async_partial_decoder: zarrs::array::AsyncArrayPartialDecoder = Arc::new(
+            zarrs::array::PlannedArrayPartialDecoder::prepare_async(
+                codec.clone(),
                 Arc::new(encoded.clone()),
                 &shard_shape,
                 &options,
                 &Resources::default(),
             )
-            .await?;
+            .await?,
+        );
 
         for layout in layouts(32) {
             let mut buffers = LayoutBuffers::new(&data_type, &layout);

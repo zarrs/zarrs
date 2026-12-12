@@ -4,13 +4,10 @@ use std::sync::Arc;
 use zarrs_chunk_grid::ChunkGridCreateError;
 use zarrs_data_type::{DataType, FillValue};
 
-use crate::codec_partial_default::ArrayToBytesCodecPartialDefault;
 use crate::{
     ArrayBytes, ArrayBytesTarget, ArrayCodecTraits, BytesDecodeInput, BytesRepresentation,
     ChunkGridDecoded, ChunkGridDecodedRef, CodecCreateError, CodecError, CodecOptions,
-    CodecSpecificOptions, CodecTraits, ComputeResources, CowBytes, Resources,
-    SyncArrayPartialDecoder, SyncArrayPartialEncoder, SyncBytesPartialDecoder,
-    SyncBytesPartialEncoder, decode_into_array_bytes_target,
+    CodecSpecificOptions, CodecTraits, ComputeResources, CowBytes, decode_into_array_bytes_target,
 };
 
 /// A shared array-to-bytes codec awaiting its data type and fill value.
@@ -18,6 +15,9 @@ pub type UnboundArrayToBytesCodec = Arc<dyn UnboundArrayToBytesCodecTraits>;
 
 /// A shared array-to-bytes codec bound to a data type and fill value.
 pub type ArrayToBytesCodec = Arc<dyn ArrayToBytesCodecTraits>;
+
+/// A shared array-to-bytes codec that can decode directly into a target.
+pub type ArrayToBytesCodecDirectDecoder = Arc<dyn ArrayToBytesCodecDirectDecodeTraits>;
 
 /// Subchunking traits for an array-to-bytes codec bound to a data type and fill value.
 ///
@@ -111,14 +111,7 @@ pub trait ArrayToBytesCodecSubchunkingTraits: ArrayToBytesCodecTraits {
     }
 }
 
-#[cfg(feature = "async")]
-use crate::{
-    AsyncArrayPartialDecoder, AsyncArrayPartialEncoder, AsyncBytesPartialDecoder,
-    AsyncBytesPartialEncoder,
-};
-
 /// Traits for array to bytes codecs.
-#[cfg_attr(feature = "async", maybe_send_sync::async_trait)]
 pub trait UnboundArrayToBytesCodecTraits: CodecTraits + core::fmt::Debug {
     /// Return a dynamic version of the codec.
     fn into_dyn(self: Arc<Self>) -> UnboundArrayToBytesCodec;
@@ -142,7 +135,6 @@ pub trait UnboundArrayToBytesCodecTraits: CodecTraits + core::fmt::Debug {
 }
 
 /// Runtime traits for an array-to-bytes codec bound to a data type and fill value.
-#[cfg_attr(feature = "async", maybe_send_sync::async_trait)]
 pub trait ArrayToBytesCodecTraits: ArrayCodecTraits + core::fmt::Debug {
     /// Return a dynamic version of the bound codec.
     fn into_dyn(self: Arc<Self>) -> ArrayToBytesCodec;
@@ -214,6 +206,17 @@ pub trait ArrayToBytesCodecTraits: ArrayCodecTraits + core::fmt::Debug {
         None
     }
 
+    /// Return the implementation trusted to plan writes into decode targets.
+    /// Call its planning methods through the returned handle.
+    ///
+    /// # Errors
+    /// Returns the codec for fallback decoding when it has no owned direct decoder.
+    fn try_into_direct_decoder(
+        self: Arc<Self>,
+    ) -> Result<ArrayToBytesCodecDirectDecoder, ArrayToBytesCodec> {
+        Err(self.into_dyn())
+    }
+
     /// Returns whether decoding valid encoded bytes produces identical fixed bytes in native
     /// in-memory order.
     ///
@@ -244,111 +247,70 @@ pub trait ArrayToBytesCodecTraits: ArrayCodecTraits + core::fmt::Debug {
         crate::plan::plan_decode_whole(self.into_dyn(), source, shape, request, options)
     }
 
-    #[doc(hidden)]
-    fn plans_partial_decode(&self) -> bool {
+    /// Prepare reusable state for repeated partial decodes of a single chunk.
+    ///
+    /// The default implementation reads and decodes the whole chunk once into a
+    /// [`DecodedDecoder`](crate::plan::DecodedDecoder) (or [`MissingDecoder`](crate::plan::MissingDecoder)
+    /// when absent).
+    ///
+    /// # Errors
+    /// Returns a [`CodecError`] if `shape` is invalid or preparation fails.
+    fn prepare_decode(
+        self: Arc<Self>,
+        source: crate::plan::ByteSource<'static>,
+        shape: &[NonZeroU64],
+        options: &CodecOptions,
+    ) -> Result<crate::plan::PrepareDecode, CodecError> {
+        crate::plan::prepare_decode_default(self.into_dyn(), source, shape, options)
+    }
+
+    /// Plan a partial encode of `request` against `source` for a chunk of `shape`.
+    ///
+    /// The default implementation performs a whole-chunk read-modify-write via
+    /// [`plan_partial_encode_whole`](crate::plan::plan_partial_encode_whole), skipping the read
+    /// when `request.indexer` covers the entire chunk.
+    ///
+    /// # Errors
+    /// Returns a [`CodecError`] if `request` is incompatible with `shape` or planning fails.
+    fn plan_partial_encode<'a>(
+        self: Arc<Self>,
+        source: crate::plan::ByteSource<'a>,
+        shape: &[NonZeroU64],
+        request: crate::plan::PartialEncodeRequest<'a>,
+        options: &CodecOptions,
+    ) -> Result<crate::plan::Task<'a>, CodecError> {
+        crate::plan::plan_partial_encode_whole(self.into_dyn(), source, shape, request, options)
+    }
+
+    /// Returns whether this codec can partially decode a chunk without reading and decoding the
+    /// entire chunk.
+    ///
+    /// Defaults to `false`.
+    fn supports_partial_decode(&self) -> bool {
         false
     }
 
-    /// Initialise a partial decoder.
-    /// # Errors
-    /// Returns a [`CodecError`] if initialisation fails.
-    fn partial_decoder(
-        self: Arc<Self>,
-        input_handle: SyncBytesPartialDecoder,
-        shape: &[NonZeroU64],
-        options: &CodecOptions,
-        resources: &Resources,
-    ) -> Result<SyncArrayPartialDecoder, CodecError> {
-        _ = options;
-        _ = resources;
-        Ok(Arc::new(ArrayToBytesCodecPartialDefault::new(
-            input_handle,
-            shape.to_vec(),
-            self.data_type().clone(),
-            self.fill_value().cloned(),
-            self.into_dyn(),
-        )))
-    }
-
-    /// Initialise a partial encoder.
+    /// Returns whether this codec can partially encode a chunk without reading and rewriting the
+    /// entire chunk.
     ///
-    /// # Errors
-    /// Returns a [`CodecError`] if initialisation fails.
-    fn partial_encoder(
-        self: Arc<Self>,
-        input_output_handle: SyncBytesPartialEncoder,
-        shape: &[NonZeroU64],
-        options: &CodecOptions,
-        resources: &Resources,
-    ) -> Result<SyncArrayPartialEncoder, CodecError> {
-        _ = options;
-        _ = resources;
-        Ok(Arc::new(ArrayToBytesCodecPartialDefault::new(
-            input_output_handle,
-            shape.to_vec(),
-            self.data_type().clone(),
-            self.fill_value().cloned(),
-            self.into_dyn(),
-        )))
-    }
-
-    #[cfg(feature = "async")]
-    /// Initialise an asynchronous partial decoder.
-    ///
-    /// # Errors
-    /// Returns a [`CodecError`] if initialisation fails.
-    async fn async_partial_decoder(
-        self: Arc<Self>,
-        input_handle: AsyncBytesPartialDecoder,
-        shape: &[NonZeroU64],
-        options: &CodecOptions,
-        resources: &Resources,
-    ) -> Result<AsyncArrayPartialDecoder, CodecError> {
-        _ = options;
-        _ = resources;
-        Ok(Arc::new(ArrayToBytesCodecPartialDefault::new(
-            input_handle,
-            shape.to_vec(),
-            self.data_type().clone(),
-            self.fill_value().cloned(),
-            self.into_dyn(),
-        )))
-    }
-
-    #[cfg(feature = "async")]
-    /// Initialise an asynchronous partial encoder.
-    ///
-    /// # Errors
-    /// Returns a [`CodecError`] if initialisation fails.
-    async fn async_partial_encoder(
-        self: Arc<Self>,
-        input_output_handle: AsyncBytesPartialEncoder,
-        shape: &[NonZeroU64],
-        options: &CodecOptions,
-        resources: &Resources,
-    ) -> Result<AsyncArrayPartialEncoder, CodecError> {
-        _ = options;
-        _ = resources;
-        Ok(Arc::new(ArrayToBytesCodecPartialDefault::new(
-            input_output_handle,
-            shape.to_vec(),
-            self.data_type().clone(),
-            self.fill_value().cloned(),
-            self.into_dyn(),
-        )))
+    /// Defaults to `false`.
+    fn supports_partial_encode(&self) -> bool {
+        false
     }
 }
 
 /// Direct decoding of an array-to-bytes codec into a preallocated target.
 ///
-/// Return a codec from [`ArrayToBytesCodecTraits::as_direct_decoder`] to use it.
+/// Return a borrowed implementation from [`ArrayToBytesCodecTraits::as_direct_decoder`] for immediate decoding.
+/// Return an owned implementation from [`ArrayToBytesCodecTraits::try_into_direct_decoder`] for planned decoding, preparation and partial encode states.
 /// Decode with [`ArrayToBytesCodecDecodeIntoExt::decode_into`], which falls back to [`ArrayToBytesCodecTraits::decode`] and a copy for codecs without a direct decoder.
 ///
 /// # Safety
-/// Callers may assume that a successful decode initialises the target.
-/// Implementations must:
+/// Callers may assume that a target is initialised when any of the following succeed, so an implementation must:
 /// - never write uninitialised values to a target, and write only mask bytes with the representation defined by [`ArrayBytesMask`](crate::ArrayBytesMask);
-/// - initialise every element of `output_target` (the data and every optional mask) before [`decode_into_direct`](Self::decode_into_direct) returns `Ok`.
+/// - initialise every element of `output_target` (the data and every optional mask) before [`decode_into_direct`](Self::decode_into_direct) returns `Ok`;
+/// - for a [`Task`](crate::plan::Task) from [`ArrayToBytesCodecTraits::plan_decode`], or from [`PreparedDecoder::plan_decode`](crate::plan::PreparedDecoder::plan_decode) of a decoder prepared by [`ArrayToBytesCodecTraits::prepare_decode`] or returned by [`PartialEncodeState::prepared_decoder`](crate::plan::PartialEncodeState::prepared_decoder) of a state yielded by [`ArrayToBytesCodecTraits::plan_partial_encode`], with a [`TaskTarget::Into`](crate::plan::TaskTarget::Into) or [`TaskTarget::Owned`](crate::plan::TaskTarget::Owned) target:
+///   initialise every element of that target before the task completes with `Ok`.
 pub unsafe trait ArrayToBytesCodecDirectDecodeTraits: ArrayToBytesCodecTraits {
     /// Decode into a preallocated target, which may be uninitialised.
     ///

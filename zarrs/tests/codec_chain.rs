@@ -1,78 +1,104 @@
 #![allow(missing_docs, clippy::cast_precision_loss)]
+
 use std::num::NonZeroU64;
 use std::sync::Arc;
-use zarrs::array::codec::{BytesCodec, CodecChain};
+
+use zarrs::array::codec::{
+    BytesCodec, CodecChain, CodecChainBound, CodecIoError, PlannedArrayPartialDecoder,
+    SyncArrayPartialDecoderTraits, SyncArrayPartialEncoderTraits, SyncBytesPartialDecoderTraits,
+    SyncPlannedArrayPartialEncoder, VlenCodec,
+};
 use zarrs::array::{
-    ArrayBuilder, ArrayCreateError, ArraySubset, ArraySubsetTraits, ChunkShape, ChunkShapeTraits,
-    DataType, FillValue, data_type,
+    ArrayBuilder, ArrayBytes, ArrayCreateError, ArraySubset, ArraySubsetTraits,
+    BytesRepresentation, ChunkShape, ChunkShapeTraits, ComputeResources, CowBytes, DataType,
+    Endianness, FillValue, Resources, data_type, transmute_to_bytes_vec,
 };
+use zarrs::metadata::Configuration;
+use zarrs::metadata::v3::MetadataV3;
 use zarrs_codec::{
-    ArrayBytes, ArrayCodecTraits, ArrayToBytesCodecTraits, BytesRepresentation,
-    BytesToBytesCodecTraits, CodecCreateError, CodecError, CodecMetadataOptions, CodecOptions,
-    CodecSpecificOptions, CodecTraits, ComputeResources, CowBytes, PartialDecoderCapability,
-    PartialEncoderCapability, RecommendedConcurrency, Resources, SyncBytesPartialDecoderTraits,
+    ArrayCodecTraits, ArrayToArrayCodecGeometryIdentityTraits, ArrayToArrayCodecTraits,
+    ArrayToBytesCodec, ArrayToBytesCodecTraits, BytesToBytesCodecTraits, CodecCreateError,
+    CodecError, CodecMetadataOptions, CodecOptions, CodecSpecificOptions, CodecTraits,
+    RecommendedConcurrency, SourceStep, UnboundArrayToBytesCodecTraits,
 };
-use zarrs_metadata::Configuration;
-use zarrs_metadata::v3::MetadataV3;
 use zarrs_storage::store::MemoryStore;
+
 #[cfg(feature = "transpose")]
 const JSON_TRANSPOSE1: &str = r#"{
-"name": "transpose",
-"configuration": {
-  "order": [0, 2, 1]
-}
+    "name": "transpose",
+    "configuration": {
+      "order": [0, 2, 1]
+    }
 }"#;
 
 #[cfg(feature = "transpose")]
 const JSON_TRANSPOSE2: &str = r#"{
-"name": "transpose",
-"configuration": {
-    "order": [2, 0, 1]
-}
+    "name": "transpose",
+    "configuration": {
+        "order": [2, 0, 1]
+    }
 }"#;
 
 #[cfg(feature = "blosc")]
 const JSON_BLOSC: &str = r#"{
-"name": "blosc",
-"configuration": {
-    "cname": "lz4",
-    "clevel": 5,
-    "shuffle": "shuffle",
-    "typesize": 2,
-    "blocksize": 0
-}
+    "name": "blosc",
+    "configuration": {
+        "cname": "lz4",
+        "clevel": 5,
+        "shuffle": "shuffle",
+        "typesize": 2,
+        "blocksize": 0
+    }
 }"#;
 
 #[cfg(feature = "gzip")]
 const JSON_GZIP: &str = r#"{
-"name": "gzip",
-"configuration": {
-    "level": 1
-}
+    "name": "gzip",
+    "configuration": {
+        "level": 1
+    }
 }"#;
 
 #[cfg(feature = "zstd")]
 const JSON_ZSTD: &str = r#"{
-"name": "zstd",
-"configuration": {
-    "level": 1,
-    "checksum": false
-}
+    "name": "zstd",
+    "configuration": {
+        "level": 1,
+        "checksum": false
+    }
 }"#;
 
 #[cfg(feature = "bz2")]
 const JSON_BZ2: &str = r#"{
-"name": "numcodecs.bz2",
-"configuration": {
-    "level": 5
-}
+    "name": "numcodecs.bz2",
+    "configuration": {
+        "level": 5
+    }
 }"#;
 
 const JSON_BYTES: &str = r#"{
-"name": "bytes",
-"configuration": {
-    "endian": "big"
-}
+    "name": "bytes",
+    "configuration": {
+        "endian": "big"
+    }
+}"#;
+
+#[cfg(feature = "crc32c")]
+const JSON_CRC32C: &str = r#"{
+    "name": "crc32c"
+}"#;
+
+#[cfg(feature = "pcodec")]
+const JSON_PCODEC: &str = r#"{
+    "name": "numcodecs.pcodec"
+}"#;
+
+#[cfg(feature = "gdeflate")]
+const JSON_GDEFLATE: &str = r#"{
+    "name": "zarrs.gdeflate",
+    "configuration": {
+        "level": 5
+    }
 }"#;
 
 #[derive(Debug)]
@@ -94,19 +120,6 @@ impl CodecTraits for RepresentationCheckingBytesCodec {
         _options: &CodecMetadataOptions,
     ) -> Result<Option<Configuration>, CodecCreateError> {
         Ok(self.configuration.clone())
-    }
-
-    fn partial_decoder_capability(&self) -> PartialDecoderCapability {
-        PartialDecoderCapability {
-            partial_read: false,
-            partial_decode: false,
-        }
-    }
-
-    fn partial_encoder_capability(&self) -> PartialEncoderCapability {
-        PartialEncoderCapability {
-            partial_encode: false,
-        }
     }
 }
 
@@ -175,49 +188,21 @@ impl BytesToBytesCodecTraits for RepresentationCheckingBytesCodec {
     fn decode<'a>(
         &self,
         encoded_value: CowBytes<'a>,
-        _decoded_representation: &BytesRepresentation,
+        decoded_representation: &BytesRepresentation,
         _options: &CodecOptions,
         _resources: &ComputeResources,
     ) -> Result<CowBytes<'a>, CodecError> {
-        Ok(CowBytes::from(
-            encoded_value[..encoded_value.len() - 1].to_vec(),
-        ))
-    }
-
-    fn partial_decoder(
-        self: Arc<Self>,
-        input_handle: Arc<dyn SyncBytesPartialDecoderTraits>,
-        decoded_representation: &BytesRepresentation,
-        _options: &CodecOptions,
-        _resources: &Resources,
-    ) -> Result<Arc<dyn SyncBytesPartialDecoderTraits>, CodecError> {
         if decoded_representation != &self.expected_decoded_representation {
             return Err(CodecError::Other(format!(
                 "wrong decoded representation: expected {:?}, got {:?}",
                 self.expected_decoded_representation, decoded_representation
             )));
         }
-        Ok(input_handle)
+        Ok(CowBytes::from(
+            encoded_value[..encoded_value.len() - 1].to_vec(),
+        ))
     }
 }
-
-#[cfg(feature = "crc32c")]
-const JSON_CRC32C: &str = r#"{
-"name": "crc32c"
-}"#;
-
-#[cfg(feature = "pcodec")]
-const JSON_PCODEC: &str = r#"{
-"name": "numcodecs.pcodec"
-}"#;
-
-#[cfg(feature = "gdeflate")]
-const JSON_GDEFLATE: &str = r#"{
-"name": "zarrs.gdeflate",
-"configuration": {
-    "level": 5
-}
-}"#;
 
 fn codec_chain_round_trip_impl(
     shape: &[NonZeroU64],
@@ -228,7 +213,7 @@ fn codec_chain_round_trip_impl(
     decoded_region: &dyn ArraySubsetTraits,
     decoded_partial_chunk_true: &[f32],
 ) {
-    let bytes: ArrayBytes = zarrs::array::transmute_to_bytes_vec(elements).into();
+    let bytes: ArrayBytes = transmute_to_bytes_vec(elements).into();
 
     let codec_configurations: Vec<MetadataV3> = vec![
         #[cfg(feature = "transpose")]
@@ -249,7 +234,6 @@ fn codec_chain_round_trip_impl(
         #[cfg(feature = "crc32c")]
         serde_json::from_str(JSON_CRC32C).unwrap(),
     ];
-    println!("{codec_configurations:?}");
     let not_just_bytes = codec_configurations.len() > 1;
     let codec = CodecChain::from_metadata(&codec_configurations)
         .unwrap()
@@ -281,28 +265,28 @@ fn codec_chain_round_trip_impl(
     }
     assert_eq!(bytes, decoded);
 
-    // let encoded = codec
-    //     .par_encode(bytes.clone(), &chunk_representation)
-    //     .unwrap();
-    // let decoded = codec
-    //     .par_decode(encoded.clone(), &chunk_representation)
-    //     .unwrap();
-    // if not_just_bytes {
-    //     assert_ne!(encoded, decoded);
-    // }
-    // assert_eq!(bytes, decoded);
-
     let input_handle = Arc::new(encoded);
-    let partial_decoder = codec
-        .clone()
-        .partial_decoder(
-            input_handle.clone(),
-            shape,
-            &CodecOptions::default(),
-            &Resources::default(),
-        )
-        .unwrap();
-    assert_eq!(partial_decoder.size_held(), decoded.size()); // codec chain caches with most decompression codecs
+    let partial_decoder = PlannedArrayPartialDecoder::prepare_sync(
+        codec.clone(),
+        input_handle,
+        shape,
+        &CodecOptions::default(),
+        &Resources::default(),
+    )
+    .unwrap();
+    // When the innermost bytes-to-bytes codec is a range decoder (e.g. blosc), preparation
+    // caches its compressed buffer rather than the uncompressed bytes.
+    if matches!(
+        codec
+            .bytes_to_bytes_codecs()
+            .first()
+            .map(|c| c.source_step()),
+        Some(SourceStep::RangeDecode(_))
+    ) {
+        assert!(partial_decoder.size_held() > 0);
+    } else {
+        assert_eq!(partial_decoder.size_held(), decoded.size());
+    }
     let decoded_partial_chunk = partial_decoder
         .partial_decode(
             decoded_region,
@@ -319,10 +303,7 @@ fn codec_chain_round_trip_impl(
         .iter()
         .map(|b| f32::from_ne_bytes(*b))
         .collect();
-    println!("decoded_partial_chunk {decoded_partial_chunk:?}");
     assert_eq!(decoded_partial_chunk_true, decoded_partial_chunk);
-
-    // println!("{} {}", encoded_chunk.len(), decoded_chunk.len());
 }
 
 #[test]
@@ -357,7 +338,7 @@ fn codec_chain_partial_decoder_uses_decoded_byte_representation_at_cache_boundar
     let expected_decoded_representation = BytesRepresentation::FixedSize(8);
     let codec = CodecChain::new(
         vec![],
-        Arc::new(BytesCodec::new(Some(zarrs::array::Endianness::native()))),
+        Arc::new(BytesCodec::new(Some(Endianness::native()))),
         vec![Arc::new(RepresentationCheckingBytesCodec {
             expected_decoded_representation,
             configuration: None,
@@ -372,14 +353,14 @@ fn codec_chain_partial_decoder_uses_decoded_byte_representation_at_cache_boundar
 
     let encoded_input: Arc<dyn SyncBytesPartialDecoderTraits> =
         Arc::new(CowBytes::from(vec![0; 9]));
-    codec
-        .partial_decoder(
-            encoded_input,
-            &shape,
-            &CodecOptions::default(),
-            &Resources::default(),
-        )
-        .unwrap();
+    PlannedArrayPartialDecoder::prepare_sync(
+        codec,
+        encoded_input,
+        &shape,
+        &CodecOptions::default(),
+        &Resources::default(),
+    )
+    .unwrap();
 }
 
 /// Missing input cannot be decoded or partially encoded if the fill value is undefined.
@@ -402,11 +383,7 @@ fn codec_chain_undefined_fill_value_missing_input() {
         (
             "vlen",
             data_type::string(),
-            CodecChain::new(
-                vec![],
-                Arc::new(zarrs::array::codec::array_to_bytes::vlen::VlenCodec::default()),
-                vec![],
-            ),
+            CodecChain::new(vec![], Arc::new(VlenCodec::default()), vec![]),
         ),
         (
             "vlen-utf8",
@@ -426,16 +403,23 @@ fn codec_chain_undefined_fill_value_missing_input() {
 
         // The error is returned when creating the partial decoder if it caches the decoded chunk
         let subset = ArraySubset::new_with_ranges(&[1..3]);
-        let decoded = codec
-            .clone()
-            .partial_decoder(input.clone(), &shape, &options, &Resources::default())
-            .and_then(|decoder| {
-                decoder
-                    .partial_decode(&subset, &options, &Resources::default())
-                    .map(|_| ())
-            });
+        let decoded = PlannedArrayPartialDecoder::prepare_sync(
+            codec.clone(),
+            input.clone(),
+            &shape,
+            &options,
+            &Resources::default(),
+        )
+        .and_then(|decoder| {
+            decoder
+                .partial_decode(&subset, &options, &Resources::default())
+                .map(|_| ())
+        });
         assert!(
-            matches!(decoded, Err(CodecError::UndefinedFillValue)),
+            matches!(
+                decoded,
+                Err(CodecIoError::Codec(CodecError::UndefinedFillValue))
+            ),
             "{name}"
         );
 
@@ -451,14 +435,13 @@ fn codec_chain_undefined_fill_value_missing_input() {
             ]),
         )
         .unwrap();
-        let encoded = codec
-            .clone()
-            .partial_encoder(input, &shape, &options, &Resources::default())
-            .and_then(|encoder| {
-                encoder.partial_encode(&subset, &bytes, &options, &Resources::default())
-            });
+        let encoder = SyncPlannedArrayPartialEncoder::new(codec, input, &shape);
+        let encoded = encoder.partial_encode(&subset, &bytes, &options, &Resources::default());
         assert!(
-            matches!(encoded, Err(CodecError::UndefinedFillValue)),
+            matches!(
+                encoded,
+                Err(CodecIoError::Codec(CodecError::UndefinedFillValue))
+            ),
             "{name}"
         );
         assert_eq!(store.list().unwrap(), Vec::<StoreKey>::new());
@@ -510,4 +493,293 @@ fn codec_chain_encode_overflowing_shape_returns_error() {
         &ComputeResources::default(),
     );
     assert!(matches!(err, Err(CodecError::Other(_))));
+}
+
+#[derive(Debug)]
+struct DefaultPlanA2A {
+    data_type: DataType,
+    fill_value: Option<FillValue>,
+}
+
+impl ArrayCodecTraits for DefaultPlanA2A {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn data_type(&self) -> &DataType {
+        &self.data_type
+    }
+
+    fn fill_value(&self) -> Option<&FillValue> {
+        self.fill_value.as_ref()
+    }
+
+    fn recommended_concurrency(
+        &self,
+        _shape: &[NonZeroU64],
+    ) -> Result<RecommendedConcurrency, CodecError> {
+        Ok(RecommendedConcurrency::new_maximum(1))
+    }
+}
+
+impl ArrayToArrayCodecGeometryIdentityTraits for DefaultPlanA2A {}
+
+impl ArrayToArrayCodecTraits for DefaultPlanA2A {
+    fn into_dyn(self: Arc<Self>) -> Arc<dyn ArrayToArrayCodecTraits> {
+        self
+    }
+
+    fn encoded_data_type(&self) -> &DataType {
+        &self.data_type
+    }
+
+    fn encoded_fill_value(&self) -> Option<&FillValue> {
+        self.fill_value.as_ref()
+    }
+
+    fn encode<'a>(
+        &self,
+        bytes: ArrayBytes<'a>,
+        _shape: &[NonZeroU64],
+        _options: &CodecOptions,
+        _resources: &ComputeResources,
+    ) -> Result<ArrayBytes<'a>, CodecError> {
+        Ok(bytes)
+    }
+
+    fn decode<'a>(
+        &self,
+        bytes: ArrayBytes<'a>,
+        _shape: &[NonZeroU64],
+        _options: &CodecOptions,
+        _resources: &ComputeResources,
+    ) -> Result<ArrayBytes<'a>, CodecError> {
+        Ok(bytes)
+    }
+}
+
+#[derive(Debug)]
+struct DefaultPlanA2B {
+    inner: ArrayToBytesCodec,
+}
+
+impl ArrayCodecTraits for DefaultPlanA2B {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn data_type(&self) -> &DataType {
+        self.inner.data_type()
+    }
+
+    fn fill_value(&self) -> Option<&FillValue> {
+        self.inner.fill_value()
+    }
+
+    fn recommended_concurrency(
+        &self,
+        shape: &[NonZeroU64],
+    ) -> Result<RecommendedConcurrency, CodecError> {
+        self.inner.recommended_concurrency(shape)
+    }
+}
+
+impl ArrayToBytesCodecTraits for DefaultPlanA2B {
+    fn into_dyn(self: Arc<Self>) -> Arc<dyn ArrayToBytesCodecTraits> {
+        self
+    }
+
+    fn encoded_representation(
+        &self,
+        shape: &[NonZeroU64],
+    ) -> Result<BytesRepresentation, CodecError> {
+        self.inner.encoded_representation(shape)
+    }
+
+    fn encode<'a>(
+        &self,
+        bytes: ArrayBytes<'a>,
+        shape: &[NonZeroU64],
+        options: &CodecOptions,
+        resources: &ComputeResources,
+    ) -> Result<CowBytes<'a>, CodecError> {
+        self.inner.encode(bytes, shape, options, resources)
+    }
+
+    fn decode<'a>(
+        &self,
+        bytes: CowBytes<'a>,
+        shape: &[NonZeroU64],
+        options: &CodecOptions,
+        resources: &ComputeResources,
+    ) -> Result<ArrayBytes<'a>, CodecError> {
+        self.inner.decode(bytes, shape, options, resources)
+    }
+}
+
+#[test]
+fn codec_chain_out_of_tree_partial_decode_fallback() {
+    let shape = vec![NonZeroU64::new(4).unwrap()];
+    let data_type = data_type::uint16();
+    let fill_value = FillValue::from(0u16);
+    let bytes_codec = BytesCodec::new(Some(Endianness::native()))
+        .with_context(
+            data_type.clone(),
+            Some(fill_value.clone()),
+            &CodecSpecificOptions::default(),
+        )
+        .unwrap();
+    let chain = Arc::new(
+        CodecChainBound::new(
+            vec![Arc::new(DefaultPlanA2A {
+                data_type,
+                fill_value: Some(fill_value),
+            })],
+            Arc::new(DefaultPlanA2B { inner: bytes_codec }),
+            vec![Arc::new(RepresentationCheckingBytesCodec {
+                expected_decoded_representation: BytesRepresentation::FixedSize(8),
+                configuration: None,
+            })],
+        )
+        .unwrap(),
+    );
+    let input: ArrayBytes<'static> = transmute_to_bytes_vec(vec![10u16, 20, 30, 40]).into();
+    let encoded = chain
+        .encode(
+            input,
+            &shape,
+            &CodecOptions::default(),
+            &ComputeResources::default(),
+        )
+        .unwrap();
+    let decoder = PlannedArrayPartialDecoder::prepare_sync(
+        chain,
+        Arc::new(encoded),
+        &shape,
+        &CodecOptions::default(),
+        &Resources::default(),
+    )
+    .unwrap();
+    let subset = ArraySubset::new_with_ranges(&[1..3]);
+    let decoded = decoder
+        .partial_decode(&subset, &CodecOptions::default(), &Resources::default())
+        .unwrap();
+    let values: Vec<u16> = decoded
+        .into_fixed()
+        .unwrap()
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|b| u16::from_ne_bytes(*b))
+        .collect();
+    assert_eq!(values, vec![20, 30]);
+}
+
+#[test]
+fn codec_chain_prepare_decode_caches_whole_chunk_a2a_over_streaming_a2b() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use zarrs::array::SyncBytesPartialDecoderTraits;
+    use zarrs::storage::StorageError;
+    use zarrs::storage::byte_range::ByteRangeIterator;
+
+    struct CountingBytesDecoder {
+        bytes: Vec<u8>,
+        reads: AtomicUsize,
+    }
+
+    impl SyncBytesPartialDecoderTraits for CountingBytesDecoder {
+        fn exists(&self) -> Result<bool, StorageError> {
+            Ok(true)
+        }
+
+        fn size_held(&self) -> usize {
+            0
+        }
+
+        fn partial_decode_many(
+            &self,
+            decoded_regions: ByteRangeIterator,
+            options: &CodecOptions,
+            resources: &Resources,
+        ) -> Result<Option<Vec<CowBytes<'_>>>, StorageError> {
+            self.reads.fetch_add(1, Ordering::SeqCst);
+            self.bytes
+                .partial_decode_many(decoded_regions, options, resources)
+        }
+
+        fn supports_partial_decode(&self) -> bool {
+            true
+        }
+    }
+
+    let shape = vec![NonZeroU64::new(4).unwrap()];
+    let data_type = data_type::uint16();
+    let fill_value = FillValue::from(0u16);
+    let bytes_codec = BytesCodec::new(Some(Endianness::native()))
+        .with_context(
+            data_type.clone(),
+            Some(fill_value.clone()),
+            &CodecSpecificOptions::default(),
+        )
+        .unwrap();
+    let chain = Arc::new(
+        CodecChainBound::new(
+            vec![Arc::new(DefaultPlanA2A {
+                data_type,
+                fill_value: Some(fill_value),
+            })],
+            bytes_codec,
+            vec![],
+        )
+        .unwrap(),
+    );
+    let input: ArrayBytes<'static> = transmute_to_bytes_vec(vec![10u16, 20, 30, 40]).into();
+    let encoded = chain
+        .encode(
+            input,
+            &shape,
+            &CodecOptions::default(),
+            &ComputeResources::default(),
+        )
+        .unwrap()
+        .into_vec();
+    let handle = Arc::new(CountingBytesDecoder {
+        bytes: encoded,
+        reads: AtomicUsize::new(0),
+    });
+    let decoder = PlannedArrayPartialDecoder::prepare_sync(
+        chain,
+        handle.clone(),
+        &shape,
+        &CodecOptions::default(),
+        &Resources::default(),
+    )
+    .unwrap();
+    assert_eq!(handle.reads.load(Ordering::SeqCst), 1);
+    assert_eq!(decoder.size_held(), 8);
+
+    for (range, expected) in [
+        (0..2, vec![10u16, 20]),
+        (1..3, vec![20, 30]),
+        (2..4, vec![30, 40]),
+    ] {
+        let decoded = decoder
+            .partial_decode(
+                &ArraySubset::new_with_ranges(&[range]),
+                &CodecOptions::default(),
+                &Resources::default(),
+            )
+            .unwrap();
+        let values: Vec<u16> = decoded
+            .into_fixed()
+            .unwrap()
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|b| u16::from_ne_bytes(*b))
+            .collect();
+        assert_eq!(values, expected);
+    }
+    // Repeated partial decodes must reuse the cached decoded chunk without re-reading storage.
+    assert_eq!(handle.reads.load(Ordering::SeqCst), 1);
 }

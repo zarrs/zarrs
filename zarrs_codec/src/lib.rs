@@ -8,20 +8,15 @@
 //! Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in the work by you, as defined in the Apache-2.0 license, shall be dual licensed as above, without any additional terms or conditions.
 
 pub mod codec_chain;
-pub use codec_chain::{CodecChain, CodecChainBound};
-
 mod codec_specific_options;
 mod options;
 pub mod plan;
 mod resources;
 mod small_copy;
 pub mod stream;
+pub use codec_chain::{CodecChain, CodecChainBound};
 pub use codec_specific_options::CodecSpecificOptions;
-pub use resources::{ComputeResources, Resources};
-
-mod codec_partial_default;
-use codec_partial_default::BytesToBytesCodecPartialDefault;
-pub use codec_partial_default::CodecPartialDefault;
+pub use resources::ComputeResources;
 
 mod array_bytes_fixed_disjoint_view;
 pub use array_bytes_fixed_disjoint_view::{
@@ -30,45 +25,22 @@ pub use array_bytes_fixed_disjoint_view::{
 
 mod codec_traits;
 pub use codec_traits::array::ArrayCodecTraits;
-pub use codec_traits::array_partial_sync::{
-    ArrayPartialDecoderNoSubchunkingTraits, SyncArrayPartialDecoder,
-    SyncArrayPartialDecoderDecodeIntoExt, SyncArrayPartialDecoderDirectDecodeTraits,
-    SyncArrayPartialDecoderSubchunkingTraits, SyncArrayPartialDecoderTraits,
-    SyncArrayPartialEncoder, SyncArrayPartialEncoderTraits,
-};
 pub use codec_traits::array_to_array::{
     ArrayToArrayCodec, ArrayToArrayCodecDecodeIntoExt, ArrayToArrayCodecDirectDecodeTraits,
     ArrayToArrayCodecGeometryIdentityTraits, ArrayToArrayCodecGeometryTraits,
-    ArrayToArrayCodecTraits, UnboundArrayToArrayCodec, UnboundArrayToArrayCodecTraits,
-    validate_chunk_element_indices, validate_chunk_subset,
+    ArrayToArrayCodecPartialEncodeTraits, ArrayToArrayCodecTraits, UnboundArrayToArrayCodec,
+    UnboundArrayToArrayCodecTraits, validate_chunk_element_indices, validate_chunk_subset,
 };
 pub use codec_traits::array_to_bytes::{
     ArrayToBytesCodec, ArrayToBytesCodecDecodeIntoExt, ArrayToBytesCodecDirectDecodeTraits,
-    ArrayToBytesCodecSubchunkingTraits, ArrayToBytesCodecTraits, UnboundArrayToBytesCodec,
-    UnboundArrayToBytesCodecTraits,
-};
-pub use codec_traits::bytes_partial_sync::{
-    SyncBytesPartialDecoder, SyncBytesPartialDecoderTraits, SyncBytesPartialEncoder,
-    SyncBytesPartialEncoderTraits,
+    ArrayToBytesCodecDirectDecoder, ArrayToBytesCodecSubchunkingTraits, ArrayToBytesCodecTraits,
+    UnboundArrayToBytesCodec, UnboundArrayToBytesCodecTraits,
 };
 pub use codec_traits::bytes_to_bytes::{
-    BytesToBytesCodec, BytesToBytesCodecDirectDecodeTraits, BytesToBytesCodecTraits,
+    BytesToBytesCodec, BytesToBytesCodecDirectDecodeTraits, BytesToBytesCodecTraits, SourceStep,
     copy_decoded_bytes_into, read_decoded_bytes_into,
 };
 pub use codec_traits::{CodecTraits, CodecTraitsV2, CodecTraitsV3};
-
-#[cfg(feature = "async")]
-pub use codec_traits::array_partial_async::{
-    AsyncArrayPartialDecoder, AsyncArrayPartialDecoderDecodeIntoExt,
-    AsyncArrayPartialDecoderDirectDecodeTraits, AsyncArrayPartialDecoderSubchunkingTraits,
-    AsyncArrayPartialDecoderTraits, AsyncArrayPartialEncoder, AsyncArrayPartialEncoderTraits,
-};
-#[cfg(feature = "async")]
-pub use codec_traits::bytes_partial_async::{
-    AsyncBytesPartialDecoder, AsyncBytesPartialDecoderTraits, AsyncBytesPartialEncoder,
-    AsyncBytesPartialEncoderTraits,
-};
-
 mod recommended_concurrency;
 pub use recommended_concurrency::RecommendedConcurrency;
 
@@ -89,15 +61,12 @@ pub use array_bytes::{
     decode_into_array_bytes_target_elements, update_array_bytes,
 };
 
-mod byte_interval_partial_decoder;
-pub use byte_interval_partial_decoder::ByteIntervalPartialDecoder;
-
 use derive_more::derive::Display;
 pub use options::{CodecMetadataOptions, CodecOptions};
 use thiserror::Error;
+pub use zarrs_byte_range as byte_range;
 use zarrs_byte_range::InvalidByteRangeError;
-use zarrs_metadata::{ArrayShape, ChunkShape, Configuration};
-use zarrs_storage::StorageError;
+use zarrs_metadata::{ArrayShape, Configuration};
 
 use std::sync::{Arc, LazyLock};
 
@@ -119,9 +88,10 @@ use zarrs_plugin::{
 ///
 /// # Output requirements
 ///
-/// A successful decode must initialize every element of the target, including all optional masks.
+/// A target may be uninitialised.
+/// Decoders that callers may trust to initialise every element of a target (including all optional masks) with valid mask bytes implement [`ArrayToBytesCodecDirectDecodeTraits`] or [`ArrayToArrayCodecDirectDecodeTraits`], whose safety contracts state the requirements.
+/// Decode with [`ArrayToBytesCodecDecodeIntoExt::decode_into`] or [`ArrayToArrayCodecDecodeIntoExt::decode_into`] to initialise a target with any codec.
 /// Mask bytes must use the representation defined by [`ArrayBytesMask`].
-/// Callers may rely on this contract to adopt decoded masks without checking them again.
 ///
 /// # Variable-sized data types
 ///
@@ -354,6 +324,14 @@ impl<'a> ArrayBytesTarget<'a> {
             .expect("reborrow is infallible")
     }
 
+    /// Set every byte of the data view and every optional mask view to zero.
+    pub(crate) fn fill_zero(&mut self) {
+        self.apply_in_place(&mut |view| {
+            view.fill_byte(0);
+            true
+        });
+    }
+
     /// Apply an in-place view transform to the data view and every optional mask view.
     fn apply_in_place(
         &mut self,
@@ -500,34 +478,6 @@ impl<'a> From<ArrayBytesFixedDisjointView<'a>> for ArrayBytesTarget<'a> {
     }
 }
 
-/// Describes the partial decoding capabilities of a codec.
-///
-/// The capability describes:
-/// - `partial_read`: Whether the codec can perform partial reading from its input.
-/// - `partial_decode`: Whether the codec supports partial decoding decoding, or it must decode the entire input.
-///
-/// If `partial_read` is false and `partial_decode` is true, input should be cached for optimal performance.
-/// If `partial_decode` is false, a cache should be inserted after this codec in a codec chain partial decoder.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PartialDecoderCapability {
-    /// Whether the codec can perform partial reading from its input.
-    /// If false, the codec needs to read all input data before decoding.
-    pub partial_read: bool,
-    /// Whether the codec supports partial decoding operations.
-    /// If false, the codec needs to decode the entire input.
-    pub partial_decode: bool,
-}
-
-/// Describes the partial encoding capabilities of a codec.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PartialEncoderCapability {
-    /// Whether the codec supports partial encoding operations.
-    ///
-    /// If this returns `true`, the codec can efficiently handle partial encoding operations if supported by the parent codec or storage handle.
-    /// If this returns `false`, partial encoding will fall back to a full decode and encode operation.
-    pub partial_encode: bool,
-}
-
 mod chunk_grid_mapped {
     use super::ChunkGrid;
 
@@ -539,7 +489,7 @@ mod chunk_grid_mapped {
         /// A chunk grid is resolvable for the whole array.
         Array(ChunkGrid),
         /// No global grid exists, but a grid is resolvable for each chunk via
-        /// [`SyncArrayPartialDecoderSubchunkingTraits::local_subchunk_grid`](crate::SyncArrayPartialDecoderSubchunkingTraits::local_subchunk_grid).
+        /// [`PreparedDecoder::local_subchunk_grids`](crate::plan::PreparedDecoder::local_subchunk_grids).
         ChunkLocal,
     }
 
@@ -1025,9 +975,6 @@ pub enum CodecError {
     /// An embedded checksum does not match the decoded value.
     #[error("the checksum is invalid")]
     InvalidChecksum,
-    /// A store error.
-    #[error(transparent)]
-    StorageError(#[from] StorageError),
     /// Unsupported data type.
     #[error("{}", format_unsupported_data_type(.0, .1))]
     UnsupportedDataType(DataType, String),
@@ -1170,4 +1117,14 @@ pub fn write_copy_of_slice<'a>(
 pub unsafe fn slice_assume_init_mut(bytes: &mut [std::mem::MaybeUninit<u8>]) -> &mut [u8] {
     // SAFETY: `MaybeUninit<u8>` has the same layout as `u8`, and the caller guarantees the bytes are initialised.
     unsafe { &mut *(std::ptr::from_mut(bytes) as *mut [u8]) }
+}
+
+#[cfg(all(test, target_pointer_width = "64"))]
+mod tests {
+    use super::CodecError;
+
+    #[test]
+    fn codec_error_size() {
+        assert!(size_of::<CodecError>() <= 56);
+    }
 }

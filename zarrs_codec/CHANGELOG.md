@@ -8,10 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- Name shared `Arc<dyn ...Traits>` codec and partial codec handles with type aliases such as `BytesToBytesCodec` and `SyncArrayPartialDecoder`
+- Name shared `Arc<dyn ...Traits>` codec handles with type aliases such as `BytesToBytesCodec` and `ArrayToBytesCodec`
 - Expose `CodecChain` and `CodecChainBound` from `zarrs_codec`, retaining the existing `zarrs` re-exports
-- Add `stream::BytePayload`, a single or vectored encoded byte payload
-- Add `plan` module (`Task`, `TaskStep`, `DeferredStep`, `Outcome`, `Reads`, `ReadIntent`, `StepHint`, `ComputeCtx`, `TaskValue`, `ByteSource`, `ByteSourceKind`, `ResolvedRange`, `DecodeRequest`, `PlanIndexer`, `TaskTarget`, `plan_decode_whole`) and `ArrayToBytesCodecTraits::plan_decode`
+- Add `CodecChainBound::{new, can_decode_whole_directly}`
+- Add `stream::BytePayload`, an encoded byte payload
+- Add `plan` module (`Task` with `map`/`and_then`/`deferred`/`read_with_size`/`size`/`exists`, `TaskStep`, `DeferredStep`, `Outcome` with `Write`, `Children`, `IndexedTasks`, `ChildStep`, `Join`, `JoinCollectFn`, `JoinThenFn`, `Reads` with `into_single`/`into_single_with_size`, `ReadIntent`, `ComputeCtx`, `TaskValue`, `ByteSource` with `missing`, `ByteSourceKind` with `Missing`, `RangeDecoder`, `ResolvedRange`, `SubdividedTarget` with `take_target`/`take_uninit`/`take_target_uninit`, `SlotInit`, `OwnedOutput` with `new`/`new_strided`/`into_array_bytes` (unwritten elements are zero or null), `OwnedFixedTarget`, `DecodeRequest`, `PlanIndexer`, `TaskTarget` with `Owned`, `ArrayToArrayDecodePlan`, `ArrayToArrayEncodePlan`, `MappedDecodeFn`, `place_decoded`, `plan_decode_whole`, `PreparedDecoder`, `PrepareDecode` with `map_prepared`/`into_outcome`, `SourceDecoder`, `DecodedDecoder`, `MissingDecoder`, `prepare_decode_default`, `WriteOp`, `PartialWriteMode` with `ReturnBytes` and `omit_empty`/`whole`/`erased`/`encoded`, `PartialEncodeState`, `PartialEncodeStateTraits`, `PartialEncodeRequest`, `decode_and_update`, `encode_or_erase`, `plan_elementwise_encode_request`, `plan_partial_encode_whole`), `SourceStep` (`Materialize`, `Strip`, `RangeDecode`), `BytesToBytesCodecTraits::source_step`, `ArrayToArrayCodecTraits::{supports_partial_decode, plan_decode_request, as_partial_encoder}`, `ArrayToArrayCodecPartialEncodeTraits`, `ArrayToBytesCodecTraits::{plan_decode, prepare_decode, supports_partial_decode, plan_partial_encode, supports_partial_encode}`
 - Add `read_decoded_bytes_into` for exact-length streaming decoding, stopping after the first extra decoded byte
 - Add the `unsafe` `BytesToBytesCodecDirectDecodeTraits` trait, `BytesToBytesCodecTraits::as_direct_decoder`, `BytesDecodeSource::decode_into`, `copy_decoded_bytes_into`, and the `unsafe` `ArrayBytesFixedDisjointView::as_mut_slice` for exact-length decoding into (possibly uninitialised) output views
 - Add `BytesDecodeInput` and `BytesDecodeSource` for single-use deferred decoding into array targets
@@ -33,6 +34,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Add `ArrayBytesTarget::{with_optional_mask,with_optional_masks,shape,subdivide,permuted_axes,reshaped,reborrow}` to build, subdivide, transform and reborrow targets without depending on their structure
   - `with_optional_mask(s)` return the new `WithOptionalMaskError`, which holds the target and mask(s) and converts to the new `IncompatibleOptionalMaskError` (`CodecError::IncompatibleOptionalMask`), unless each mask has one byte per element and addresses the same elements of its bytes as the data (the same shape, offset and strides)
 - Add `ArrayBytesTarget::check_data_type` to check the structure and element size of a target against a data type
+- Add `ArrayToArrayCodecTraits::preserves_fill_value` for bound codecs that exactly reproduce the outer fill value on decode.
 - Add `ArrayToArrayCodecTraits::as_direct_decoder`, the `unsafe` `ArrayToArrayCodecDirectDecodeTraits` trait, and the blanket-implemented `ArrayToArrayCodecDecodeIntoExt::decode_into`, which decodes into an output target (with `decode` and a copy for codecs without a direct decoder), and which a codec chain calls for the outermost array-to-array codec that cannot remap the target
   - `ArrayToArrayCodecDirectDecodeTraits::encoded_target` (default `None`) lets a codec that only reorders or relabels elements on decode express its decode as a transform of the output target, so a codec chain decodes the encoded representation directly into it
   - `ArrayToArrayCodecDirectDecodeTraits::decode_into_direct` defaults to `decode` and a checked copy, so such a codec need not implement it
@@ -57,18 +59,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking change.** Replace `CodecChain::create_metadatas` with `try_metadata`. It returns configuration errors and errors for codecs with a configuration but no Zarr V3 name.
 - **Breaking change.** Chunk and subchunk grids in codec APIs use the `ChunkGrid` alias for `Arc<dyn ChunkGridTraits>`. Pass an existing `Arc<ConcreteGrid>` directly or import `zarrs_chunk_grid::ChunkGridExt` to call `ChunkGrid::new(grid)`.
 - **Breaking**: `ArrayToBytesCodecTraits::decode_into` and `{Sync,Async}ArrayPartialDecoderTraits::partial_decode_into` move to the blanket-implemented `ArrayToBytesCodecDecodeIntoExt` and `{Sync,Async}ArrayPartialDecoderDecodeIntoExt` traits, which cannot be overridden and must be in scope to call them
+  - Return `Ok(ArrayToBytesCodecDirectDecoder)` from `ArrayToBytesCodecTraits::try_into_direct_decoder` to opt into targeted planned decoding. The default returns the owned codec in `Err` for fallback decoding.
   - To decode directly into (possibly uninitialised) targets, implement the `unsafe` `ArrayToBytesCodecDirectDecodeTraits::decode_into_direct` or `{Sync,Async}ArrayPartialDecoderDirectDecodeTraits::partial_decode_into_direct` and return `Some(self)` from the new `as_direct_decoder`; otherwise `decode_into` and `partial_decode_into` decode and copy
 - **Breaking**: Async codec and partial codec traits are `?Send` only on single-threaded wasm targets, rather than on every `wasm32` target
   - Implement them with `#[maybe_send_sync::async_trait]`, from a direct `maybe_send_sync` dependency with the `async_trait` feature
   - Replace the `async-trait` dependency with `maybe_send_sync`
 - **Breaking**: Prefix synchronous partial codec traits with `Sync` to match their `Async`-prefixed counterparts
   - Rename `{Array,Bytes}Partial{Decoder,Encoder}Traits` to `Sync*` and `ArrayPartialDecoderSubchunkingTraits` to `SyncArrayPartialDecoderSubchunkingTraits`
-- **Breaking**: Unify `ByteIntervalPartialDecoder` and `AsyncByteIntervalPartialDecoder` into a generic `ByteIntervalPartialDecoder<T: ?Sized>` supporting both sync and async partial decoding
 - **Breaking**: `ArrayBytes` and `ArrayBytesTarget` are non-exhaustive, so downstream matches require a wildcard arm
 - **Breaking**: `decode_into_array_bytes_target` takes the `&DataType` of the bytes, and checks the bytes and target against it before writing
 - **Breaking**: `update_array_bytes` takes `&DataType` instead of `DataTypeSize`, checking fixed, variable, and nested optional layouts against both the original bytes and update bytes
 - **Breaking**: Box `CodecError::CodecCreateError` to retain the error-size limits after `DataType` becomes an enum; conversion from `CodecCreateError` is retained
 - **Breaking**: `ArrayToBytesCodecDecodeIntoExt::decode_into` accepts `BytesDecodeInput`, resolving immediate or deferred encoded bytes without cloning them
+- **Breaking**: The `ArrayToBytesCodecDirectDecodeTraits` safety contract also covers planned and prepared decodes into targets (including through the prepared decoders of partial encode states), and `CodecChainBound` implements it, withholding targets from codecs that do not and copying their decoded values into the targets instead
 - **Breaking**: Pass `ComputeResources` after codec options on in-memory operations and `Resources` on storage-capable partial interfaces and factories; remove compute-target control and `chunk_concurrent_minimum` (including its getter, setter, and `with_` method) from `CodecOptions`
 - **Breaking**: Refactor `ArrayTo{Array,Bytes}CodecTraits` into codecs _bound_ to a data type and fill value and validated at array creation time
   - Add `ArrayCodecTraits::{as_any,data_type,fill_value}`, and `ArrayCodecTraits` no longer requires `CodecTraits`
@@ -128,6 +131,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Bump `zarrs_metadata` to 0.7.6, `itertools` to 0.15.0, and `unsafe_cell_slice` to 0.2.4
 
 ### Removed
+- **Breaking**: Remove the `zarrs_storage`, `futures`, and direct `rayon` dependencies and drop the `async` feature from `zarrs_codec` (now depending directly on `zarrs_byte_range`, `cowbytes`, and `maybe_send_sync`, and re-exporting `zarrs_byte_range` as `zarrs_codec::byte_range`)
+- **Breaking**: Move `Resources` into `zarrs` and default `ComputeResources` to `std::thread::available_parallelism()` instead of Rayon's thread count
+- **Breaking**: Remove `CodecError::StorageError` (storage I/O failures are separated from pure codec errors via `zarrs::array::codec::CodecIoError`)
+- **Breaking**: Move `{Sync,Async}{Array,Bytes}Partial{Decoder,Encoder}Traits` and their type aliases, `{Sync,Async}ArrayPartialDecoderSubchunkingTraits`, and `ArrayPartialDecoderNoSubchunkingTraits` (and their `(storage, key)` and in-memory implementations) into `zarrs`
+- **Breaking**: Remove partial decoder and encoder factory methods (`partial_decoder`, `async_partial_decoder`, `partial_encoder`, and `async_partial_encoder`) from `ArrayToArrayCodecTraits`, `ArrayToBytesCodecTraits`, and `BytesToBytesCodecTraits`, remove `CodecPartialDefault`, `PartialDecoderCapability`, `PartialEncoderCapability`, `CodecTraits::partial_decoder_capability`, `CodecTraits::partial_encoder_capability`, and `ByteIntervalPartialDecoder`
+  - Custom codecs now participate in partial decoding and encoding through `BytesToBytesCodecTraits::source_step`, `ArrayToArrayCodecTraits::{supports_partial_decode, plan_decode_request, as_partial_encoder}`, and `ArrayToBytesCodecTraits::{plan_decode, prepare_decode, supports_partial_decode, plan_partial_encode, supports_partial_encode}`
+  - Out-of-tree codecs that do not override these methods automatically fall back to whole-chunk decoding (`SourceStep::Materialize`, `ArrayToArrayDecodePlan::Whole`, `plan_decode_whole`, `prepare_decode_default`) and whole-chunk read-modify-write encoding (no `as_partial_encoder`, `plan_partial_encode_whole`)
 - **Breaking**: Remove `[Async]StoragePartial{Encoder,Decoder}`, use `(storage, key)` instead
 - **Breaking**: Remove `[Async]{Array,Bytes}PartialEncoderTraits::into_dyn_decoder()`
 - **Breaking**: Remove `ArrayTo{Array,Bytes}CodecTraits::with_codec_specific_options`, codecs read their options in `UnboundArrayTo{Array,Bytes}CodecTraits::with_context` instead
@@ -136,8 +146,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - Reject incompatible data type layouts when extracting array bytes with arbitrary indexers, and preserve optional layers in empty outputs from default partial decoders
-- `ByteIntervalPartialDecoder` no longer reads beyond its interval for a `ByteRange::FromStart(offset, None)` with a nonzero `offset`
-- `ByteIntervalPartialDecoder` returns `CodecError::InvalidByteRangeError` for a byte range outside of its interval, or an interval end that overflows, instead of panicking or reading bytes outside of its interval
 - `SyncBytesPartialDecoderTraits` for `Mutex<Option<Vec<u8>>>` returns `InvalidByteRangeError` instead of panicking on out-of-bounds suffix, offset, or overflowing byte ranges
 - `ArrayBytes::validate` rejects overflowing fixed byte lengths and optional masks of the wrong length, including expected mask counts greater than `usize::MAX`. `ArrayBytesMask::new` rejects mask values other than 0 or 1
 - `ArrayBytes::new_fill_value` returns an error if the element count or a required fill buffer exceeds platform limits
@@ -146,8 +154,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The default bytes-to-bytes partial encoder replaces the entire chunk, rather than leaving trailing bytes of the existing chunk if the re-encoded chunk is shorter
   - The existing chunk is also read once rather than once per stacked bytes-to-bytes codec
 - The default array-to-array and array-to-bytes partial encoders replace an existing chunk rather than erasing it first, so a failed encode or write leaves it intact
-- The default array-to-array partial decoder and encoder return the outer fill value for missing chunks and avoid erasing non-fill chunks whose encoded output matches the encoded fill value
-- `CodecChainBound::encode` and `decode_from` return an error instead of overflowing when the chunk element count exceeds `u64::MAX`
+- Planned partial decode and encode through `CodecChainBound` return the outer fill value for missing chunks and avoid erasing non-fill chunks whose encoded output matches the encoded fill value
+- `CodecChainBound::{encode, encode_from, finish_encode_from, decode_from}` return an error instead of overflowing or panicking when the chunk element count exceeds `u64::MAX`
 
 ## [0.2.1] - 2026-03-21
 

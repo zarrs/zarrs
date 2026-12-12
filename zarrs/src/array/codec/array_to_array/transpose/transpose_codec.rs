@@ -13,14 +13,12 @@ use crate::array::{
     ArrayBytes, ArrayIndices, ArraySubset, ChunkGrid, ChunkShape, DataType, FillValue,
 };
 use zarrs_codec::{
-    ArrayBytesTarget, ArrayCodecTraits, ArrayToArrayCodecTraits, ChunkGridDecoded,
-    ChunkGridDecodedRef, ChunkGridEncoded, ChunkGridEncodedRef, CodecCreateError, CodecError,
-    CodecMetadataOptions, CodecOptions, CodecSpecificOptions, CodecTraits, ComputeResources,
-    PartialDecoderCapability, PartialEncoderCapability, RecommendedConcurrency, Resources,
-    SyncArrayPartialDecoderTraits, SyncArrayPartialEncoderTraits, UnboundArrayToArrayCodecTraits,
+    ArrayBytesTarget, ArrayCodecTraits, ArrayToArrayCodecDirectDecodeTraits,
+    ArrayToArrayCodecTraits, ChunkGridDecoded, ChunkGridDecodedRef, ChunkGridEncoded,
+    ChunkGridEncodedRef, CodecCreateError, CodecError, CodecMetadataOptions, CodecOptions,
+    CodecSpecificOptions, CodecTraits, ComputeResources, RecommendedConcurrency,
+    UnboundArrayToArrayCodecTraits,
 };
-#[cfg(feature = "async")]
-use zarrs_codec::{AsyncArrayPartialDecoderTraits, AsyncArrayPartialEncoderTraits};
 use zarrs_metadata::Configuration;
 use zarrs_metadata_ext::codec::transpose::TransposeCodecConfigurationV1;
 
@@ -74,6 +72,32 @@ impl TransposeCodecBound {
         }
         Ok(())
     }
+
+    /// Return `true` if permuting an array of `shape` by `self.order` preserves element order.
+    fn order_is_identity(&self, shape: &[u64]) -> bool {
+        let mut prev = None;
+        for &axis in &self.order.0 {
+            if shape[axis] > 1 {
+                if let Some(p) = prev
+                    && axis < p
+                {
+                    return false;
+                }
+                prev = Some(axis);
+            }
+        }
+        true
+    }
+
+    fn non_zero_shape(shape: &[u64]) -> Result<ChunkShape, CodecError> {
+        shape
+            .iter()
+            .map(|&d| {
+                NonZeroU64::new(d)
+                    .ok_or_else(|| CodecError::Other("unexpected zero subset dim".to_string()))
+            })
+            .collect()
+    }
 }
 
 impl CodecTraits for TransposeCodec {
@@ -87,22 +111,8 @@ impl CodecTraits for TransposeCodec {
         });
         Ok(Some(configuration.into()))
     }
-
-    fn partial_decoder_capability(&self) -> PartialDecoderCapability {
-        PartialDecoderCapability {
-            partial_read: true,
-            partial_decode: true,
-        }
-    }
-
-    fn partial_encoder_capability(&self) -> PartialEncoderCapability {
-        PartialEncoderCapability {
-            partial_encode: true,
-        }
-    }
 }
 
-#[cfg_attr(feature = "async", maybe_send_sync::async_trait)]
 impl UnboundArrayToArrayCodecTraits for TransposeCodec {
     fn into_dyn(self: Arc<Self>) -> Arc<dyn UnboundArrayToArrayCodecTraits> {
         self as Arc<dyn UnboundArrayToArrayCodecTraits>
@@ -146,11 +156,7 @@ impl ArrayCodecTraits for TransposeCodecBound {
 
 impl zarrs_codec::ArrayToArrayCodecGeometryTraits for TransposeCodecBound {
     fn encoded_shape(&self, decoded_shape: &[NonZeroU64]) -> Result<ChunkShape, CodecError> {
-        if self.order.0.len() != decoded_shape.len() {
-            return Err(CodecError::Other(
-                "Length of transpose codec `order` does not match array dimensionality".to_string(),
-            ));
-        }
+        self.validate(decoded_shape)?;
         Ok(permute(decoded_shape, &self.order.0).expect("matching dimensionality"))
     }
 
@@ -245,14 +251,17 @@ impl zarrs_codec::ArrayToArrayCodecGeometryTraits for TransposeCodecBound {
     }
 }
 
-#[cfg_attr(feature = "async", maybe_send_sync::async_trait)]
 impl ArrayToArrayCodecTraits for TransposeCodecBound {
-    fn as_direct_decoder(&self) -> Option<&dyn zarrs_codec::ArrayToArrayCodecDirectDecodeTraits> {
-        Some(self)
-    }
-
     fn into_dyn(self: Arc<Self>) -> Arc<dyn ArrayToArrayCodecTraits> {
         self as Arc<dyn ArrayToArrayCodecTraits>
+    }
+
+    fn preserves_fill_value(&self) -> bool {
+        true
+    }
+
+    fn as_direct_decoder(&self) -> Option<&dyn ArrayToArrayCodecDirectDecodeTraits> {
+        Some(self)
     }
 
     fn encoded_data_type(&self) -> &DataType {
@@ -297,83 +306,76 @@ impl ArrayToArrayCodecTraits for TransposeCodecBound {
         )
     }
 
-    fn partial_decoder(
-        self: Arc<Self>,
-        input_handle: Arc<dyn SyncArrayPartialDecoderTraits>,
-        shape: &[NonZeroU64],
-        _options: &CodecOptions,
-        _resources: &Resources,
-    ) -> Result<Arc<dyn SyncArrayPartialDecoderTraits>, CodecError> {
-        Ok(Arc::new(
-            super::transpose_codec_partial::TransposeCodecPartial::new(
-                self.clone(),
-                input_handle,
-                shape,
-                &self.data_type,
-                self.order.0.clone(),
-            ),
-        ))
+    fn supports_partial_decode(&self) -> bool {
+        true
     }
 
-    fn partial_encoder(
-        self: Arc<Self>,
-        input_output_handle: Arc<dyn SyncArrayPartialEncoderTraits>,
+    fn plan_decode_request<'a>(
+        &self,
         shape: &[NonZeroU64],
-        _options: &CodecOptions,
-        _resources: &Resources,
-    ) -> Result<Arc<dyn SyncArrayPartialEncoderTraits>, CodecError> {
-        Ok(Arc::new(
-            super::transpose_codec_partial::TransposeCodecPartial::new(
-                self.clone(),
-                input_output_handle,
-                shape,
-                &self.data_type,
-                self.order.0.clone(),
-            ),
-        ))
+        request: zarrs_codec::plan::DecodeRequest<'a>,
+    ) -> Result<zarrs_codec::plan::ArrayToArrayDecodePlan<'a>, CodecError> {
+        use zarrs_codec::plan::{ArrayToArrayDecodePlan, DecodeRequest, PlanIndexer};
+
+        self.validate(shape)?;
+        request.indexer.validate(shape)?;
+
+        if let Some(subset) = request.indexer.as_array_subset() {
+            let transposed_subset = get_transposed_array_subset(&self.order.0, shape, subset)?;
+            let sub_shape = subset.shape();
+            if subset.is_empty() || self.order_is_identity(&sub_shape) {
+                return Ok(ArrayToArrayDecodePlan::PassThrough(DecodeRequest {
+                    indexer: PlanIndexer::Subset(transposed_subset),
+                    target: request.target,
+                }));
+            }
+            let mut target = request.target;
+            if let Some(target_num_elements) = target.num_elements() {
+                if target_num_elements != subset.num_elements() {
+                    return Err(zarrs_codec::InvalidNumberOfElementsError::new(
+                        target_num_elements,
+                        subset.num_elements(),
+                    )
+                    .into());
+                }
+                let permuted = target
+                    .with_target_mut(|t| {
+                        (t.shape() == sub_shape.as_ref() || t.reshape_in_place(sub_shape.as_ref()))
+                            && t.permute_axes_in_place(&self.order.0)
+                    })
+                    .unwrap_or(false);
+                if permuted {
+                    return Ok(ArrayToArrayDecodePlan::PassThrough(DecodeRequest {
+                        indexer: PlanIndexer::Subset(transposed_subset),
+                        target,
+                    }));
+                }
+            }
+            let decoded_shape = Self::non_zero_shape(&sub_shape)?;
+            Ok(ArrayToArrayDecodePlan::Subarray {
+                encoded_indexer: PlanIndexer::Subset(transposed_subset),
+                decoded_shape,
+                target,
+            })
+        } else {
+            let transposed =
+                super::get_transposed_indexer(&self.order.0, shape, request.indexer.as_indexer())?;
+            Ok(ArrayToArrayDecodePlan::PassThrough(DecodeRequest {
+                indexer: PlanIndexer::Shared(Arc::new(transposed)),
+                target: request.target,
+            }))
+        }
     }
 
-    #[cfg(feature = "async")]
-    async fn async_partial_decoder(
-        self: Arc<Self>,
-        input_handle: Arc<dyn AsyncArrayPartialDecoderTraits>,
-        shape: &[NonZeroU64],
-        _options: &CodecOptions,
-        _resources: &Resources,
-    ) -> Result<Arc<dyn AsyncArrayPartialDecoderTraits>, CodecError> {
-        Ok(Arc::new(
-            super::transpose_codec_partial::TransposeCodecPartial::new(
-                self.clone(),
-                input_handle,
-                shape,
-                &self.data_type,
-                self.order.0.clone(),
-            ),
-        ))
-    }
-
-    #[cfg(feature = "async")]
-    async fn async_partial_encoder(
-        self: Arc<Self>,
-        input_output_handle: Arc<dyn AsyncArrayPartialEncoderTraits>,
-        shape: &[NonZeroU64],
-        _options: &CodecOptions,
-        _resources: &Resources,
-    ) -> Result<Arc<dyn AsyncArrayPartialEncoderTraits>, CodecError> {
-        Ok(Arc::new(
-            super::transpose_codec_partial::TransposeCodecPartial::new(
-                self.clone(),
-                input_output_handle,
-                shape,
-                &self.data_type,
-                self.order.0.clone(),
-            ),
-        ))
+    fn as_partial_encoder(&self) -> Option<&dyn zarrs_codec::ArrayToArrayCodecPartialEncodeTraits> {
+        Some(self)
     }
 }
 
-// SAFETY: `encoded_target` permutes the axes of `target`, so it addresses exactly the same data and mask elements.
-unsafe impl zarrs_codec::ArrayToArrayCodecDirectDecodeTraits for TransposeCodecBound {
+// SAFETY: `decode_into_direct` is the default decode and checked copy.
+// `encoded_target` permutes the axes of the target, which addresses the same elements.
+// `plan_decode_request` carries the request target in a `PassThrough` plan (with its axes permuted, which addresses the same elements) or a `Subarray` plan.
+unsafe impl ArrayToArrayCodecDirectDecodeTraits for TransposeCodecBound {
     fn encoded_target<'t>(
         &self,
         decoded_shape: &[NonZeroU64],
@@ -384,6 +386,40 @@ unsafe impl zarrs_codec::ArrayToArrayCodecDirectDecodeTraits for TransposeCodecB
             return None;
         }
         target.permuted_axes(&self.order.0)
+    }
+}
+
+impl zarrs_codec::ArrayToArrayCodecPartialEncodeTraits for TransposeCodecBound {
+    fn plan_partial_encode_request<'a>(
+        &self,
+        shape: &[NonZeroU64],
+        indexer: zarrs_codec::plan::PlanIndexer<'a>,
+    ) -> Result<zarrs_codec::plan::ArrayToArrayEncodePlan<'a>, CodecError> {
+        use zarrs_codec::plan::{ArrayToArrayEncodePlan, PlanIndexer};
+
+        self.validate(shape)?;
+        indexer.validate(shape)?;
+
+        if let Some(subset) = indexer.as_array_subset() {
+            let transposed_subset = get_transposed_array_subset(&self.order.0, shape, subset)?;
+            let sub_shape = subset.shape();
+            if subset.is_empty() || self.order_is_identity(&sub_shape) {
+                return Ok(ArrayToArrayEncodePlan::PassThrough(PlanIndexer::Subset(
+                    transposed_subset,
+                )));
+            }
+            let fragment_shape = Self::non_zero_shape(&sub_shape)?;
+            Ok(ArrayToArrayEncodePlan::Transform {
+                encoded_indexer: PlanIndexer::Subset(transposed_subset),
+                fragment_shape,
+            })
+        } else {
+            let transposed =
+                super::get_transposed_indexer(&self.order.0, shape, indexer.as_indexer())?;
+            Ok(ArrayToArrayEncodePlan::PassThrough(PlanIndexer::Shared(
+                Arc::new(transposed),
+            )))
+        }
     }
 }
 

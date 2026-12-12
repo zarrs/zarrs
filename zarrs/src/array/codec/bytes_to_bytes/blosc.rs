@@ -35,7 +35,7 @@
 // NOTE: Zarr implementations MAY provide users an option to choose a shuffle mode automatically based on the typesize or other information, but MUST record in the metadata the mode that is chosen.
 // TODO: Need to validate blosc typesize matches element size and also that endianness is specified if typesize > 1
 mod blosc_codec;
-mod blosc_partial_decoder;
+mod blosc_range_decoder;
 
 #[cfg(not(target_arch = "wasm32"))]
 #[path = "blosc/blosc_via_blosc_src.rs"]
@@ -191,7 +191,6 @@ mod tests {
             serde_json::from_str(JSON_VALID2).unwrap();
         let codec = Arc::new(BloscCodec::new_with_configuration(&codec_configuration).unwrap());
 
-        let decoded_len = bytes.len();
         let encoded = codec
             .encode(
                 CowBytes::from(bytes),
@@ -199,6 +198,7 @@ mod tests {
                 &ComputeResources::default(),
             )
             .unwrap();
+        let encoded_len = encoded.len();
         let decoded_region = ArraySubset::new_with_ranges(&[0..2, 1..2, 0..1]);
         let input_handle = Arc::new(encoded);
         let partial_decoder = crate::array::codec::test_helpers::b2b_partial_decoder(
@@ -211,7 +211,7 @@ mod tests {
             &Resources::default(),
         )
         .unwrap();
-        assert_eq!(partial_decoder.size_held(), decoded_len);
+        assert_eq!(partial_decoder.size_held(), encoded_len);
         let decoded = partial_decoder
             .partial_decode(
                 &decoded_region,
@@ -253,14 +253,12 @@ mod tests {
                 &ComputeResources::default(),
             )
             .unwrap();
-        let partial_decoder = codec
-            .partial_decoder(
-                Arc::new(encoded),
-                &bytes_representation,
-                &CodecOptions::default(),
-                &Resources::default(),
-            )
-            .unwrap();
+        let source = zarrs_codec::plan::ByteSource::range_decoded(
+            encoded,
+            blosc_range_decoder::blosc_range_decoder(),
+            bytes_representation,
+        )
+        .unwrap();
         let decoded_regions = [
             ByteRange::FromStart(0, None),
             ByteRange::FromStart(4, Some(8)),
@@ -270,18 +268,16 @@ mod tests {
             ByteRange::FromStart(0, Some(0)),
             ByteRange::FromStart(8, Some(0)),
         ];
-        let decoded = partial_decoder
-            .partial_decode_many(
-                Box::new(decoded_regions.into_iter()),
-                &CodecOptions::default(),
-                &Resources::default(),
-            )
-            .unwrap()
-            .unwrap();
-        assert_eq!(decoded[0].as_slice(), &bytes);
-        assert_eq!(decoded[1].as_slice(), &bytes[4..12]);
-        assert_eq!(decoded[2].as_slice(), &bytes[1..7]);
-        assert_eq!(decoded[3].as_slice(), &bytes[16..]);
+        let zarrs_codec::plan::Reads::Present {
+            slices: decoded, ..
+        } = source.read_inline(&decoded_regions, false).unwrap()
+        else {
+            panic!("expected Present");
+        };
+        assert_eq!(decoded[0].as_ref(), &bytes);
+        assert_eq!(decoded[1].as_ref(), &bytes[4..12]);
+        assert_eq!(decoded[2].as_ref(), &bytes[1..7]);
+        assert_eq!(decoded[3].as_ref(), &bytes[16..]);
         assert!(decoded[4].is_empty());
         assert!(decoded[5].is_empty());
 
@@ -294,11 +290,7 @@ mod tests {
             ByteRange::FromStart(1, Some(u64::MAX)),
         ] {
             assert!(matches!(
-                partial_decoder.partial_decode(
-                    byte_range,
-                    &CodecOptions::default(),
-                    &Resources::default()
-                ),
+                source.read_inline(&[byte_range], false),
                 Err(CodecError::InvalidByteRangeError(_))
             ));
         }

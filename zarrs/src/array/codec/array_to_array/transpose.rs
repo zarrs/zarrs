@@ -63,7 +63,6 @@
 //! permutation when each concrete chunk grid is resolved.
 
 mod transpose_codec;
-mod transpose_codec_partial;
 
 use std::num::NonZeroU64;
 use std::sync::Arc;
@@ -188,7 +187,7 @@ fn get_transposed_indexer(
     order: &[usize],
     shape: &[NonZeroU64],
     indexer: &dyn Indexer,
-) -> Result<impl Indexer, CodecError> {
+) -> Result<impl Indexer + use<>, CodecError> {
     // Permuting an out-of-bounds index yields an index that is out-of-bounds of the permuted
     // shape, but it is reported in encoded coordinates. Validate here for a useful error.
     indexer.validate(bytemuck::must_cast_slice(shape))?;
@@ -481,6 +480,67 @@ mod tests {
         let decoded =
             apply_permutation(&encoded, &[3, 2], &order_decode, &data_type::string()).unwrap();
         assert_eq!(decoded, original);
+    }
+
+    #[test]
+    fn codec_transpose_plan_decode_into_owned_target() {
+        use crate::array::codec::{BytesCodec, CodecChain, driver};
+        use zarrs_codec::ArrayToBytesCodecTraits;
+        use zarrs_codec::plan::{ByteSource, DecodeRequest, OwnedOutput, PlanIndexer, TaskTarget};
+
+        let shape = [NonZeroU64::new(3).unwrap(), NonZeroU64::new(4).unwrap()];
+        let elements: Vec<u16> = (0..12).collect();
+        let chain = CodecChain::new(
+            vec![Arc::new(TransposeCodec::new(
+                TransposeOrder::new(&[1, 0]).unwrap(),
+            ))],
+            Arc::new(BytesCodec::default()),
+            vec![],
+        )
+        .with_context(
+            data_type::uint16(),
+            Some(FillValue::from(0u16)),
+            &CodecSpecificOptions::default(),
+        )
+        .unwrap();
+        let encoded = chain
+            .encode(
+                crate::array::transmute_to_bytes_vec(elements).into(),
+                &shape,
+                &CodecOptions::default(),
+                &ComputeResources::default(),
+            )
+            .unwrap();
+
+        // The transpose permutes the owned target in place before the bytes codec decodes into it.
+        let (owned, target) = OwnedOutput::new(&data_type::uint16(), &[2, 3])
+            .unwrap()
+            .unwrap();
+        let task = chain
+            .plan_decode(
+                ByteSource::memory(encoded),
+                &shape,
+                DecodeRequest {
+                    indexer: PlanIndexer::Subset(ArraySubset::new_with_ranges(&[0..2, 1..4])),
+                    target: TaskTarget::Owned(target),
+                },
+                &CodecOptions::default(),
+            )
+            .unwrap();
+        // The source is in memory, so the handle is never read.
+        let handle: Vec<u8> = Vec::new();
+        driver::drive(
+            task,
+            &handle,
+            &CodecOptions::default(),
+            &Resources::default(),
+        )
+        .unwrap();
+        let bytes = owned.into_array_bytes().unwrap();
+        assert_eq!(
+            crate::array::convert_from_bytes_slice::<u16>(&bytes.into_fixed().unwrap()),
+            [1, 2, 3, 5, 6, 7]
+        );
     }
 
     #[test]

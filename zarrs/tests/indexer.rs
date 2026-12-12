@@ -7,7 +7,9 @@ use std::sync::{Arc, Mutex};
 use zarrs::array::{ComputeResources, Resources};
 
 use itertools::Itertools;
-use zarrs::array::codec::{BytesCodec, ShardingCodecBuilder, SqueezeCodec, VlenCodec};
+use zarrs::array::codec::{
+    BytesCodec, ShardingCodecBuilder, SqueezeCodec, SyncBytesPartialEncoderTraits, VlenCodec,
+};
 #[cfg(feature = "transpose")]
 use zarrs::array::codec::{TransposeCodec, TransposeOrder};
 use zarrs::array::{
@@ -15,8 +17,7 @@ use zarrs::array::{
     IndexerError, data_type,
 };
 use zarrs_codec::{
-    ArrayToBytesCodecTraits, CodecOptions, CodecSpecificOptions, SyncBytesPartialDecoderTraits,
-    SyncBytesPartialEncoderTraits, UnboundArrayToBytesCodecTraits,
+    ArrayToBytesCodecTraits, CodecOptions, CodecSpecificOptions, UnboundArrayToBytesCodecTraits,
 };
 use zarrs_data_type::FillValue;
 
@@ -273,26 +274,28 @@ fn indexer_partial_decode_impl<T: ElementOwned>(
     );
 
     let partial_decoder = if _async {
-        bound_codec
-            .clone()
-            .async_partial_decoder(
+        Arc::new(
+            zarrs::array::PlannedArrayPartialDecoder::prepare_async(
+                bound_codec.clone(),
                 encoded_chunk.clone(),
                 shape,
                 &CodecOptions::default(),
                 &Resources::default(),
             )
             .await
-            .unwrap()
+            .unwrap(),
+        ) as zarrs::array::AsyncArrayPartialDecoder
     } else {
-        bound_codec
-            .clone()
-            .partial_decoder(
+        Arc::new(
+            zarrs::array::PlannedArrayPartialDecoder::prepare_sync(
+                bound_codec.clone(),
                 encoded_chunk,
                 shape,
                 &CodecOptions::default(),
                 &Resources::default(),
             )
-            .unwrap()
+            .unwrap(),
+        ) as zarrs::array::SyncArrayPartialDecoder
     };
 
     T::from_array_bytes(
@@ -340,22 +343,21 @@ fn indexer_partial_encode_impl<T: ElementOwned>(
 
     // TODO: Async partial encoder
     let output = Arc::new(Mutex::new(Some(encoded_chunk.to_vec())));
-    let partial_encoder = bound_codec
-        .clone()
-        .partial_encoder(
-            output.clone(),
-            shape,
-            &CodecOptions::default(),
-            &Resources::default(),
-        )
-        .unwrap();
+    let partial_encoder = zarrs::array::SyncPlannedArrayPartialEncoder::new(
+        bound_codec.clone(),
+        output.clone(),
+        shape,
+    );
+    use zarrs::array::{
+        SyncArrayPartialDecoderTraits, SyncArrayPartialEncoderTraits, SyncBytesPartialDecoderTraits,
+    };
     assert_eq!(
         partial_encoder.supports_partial_encode(),
-        codec.partial_encoder_capability().partial_encode && output.supports_partial_encode()
+        bound_codec.supports_partial_encode() && output.supports_partial_encode()
     );
     assert_eq!(
         partial_encoder.supports_partial_decode(),
-        codec.partial_decoder_capability().partial_decode && output.supports_partial_decode()
+        bound_codec.supports_partial_decode() && output.supports_partial_decode()
     );
 
     partial_encoder

@@ -22,21 +22,21 @@ use crate::array::array_bytes_internal::{
 #[ambisync]
 use crate::array::cache::{AsyncArrayCache, AsyncCachedArray, AsyncChunkCacheTraits};
 use crate::array::cache::{CachedArrayMeta, ChunkCacheTypeDecoded};
+use crate::array::codec::CodecIoError;
+#[ambisync]
+use crate::array::codec::{
+    AsyncArrayPartialDecoderDecodeIntoExt as _, AsyncArrayPartialDecoderDirectDecodeTraits,
+    AsyncArrayPartialDecoderSubchunkingTraits, AsyncArrayPartialDecoderTraits,
+};
 use crate::array::concurrency::split_resources;
 use crate::array::{
     ArrayBytes, ArrayError, ArrayIndices, ArrayShape, ArraySubset, ArraySubsetTraits, ChunkGrid,
-    CodecOptions, DataType, FillValue, Indexer,
+    CodecOptions, DataType, FillValue, Indexer, Resources,
 };
 use zarrs_codec::{
-    ArrayBytesTarget, CodecError, RecommendedConcurrency, Resources, copy_fill_value_into,
+    ArrayBytesTarget, CodecError, RecommendedConcurrency, copy_fill_value_into,
     decode_into_array_bytes_target,
 };
-#[ambisync]
-use zarrs_codec::{
-    AsyncArrayPartialDecoderDecodeIntoExt as _, AsyncArrayPartialDecoderDirectDecodeTraits,
-};
-#[ambisync]
-use zarrs_codec::{AsyncArrayPartialDecoderSubchunkingTraits, AsyncArrayPartialDecoderTraits};
 use zarrs_storage::{MaybeSend, MaybeSync, StorageError};
 
 /// A (synchronous or asynchronous) partial decoder `D` of a chunk, opened at most once and only if needed.
@@ -182,6 +182,11 @@ impl<'a> ChunkSubchunks<'a> {
     /// Return the cached value of a decoded subchunk, which is [`None`] if it is entirely the fill value.
     fn value(&self, bytes: ArrayBytes<'static>) -> ChunkCacheTypeDecoded {
         (!bytes.is_fill_value(self.fill_value)).then(|| Arc::new(bytes))
+    }
+
+    /// Return the cached value of an already-shared decoded subchunk, or [`None`] if it is entirely the fill value.
+    fn value_arc(&self, bytes: Arc<ArrayBytes<'static>>) -> ChunkCacheTypeDecoded {
+        (!bytes.is_fill_value(self.fill_value)).then_some(bytes)
     }
 
     /// Return `num_elements` elements of the fill value.
@@ -457,6 +462,25 @@ impl ChunkSubchunks<'_> {
             };
             return compose(&plan, std::slice::from_ref(&subchunk)).map(Some);
         }
+        self.async_assemble_many_with(subchunks, &plan, decoder, options, resources, compose)
+            .await
+    }
+
+    /// Retrieve multiple subchunks for `plan` using `decoder`, switching to concurrent retrieval after the first miss.
+    async fn async_assemble_many_with<S, F, #[async_only] Fut, R>(
+        &self,
+        subchunks: &S,
+        plan: &RegionPlan,
+        decoder: &LazyDecoder<dyn AsyncArrayPartialDecoderTraits, F>,
+        options: &CodecOptions,
+        resources: &Resources,
+        compose: impl FnOnce(&RegionPlan, &[RegionSubchunk]) -> Result<R, ArrayError> + MaybeSend,
+    ) -> Result<Option<R>, ArrayError>
+    where
+        S: AsyncChunkCacheTraits<Value = ChunkCacheTypeDecoded> + ?Sized,
+        F: Fn() -> Fut + MaybeSync,
+        Fut: AsyncOpenedPartialDecoder,
+    {
         let mut indices = plan.subchunks.indices().into_iter();
         let mut region_subchunks = Vec::with_capacity(plan.subchunks.num_elements_usize());
         // Retrieve subchunks in turn until a miss opens the chunk, so that it is opened once and not by a concurrent
@@ -488,7 +512,7 @@ impl ChunkSubchunks<'_> {
                 break;
             }
         }
-        compose(&plan, &region_subchunks).map(Some)
+        compose(plan, &region_subchunks).map(Some)
     }
 
     /// Retrieve the subchunks at `subchunk_indices` concurrently with an open `decoder`, appending them to
@@ -573,45 +597,74 @@ impl ChunkSubchunks<'_> {
             .map(|assembled| self.region_bytes(assembled, region.num_elements()))
             .transpose()
     }
+}
 
-    /// Decode the elements of the chunk selected by `indexer` from decoded subchunks into `output_target`, which has the
-    /// shape of the selection.
-    ///
-    /// Returns false if they cannot be addressed by subchunks.
-    async fn async_retrieve_indexer_into<S, F, #[async_only] Fut>(
+#[ambisync]
+impl<S, C> SubchunkCache<S, C>
+where
+    S: AsyncChunkCacheTraits<Value = ChunkCacheTypeDecoded> + ?Sized + 'static,
+    C: AsyncArrayCache,
+{
+    /// Retrieve the decoded subchunks overlapping `region`, serving single-subchunk misses directly
+    /// through `self.chunks` and opening a reusable partial decoder lazily only for multi-subchunk reads.
+    #[expect(clippy::too_many_arguments)]
+    async fn async_assemble_region<R>(
         &self,
-        subchunks: &S,
-        indexer: &dyn Indexer,
-        output_target: &mut ArrayBytesTarget<'_>,
-        decoder: &LazyDecoder<dyn AsyncArrayPartialDecoderTraits, F>,
+        chunk: &ChunkSubchunks<'_>,
+        array: &dyn AsyncCachedArray,
+        chunk_indices: &[u64],
+        region: &ArraySubset,
         options: &CodecOptions,
         resources: &Resources,
-    ) -> Result<bool, ArrayError>
-    where
-        S: AsyncChunkCacheTraits<Value = ChunkCacheTypeDecoded> + ?Sized,
-        F: Fn() -> Fut + MaybeSync,
-        Fut: AsyncOpenedPartialDecoder,
-    {
-        let Some(region) = self.indexer_region(indexer)? else {
-            return Ok(false);
+        compose: impl FnOnce(&RegionPlan, &[RegionSubchunk]) -> Result<R, ArrayError> + MaybeSend,
+    ) -> Result<Option<R>, ArrayError> {
+        let Some(plan) = chunk.plan(region)? else {
+            return Ok(None);
         };
-        // An empty selection has nothing to decode, and the chunk cache need not open the chunk
-        if region.is_empty() {
-            return Ok(true);
+        if plan.subchunks.num_elements_usize() == 1 {
+            let subchunk_indices: ArrayIndices = plan.subchunks.start().into();
+            let Some(subchunk_subset) = chunk.subchunk_subset(&subchunk_indices)? else {
+                return Ok(None);
+            };
+            let decode = async || -> Result<ChunkCacheTypeDecoded, ArrayError> {
+                let local_subset = chunk.local_subset(&subchunk_subset)?;
+                let bytes = self
+                    .chunks
+                    .async_cached_partial_chunk_bytes(
+                        array,
+                        chunk_indices,
+                        &local_subset,
+                        options,
+                        resources,
+                    )
+                    .await?;
+                Ok(chunk.value_arc(bytes))
+            };
+            let value = self
+                .subchunks
+                .try_get_or_insert_with(
+                    subchunk_indices,
+                    ambisync::alt!(sync => &mut &decode, async => std::pin::pin!(decode())),
+                )
+                .await
+                .map_err(cache_error)?;
+            let subchunk = (subchunk_subset, value);
+            return compose(&plan, std::slice::from_ref(&subchunk)).map(Some);
         }
-        Ok(self
-            .async_assemble_with(
-                subchunks,
-                &region,
-                decoder,
+        let decoder = LazyDecoder::new(|| {
+            self.chunks
+                .async_cached_partial_decoder(array, chunk_indices, options, resources)
+        });
+        chunk
+            .async_assemble_many_with(
+                &*self.subchunks,
+                &plan,
+                &decoder,
                 options,
                 resources,
-                |plan, region_subchunks| {
-                    self.compose_into(&plan.array_region, region_subchunks, output_target)
-                },
+                compose,
             )
-            .await?
-            .is_some())
+            .await
     }
 }
 
@@ -682,13 +735,17 @@ where
         resources: &Resources,
     ) -> Result<Arc<ArrayBytes<'static>>, ArrayError> {
         let chunk = ChunkSubchunks::new(array, self.level, chunk_indices)?;
-        let decoder = LazyDecoder::new(|| {
-            self.chunks
-                .async_cached_partial_decoder(array, chunk_indices, options, resources)
-        });
         let whole_chunk = chunk.whole_chunk();
-        match chunk
-            .async_assemble(&*self.subchunks, &whole_chunk, &decoder, options, resources)
+        match self
+            .async_assemble_region(
+                &chunk,
+                array,
+                chunk_indices,
+                &whole_chunk,
+                options,
+                resources,
+                |plan, region_subchunks| chunk.compose(plan, region_subchunks),
+            )
             .await?
         {
             // A chunk of only fill subchunks is the fill value whether or not it is stored
@@ -710,20 +767,29 @@ where
         resources: &Resources,
     ) -> Result<Arc<ArrayBytes<'static>>, ArrayError> {
         let chunk = ChunkSubchunks::new(array, self.level, chunk_indices)?;
-        let decoder = LazyDecoder::new(|| {
-            self.chunks
-                .async_cached_partial_decoder(array, chunk_indices, options, resources)
-        });
-        if let Some(bytes) = chunk
-            .async_retrieve_indexer(&*self.subchunks, indexer, &decoder, options, resources)
-            .await?
-        {
-            Ok(bytes)
-        } else {
-            self.chunks
-                .async_cached_partial_chunk_bytes(array, chunk_indices, indexer, options, resources)
-                .await
+        if let Some(region) = chunk.indexer_region(indexer)? {
+            // An empty selection needs no subchunks, and the chunk cache need not open the chunk
+            if region.is_empty() {
+                return chunk.fill(0);
+            }
+            if let Some(assembled) = self
+                .async_assemble_region(
+                    &chunk,
+                    array,
+                    chunk_indices,
+                    &region,
+                    options,
+                    resources,
+                    |plan, region_subchunks| chunk.compose(plan, region_subchunks),
+                )
+                .await?
+            {
+                return chunk.region_bytes(assembled, region.num_elements());
+            }
         }
+        self.chunks
+            .async_cached_partial_chunk_bytes(array, chunk_indices, indexer, options, resources)
+            .await
     }
 
     async fn async_cached_partial_chunk_into(
@@ -746,34 +812,39 @@ where
                 .map_err(ArrayError::CodecError);
         }
         let chunk = ChunkSubchunks::new(array, self.level, chunk_indices)?;
-        let decoder = LazyDecoder::new(|| {
-            self.chunks
-                .async_cached_partial_decoder(array, chunk_indices, options, resources)
-        });
-        if chunk
-            .async_retrieve_indexer_into(
-                &*self.subchunks,
+        if let Some(region) = chunk.indexer_region(indexer)? {
+            // An empty selection has nothing to decode, and the chunk cache need not open the chunk
+            if region.is_empty() {
+                return Ok(());
+            }
+            if self
+                .async_assemble_region(
+                    &chunk,
+                    array,
+                    chunk_indices,
+                    &region,
+                    options,
+                    resources,
+                    |plan, region_subchunks| {
+                        chunk.compose_into(&plan.array_region, region_subchunks, output_target)
+                    },
+                )
+                .await?
+                .is_some()
+            {
+                return Ok(());
+            }
+        }
+        self.chunks
+            .async_cached_partial_chunk_into(
+                array,
+                chunk_indices,
                 indexer,
                 output_target,
-                &decoder,
                 options,
                 resources,
             )
-            .await?
-        {
-            Ok(())
-        } else {
-            self.chunks
-                .async_cached_partial_chunk_into(
-                    array,
-                    chunk_indices,
-                    indexer,
-                    output_target,
-                    options,
-                    resources,
-                )
-                .await
-        }
+            .await
     }
 
     async fn async_invalidate_cached_all(&self, array: &dyn CachedArrayMeta) {
@@ -815,15 +886,15 @@ fn remaining_resources(num_subchunks: usize, resources: &Resources) -> (usize, R
     (concurrent_limit.max(1), resources)
 }
 
-/// Convert an [`ArrayError`] of a partial decoder operation to a [`CodecError`].
+/// Convert an [`ArrayError`] of a partial decoder operation to a [`CodecIoError`].
 ///
 /// Errors other than codec and storage errors are reported by their message.
 #[allow(clippy::wildcard_enum_match_arm)]
-fn codec_error(error: ArrayError) -> CodecError {
+fn codec_io_error(error: ArrayError) -> CodecIoError {
     match error {
-        ArrayError::CodecError(error) => error,
-        ArrayError::StorageError(error) => CodecError::StorageError(error),
-        error => CodecError::Other(error.to_string()),
+        ArrayError::CodecError(error) => CodecIoError::Codec(error),
+        ArrayError::StorageError(error) => CodecIoError::Storage(error),
+        error => CodecIoError::Codec(CodecError::Other(error.to_string())),
     }
 }
 
@@ -876,7 +947,7 @@ where
         &self,
         options: &CodecOptions,
         resources: &Resources,
-    ) -> Result<Vec<Option<ChunkGrid>>, CodecError> {
+    ) -> Result<Vec<Option<ChunkGrid>>, CodecIoError> {
         self.inner.local_subchunk_grids(options, resources).await
     }
 }
@@ -904,13 +975,13 @@ where
         indexer: &dyn Indexer,
         options: &CodecOptions,
         resources: &Resources,
-    ) -> Result<ArrayBytes<'a>, CodecError> {
+    ) -> Result<ArrayBytes<'a>, CodecIoError> {
         let decoder = LazyDecoder::new(|| async { Ok(Arc::clone(&self.inner)) });
         match self
             .chunk()
             .async_retrieve_indexer(&*self.subchunks, indexer, &decoder, options, resources)
             .await
-            .map_err(codec_error)?
+            .map_err(codec_io_error)?
         {
             Some(bytes) => Ok(Arc::unwrap_or_clone(bytes)),
             None => self.inner.partial_decode(indexer, options, resources).await,
@@ -926,8 +997,8 @@ where
     }
 }
 
-// SAFETY: The cache copies the complete selection or fill; delegated reads use checked decoder dispatch.
 #[ambisync(async(flavor = async_trait(path = maybe_send_sync::async_trait)))]
+// SAFETY: the target is written by `decode_into_array_bytes_target`, which initialises every element of the target on success, or by the inner partial decoder through `AsyncArrayPartialDecoderDecodeIntoExt::partial_decode_into`.
 unsafe impl<S> AsyncArrayPartialDecoderDirectDecodeTraits
     for SubchunkCachePartialDecoder<S, dyn AsyncArrayPartialDecoderTraits>
 where
@@ -939,15 +1010,19 @@ where
         output_target: &mut ArrayBytesTarget<'_>,
         options: &CodecOptions,
         resources: &Resources,
-    ) -> Result<(), CodecError> {
+    ) -> Result<(), CodecIoError> {
         let decoder = LazyDecoder::new(|| async { Ok(Arc::clone(&self.inner)) });
         match self
             .chunk()
             .async_retrieve_indexer(&*self.subchunks, indexer, &decoder, options, resources)
             .await
-            .map_err(codec_error)?
+            .map_err(codec_io_error)?
         {
-            Some(bytes) => decode_into_array_bytes_target(self.data_type(), &bytes, output_target),
+            Some(bytes) => Ok(decode_into_array_bytes_target(
+                self.data_type(),
+                &bytes,
+                output_target,
+            )?),
             None => {
                 self.inner
                     .partial_decode_into(indexer, output_target, options, resources)

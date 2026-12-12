@@ -7,14 +7,12 @@ use zarrs_plugin::ZarrVersion;
 use crate::array::chunk_grid::{ChunkEdgeLengths, RectilinearChunkGrid};
 use crate::array::{ArrayIndices, ArraySubset, ChunkGrid, ChunkShape, DataType, FillValue};
 use zarrs_codec::{
-    ArrayBytes, ArrayBytesTarget, ArrayCodecTraits, ArrayToArrayCodecTraits, ChunkGridDecoded,
-    ChunkGridDecodedRef, ChunkGridEncoded, ChunkGridEncodedRef, CodecCreateError, CodecError,
-    CodecMetadataOptions, CodecOptions, CodecSpecificOptions, CodecTraits, ComputeResources,
-    PartialDecoderCapability, PartialEncoderCapability, RecommendedConcurrency, Resources,
-    SyncArrayPartialDecoderTraits, SyncArrayPartialEncoderTraits, UnboundArrayToArrayCodecTraits,
+    ArrayBytes, ArrayBytesTarget, ArrayCodecTraits, ArrayToArrayCodecDirectDecodeTraits,
+    ArrayToArrayCodecTraits, ChunkGridDecoded, ChunkGridDecodedRef, ChunkGridEncoded,
+    ChunkGridEncodedRef, CodecCreateError, CodecError, CodecMetadataOptions, CodecOptions,
+    CodecSpecificOptions, CodecTraits, ComputeResources, RecommendedConcurrency,
+    UnboundArrayToArrayCodecTraits,
 };
-#[cfg(feature = "async")]
-use zarrs_codec::{AsyncArrayPartialDecoderTraits, AsyncArrayPartialEncoderTraits};
 use zarrs_metadata::Configuration;
 use zarrs_metadata_ext::codec::squeeze::{SqueezeCodecConfiguration, SqueezeCodecConfigurationV0};
 
@@ -87,22 +85,8 @@ impl CodecTraits for SqueezeCodec {
         let configuration = SqueezeCodecConfiguration::V0(SqueezeCodecConfigurationV0 {});
         Ok(Some(configuration.into()))
     }
-
-    fn partial_decoder_capability(&self) -> PartialDecoderCapability {
-        PartialDecoderCapability {
-            partial_read: true,
-            partial_decode: true,
-        }
-    }
-
-    fn partial_encoder_capability(&self) -> PartialEncoderCapability {
-        PartialEncoderCapability {
-            partial_encode: true,
-        }
-    }
 }
 
-#[cfg_attr(feature = "async", maybe_send_sync::async_trait)]
 impl UnboundArrayToArrayCodecTraits for SqueezeCodec {
     fn into_dyn(self: Arc<Self>) -> Arc<dyn UnboundArrayToArrayCodecTraits> {
         self as Arc<dyn UnboundArrayToArrayCodecTraits>
@@ -275,14 +259,17 @@ impl zarrs_codec::ArrayToArrayCodecGeometryTraits for SqueezeCodecBound {
     }
 }
 
-#[cfg_attr(feature = "async", maybe_send_sync::async_trait)]
 impl ArrayToArrayCodecTraits for SqueezeCodecBound {
-    fn as_direct_decoder(&self) -> Option<&dyn zarrs_codec::ArrayToArrayCodecDirectDecodeTraits> {
-        Some(self)
-    }
-
     fn into_dyn(self: Arc<Self>) -> Arc<dyn ArrayToArrayCodecTraits> {
         self as Arc<dyn ArrayToArrayCodecTraits>
+    }
+
+    fn preserves_fill_value(&self) -> bool {
+        true
+    }
+
+    fn as_direct_decoder(&self) -> Option<&dyn ArrayToArrayCodecDirectDecodeTraits> {
+        Some(self)
     }
 
     fn encoded_data_type(&self) -> &DataType {
@@ -313,79 +300,41 @@ impl ArrayToArrayCodecTraits for SqueezeCodecBound {
         Ok(bytes)
     }
 
-    fn partial_decoder(
-        self: Arc<Self>,
-        input_handle: Arc<dyn SyncArrayPartialDecoderTraits>,
-        shape: &[NonZeroU64],
-        _options: &CodecOptions,
-        _resources: &Resources,
-    ) -> Result<Arc<dyn SyncArrayPartialDecoderTraits>, CodecError> {
-        Ok(Arc::new(
-            super::squeeze_codec_partial::SqueezeCodecPartial::new(
-                self.clone(),
-                input_handle,
-                shape,
-                &self.data_type,
-            ),
-        ))
+    fn supports_partial_decode(&self) -> bool {
+        true
     }
 
-    fn partial_encoder(
-        self: Arc<Self>,
-        input_output_handle: Arc<dyn SyncArrayPartialEncoderTraits>,
+    fn plan_decode_request<'a>(
+        &self,
         shape: &[NonZeroU64],
-        _options: &CodecOptions,
-        _resources: &Resources,
-    ) -> Result<Arc<dyn SyncArrayPartialEncoderTraits>, CodecError> {
-        Ok(Arc::new(
-            super::squeeze_codec_partial::SqueezeCodecPartial::new(
-                self.clone(),
-                input_output_handle,
-                shape,
-                &self.data_type,
-            ),
-        ))
+        mut request: zarrs_codec::plan::DecodeRequest<'a>,
+    ) -> Result<zarrs_codec::plan::ArrayToArrayDecodePlan<'a>, CodecError> {
+        use zarrs_codec::plan::{ArrayToArrayDecodePlan, DecodeRequest, PlanIndexer};
+
+        if let Some(subset) = request.indexer.as_array_subset() {
+            let squeezed = super::get_squeezed_array_subset(subset, shape)?;
+            let _ = request.target.reshape_in_place(squeezed.shape());
+            Ok(ArrayToArrayDecodePlan::PassThrough(DecodeRequest {
+                indexer: PlanIndexer::Subset(squeezed),
+                target: request.target,
+            }))
+        } else {
+            let squeezed = super::get_squeezed_indexer(request.indexer.as_indexer(), shape)?;
+            Ok(ArrayToArrayDecodePlan::PassThrough(DecodeRequest {
+                indexer: PlanIndexer::Shared(Arc::new(squeezed)),
+                target: request.target,
+            }))
+        }
     }
 
-    #[cfg(feature = "async")]
-    async fn async_partial_decoder(
-        self: Arc<Self>,
-        input_handle: Arc<dyn AsyncArrayPartialDecoderTraits>,
-        shape: &[NonZeroU64],
-        _options: &CodecOptions,
-        _resources: &Resources,
-    ) -> Result<Arc<dyn AsyncArrayPartialDecoderTraits>, CodecError> {
-        Ok(Arc::new(
-            super::squeeze_codec_partial::SqueezeCodecPartial::new(
-                self.clone(),
-                input_handle,
-                shape,
-                &self.data_type,
-            ),
-        ))
-    }
-
-    #[cfg(feature = "async")]
-    async fn async_partial_encoder(
-        self: Arc<Self>,
-        input_output_handle: Arc<dyn AsyncArrayPartialEncoderTraits>,
-        shape: &[NonZeroU64],
-        _options: &CodecOptions,
-        _resources: &Resources,
-    ) -> Result<Arc<dyn AsyncArrayPartialEncoderTraits>, CodecError> {
-        Ok(Arc::new(
-            super::squeeze_codec_partial::SqueezeCodecPartial::new(
-                self.clone(),
-                input_output_handle,
-                shape,
-                &self.data_type,
-            ),
-        ))
+    fn as_partial_encoder(&self) -> Option<&dyn zarrs_codec::ArrayToArrayCodecPartialEncodeTraits> {
+        Some(self)
     }
 }
 
-// SAFETY: `encoded_target` reshapes `target`, so it addresses exactly the same data and mask elements.
-unsafe impl zarrs_codec::ArrayToArrayCodecDirectDecodeTraits for SqueezeCodecBound {
+// SAFETY: `decode_into_direct` is the default decode and checked copy.
+// `encoded_target` and `plan_decode_request` reshape the target, which addresses the same elements, and the plan is a `PassThrough` plan that carries it.
+unsafe impl ArrayToArrayCodecDirectDecodeTraits for SqueezeCodecBound {
     fn encoded_target<'t>(
         &self,
         decoded_shape: &[NonZeroU64],
@@ -398,6 +347,28 @@ unsafe impl zarrs_codec::ArrayToArrayCodecDirectDecodeTraits for SqueezeCodecBou
             1,
         );
         target.reshaped(&encoded_shape)
+    }
+}
+
+impl zarrs_codec::ArrayToArrayCodecPartialEncodeTraits for SqueezeCodecBound {
+    fn plan_partial_encode_request<'a>(
+        &self,
+        shape: &[NonZeroU64],
+        indexer: zarrs_codec::plan::PlanIndexer<'a>,
+    ) -> Result<zarrs_codec::plan::ArrayToArrayEncodePlan<'a>, CodecError> {
+        use zarrs_codec::plan::{ArrayToArrayEncodePlan, PlanIndexer};
+
+        if let Some(subset) = indexer.as_array_subset() {
+            let squeezed = super::get_squeezed_array_subset(subset, shape)?;
+            Ok(ArrayToArrayEncodePlan::PassThrough(PlanIndexer::Subset(
+                squeezed,
+            )))
+        } else {
+            let squeezed = super::get_squeezed_indexer(indexer.as_indexer(), shape)?;
+            Ok(ArrayToArrayEncodePlan::PassThrough(PlanIndexer::Shared(
+                Arc::new(squeezed),
+            )))
+        }
     }
 }
 

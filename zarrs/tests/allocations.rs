@@ -444,7 +444,8 @@ fn sharding_decode_borrowed_shard() {
                 CowBytes::Borrowed(&encoded),
                 &shape,
                 &CodecOptions::default(),
-                &ComputeResources::default().with_compute_target(1),
+                // `ComputeResources::default` queries the host parallelism, which allocates
+                &ComputeResources::new(1),
             )
             .unwrap()
             .into_owned()
@@ -812,10 +813,10 @@ fn collection_indexer() {
 #[cfg(feature = "async")]
 #[test]
 fn collection_async_partial_decode() {
+    use zarrs::array::codec::AsyncBytesPartialDecoderTraits;
     use zarrs::storage::byte_range::ByteRange;
     use zarrs::storage::store::MemoryStore;
     use zarrs::storage::{AsyncWritableStorageTraits, StoreKey};
-    use zarrs_codec::AsyncBytesPartialDecoderTraits;
 
     let store = MemoryStore::new();
     let key = StoreKey::new("data").unwrap();

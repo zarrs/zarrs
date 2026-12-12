@@ -4,15 +4,14 @@ use std::sync::Arc;
 
 use serial_test::serial;
 use zarrs::array::{
-    Array, ArrayBuilder, BytesRepresentation, ComputeResources, CowBytes, data_type,
+    Array, ArrayBuilder, BytesRepresentation, ComputeResources, CowBytes, Resources, data_type,
 };
 use zarrs::metadata::Configuration;
 use zarrs::metadata::v3::MetadataV3;
 use zarrs::storage::store::MemoryStore;
 use zarrs_codec::{
     BytesToBytesCodecTraits, Codec, CodecCreateError, CodecError, CodecMetadataOptions,
-    CodecOptions, CodecTraits, PartialDecoderCapability, PartialEncoderCapability,
-    RecommendedConcurrency, Resources, register_codec_v3, unregister_codec_v3,
+    CodecOptions, CodecTraits, RecommendedConcurrency, register_codec_v3, unregister_codec_v3,
 };
 use zarrs_plugin::{RuntimePlugin, ZarrVersion};
 
@@ -30,22 +29,8 @@ impl CodecTraits for TestPassthroughCodec {
     ) -> Result<Option<Configuration>, CodecCreateError> {
         Ok(Some(Configuration::default()))
     }
-
-    fn partial_decoder_capability(&self) -> PartialDecoderCapability {
-        PartialDecoderCapability {
-            partial_read: false,
-            partial_decode: false,
-        }
-    }
-
-    fn partial_encoder_capability(&self) -> PartialEncoderCapability {
-        PartialEncoderCapability {
-            partial_encode: false,
-        }
-    }
 }
 
-#[cfg_attr(feature = "async", maybe_send_sync::async_trait)]
 impl BytesToBytesCodecTraits for TestPassthroughCodec {
     fn into_dyn(self: Arc<Self>) -> Arc<dyn BytesToBytesCodecTraits> {
         self as Arc<dyn BytesToBytesCodecTraits>

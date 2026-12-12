@@ -1,15 +1,15 @@
 use std::any::Any;
 use std::sync::Arc;
 
-use zarrs_byte_range::{ByteRange, extract_byte_ranges};
 use zarrs_plugin::{MaybeSend, MaybeSync};
-use zarrs_storage::byte_range::ByteRangeIterator;
+use zarrs_storage::byte_range::{ByteRange, ByteRangeIterator, extract_byte_ranges};
 use zarrs_storage::{
     AsyncReadableStorageTraits, AsyncReadableWritableStorageTraits, OffsetBytesIterator,
     StorageError, StoreKey,
 };
 
-use crate::{CodecError, CodecOptions, CowBytes, Resources};
+use crate::array::Resources;
+use zarrs_codec::{CodecOptions, CowBytes};
 
 /// A shared asynchronous partial bytes decoder.
 pub type AsyncBytesPartialDecoder = Arc<dyn AsyncBytesPartialDecoderTraits>;
@@ -23,6 +23,20 @@ pub trait AsyncBytesPartialDecoderTraits: Any + MaybeSend + MaybeSync {
     /// Returns [`StorageError`] if a storage operation fails.
     async fn exists(&self) -> Result<bool, StorageError>;
 
+    /// Returns the total size in bytes of the chunk, or [`None`] if it does not exist.
+    ///
+    /// # Errors
+    /// Returns [`StorageError`] if a storage operation fails or size queries are unsupported.
+    async fn size(&self) -> Result<Option<u64>, StorageError> {
+        if self.exists().await? {
+            Err(StorageError::Unsupported(
+                "size queries are not supported by this bytes partial decoder".to_string(),
+            ))
+        } else {
+            Ok(None)
+        }
+    }
+
     /// Returns the size of chunk bytes held by the partial decoder.
     ///
     /// Intended for use by size-constrained partial decoder caches.
@@ -33,13 +47,13 @@ pub trait AsyncBytesPartialDecoderTraits: Any + MaybeSend + MaybeSync {
     /// Returns [`None`] if partial decoding of the input handle returns [`None`].
     ///
     /// # Errors
-    /// Returns [`CodecError`] if a codec fails or the byte range is invalid.
+    /// Returns [`StorageError`] if a storage operation fails or the byte range is invalid.
     async fn partial_decode<'a>(
         &'a self,
         decoded_region: ByteRange,
         options: &CodecOptions,
         resources: &Resources,
-    ) -> Result<Option<CowBytes<'a>>, CodecError> {
+    ) -> Result<Option<CowBytes<'a>>, StorageError> {
         Ok(self
             .partial_decode_many(Box::new([decoded_region].into_iter()), options, resources)
             .await?
@@ -51,25 +65,25 @@ pub trait AsyncBytesPartialDecoderTraits: Any + MaybeSend + MaybeSync {
     /// Returns [`None`] if partial decoding of the input handle returns [`None`].
     ///
     /// # Errors
-    /// Returns [`CodecError`] if a codec fails or a byte range is invalid.
+    /// Returns [`StorageError`] if a storage operation fails or a byte range is invalid.
     async fn partial_decode_many<'a>(
         &'a self,
         decoded_regions: ByteRangeIterator<'a>,
         options: &CodecOptions,
         resources: &Resources,
-    ) -> Result<Option<Vec<CowBytes<'a>>>, CodecError>;
+    ) -> Result<Option<Vec<CowBytes<'a>>>, StorageError>;
 
     /// Decode all bytes.
     ///
     /// Returns [`None`] if partial decoding of the input handle returns [`None`].
     ///
     /// # Errors
-    /// Returns [`CodecError`] if a codec fails.
+    /// Returns [`StorageError`] if a storage operation fails.
     async fn decode<'a>(
         &'a self,
         options: &CodecOptions,
         resources: &Resources,
-    ) -> Result<Option<CowBytes<'a>>, CodecError> {
+    ) -> Result<Option<CowBytes<'a>>, StorageError> {
         self.partial_decode(ByteRange::FromStart(0, None), options, resources)
             .await
     }
@@ -84,7 +98,7 @@ pub trait AsyncBytesPartialDecoderTraits: Any + MaybeSend + MaybeSync {
 /// A shared asynchronous partial bytes encoder.
 pub type AsyncBytesPartialEncoder = Arc<dyn AsyncBytesPartialEncoderTraits>;
 
-/// Asynhronous partial bytes encoder traits.
+/// Asynchronous partial bytes encoder traits.
 #[maybe_send_sync::async_trait]
 pub trait AsyncBytesPartialEncoderTraits:
     AsyncBytesPartialDecoderTraits + Any + MaybeSend + MaybeSync
@@ -92,33 +106,33 @@ pub trait AsyncBytesPartialEncoderTraits:
     /// Erase the chunk.
     ///
     /// # Errors
-    /// Returns an error if there is an underlying store error.
-    async fn erase(&self) -> Result<(), CodecError>;
+    /// Returns [`StorageError`] if there is an underlying store error.
+    async fn erase(&self) -> Result<(), StorageError>;
 
     /// Encode the entire chunk, replacing any existing chunk.
     ///
     /// Unlike [`erase`](Self::erase) followed by [`partial_encode`](Self::partial_encode) at offset 0, this leaves no bytes of the existing chunk beyond `bytes`, and does not remove the existing chunk if it fails before writing.
     ///
     /// # Errors
-    /// Returns [`CodecError`] if a codec fails or there is an underlying store error.
+    /// Returns [`StorageError`] if there is an underlying store error.
     async fn encode(
         &self,
         bytes: CowBytes<'_>,
         options: &CodecOptions,
         resources: &Resources,
-    ) -> Result<(), CodecError>;
+    ) -> Result<(), StorageError>;
 
     /// Partially encode a chunk.
     ///
     /// # Errors
-    /// Returns [`CodecError`] if a codec fails or the byte range is invalid.
+    /// Returns [`StorageError`] if there is an underlying store error or the byte range is invalid.
     async fn partial_encode(
         &self,
         offset: u64,
         bytes: CowBytes<'_>,
         options: &CodecOptions,
         resources: &Resources,
-    ) -> Result<(), CodecError> {
+    ) -> Result<(), StorageError> {
         self.partial_encode_many(Box::new([(offset, bytes)].into_iter()), options, resources)
             .await
     }
@@ -126,13 +140,13 @@ pub trait AsyncBytesPartialEncoderTraits:
     /// Partially encode a chunk.
     ///
     /// # Errors
-    /// Returns [`CodecError`] if a codec fails or a byte range is invalid.
+    /// Returns [`StorageError`] if there is an underlying store error or a byte range is invalid.
     async fn partial_encode_many<'a>(
         &'a self,
         offset_values: OffsetBytesIterator<'a, CowBytes<'_>>,
         options: &CodecOptions,
         resources: &Resources,
-    ) -> Result<(), CodecError>;
+    ) -> Result<(), StorageError>;
 
     /// Returns whether this encoder supports partial encoding.
     ///
@@ -147,6 +161,10 @@ impl AsyncBytesPartialDecoderTraits for CowBytes<'static> {
         Ok(true)
     }
 
+    async fn size(&self) -> Result<Option<u64>, StorageError> {
+        Ok(Some(self.as_ref().len() as u64))
+    }
+
     fn size_held(&self) -> usize {
         self.as_ref().len()
     }
@@ -156,7 +174,7 @@ impl AsyncBytesPartialDecoderTraits for CowBytes<'static> {
         decoded_regions: ByteRangeIterator<'a>,
         _parallel: &CodecOptions,
         _resources: &Resources,
-    ) -> Result<Option<Vec<CowBytes<'a>>>, CodecError> {
+    ) -> Result<Option<Vec<CowBytes<'a>>>, StorageError> {
         Ok(Some(
             extract_byte_ranges(self, decoded_regions)?
                 .into_iter()
@@ -176,6 +194,10 @@ impl AsyncBytesPartialDecoderTraits for Vec<u8> {
         Ok(true)
     }
 
+    async fn size(&self) -> Result<Option<u64>, StorageError> {
+        Ok(Some(self.len() as u64))
+    }
+
     fn size_held(&self) -> usize {
         self.len()
     }
@@ -185,7 +207,7 @@ impl AsyncBytesPartialDecoderTraits for Vec<u8> {
         decoded_regions: ByteRangeIterator<'a>,
         _parallel: &CodecOptions,
         _resources: &Resources,
-    ) -> Result<Option<Vec<CowBytes<'a>>>, CodecError> {
+    ) -> Result<Option<Vec<CowBytes<'a>>>, StorageError> {
         Ok(Some(
             extract_byte_ranges(self, decoded_regions)?
                 .into_iter()
@@ -207,6 +229,10 @@ impl<TStorage: AsyncReadableStorageTraits + 'static> AsyncBytesPartialDecoderTra
         Ok(self.0.size_key(&self.1).await?.is_some())
     }
 
+    async fn size(&self) -> Result<Option<u64>, StorageError> {
+        self.0.size_key(&self.1).await
+    }
+
     fn size_held(&self) -> usize {
         0
     }
@@ -216,7 +242,7 @@ impl<TStorage: AsyncReadableStorageTraits + 'static> AsyncBytesPartialDecoderTra
         decoded_regions: ByteRangeIterator<'a>,
         _options: &CodecOptions,
         _resources: &Resources,
-    ) -> Result<Option<Vec<CowBytes<'a>>>, CodecError> {
+    ) -> Result<Option<Vec<CowBytes<'a>>>, StorageError> {
         let bytes = self.0.get_partial_many(&self.1, decoded_regions).await?;
         Ok(if let Some(mut bytes) = bytes {
             use futures::StreamExt;
@@ -239,8 +265,8 @@ impl<TStorage: AsyncReadableStorageTraits + 'static> AsyncBytesPartialDecoderTra
 impl<TStorage: AsyncReadableWritableStorageTraits + 'static> AsyncBytesPartialEncoderTraits
     for (TStorage, StoreKey)
 {
-    async fn erase(&self) -> Result<(), CodecError> {
-        Ok(self.0.erase(&self.1).await?)
+    async fn erase(&self) -> Result<(), StorageError> {
+        self.0.erase(&self.1).await
     }
 
     async fn encode(
@@ -248,8 +274,8 @@ impl<TStorage: AsyncReadableWritableStorageTraits + 'static> AsyncBytesPartialEn
         bytes: CowBytes<'_>,
         _options: &CodecOptions,
         _resources: &Resources,
-    ) -> Result<(), CodecError> {
-        Ok(self.0.set(&self.1, bytes).await?)
+    ) -> Result<(), StorageError> {
+        self.0.set(&self.1, bytes).await
     }
 
     async fn partial_encode_many<'a>(
@@ -257,14 +283,13 @@ impl<TStorage: AsyncReadableWritableStorageTraits + 'static> AsyncBytesPartialEn
         offset_values: OffsetBytesIterator<'a, CowBytes<'_>>,
         _options: &CodecOptions,
         _resources: &Resources,
-    ) -> Result<(), CodecError> {
+    ) -> Result<(), StorageError> {
         let offset_values = offset_values
             .into_iter()
             .map(|(offset, bytes)| (offset, bytes.into_static()));
-        Ok(self
-            .0
+        self.0
             .set_partial_many(&self.1, Box::new(offset_values))
-            .await?)
+            .await
     }
 
     fn supports_partial_encode(&self) -> bool {

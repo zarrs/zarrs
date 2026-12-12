@@ -6,15 +6,18 @@ use zarrs_data_type::DataType;
 use zarrs_plugin::{MaybeSend, MaybeSync};
 use zarrs_storage::StorageError;
 
-use crate::{
-    ArrayBytes, ArrayBytesTarget, ArrayPartialDecoderNoSubchunkingTraits, CodecError, CodecOptions,
-    InvalidNumberOfElementsError, Resources, decode_into_array_bytes_target,
+use crate::array::Resources;
+use zarrs_codec::{
+    ArrayBytes, ArrayBytesTarget, CodecError, CodecOptions, InvalidNumberOfElementsError,
+    decode_into_array_bytes_target,
 };
+
+use super::{ArrayPartialDecoderNoSubchunkingTraits, CodecIoError};
 
 /// Subchunking traits for an asynchronous partial array decoder.
 ///
 /// This is the asynchronous equivalent of
-/// [`SyncArrayPartialDecoderSubchunkingTraits`](crate::SyncArrayPartialDecoderSubchunkingTraits).
+/// [`SyncArrayPartialDecoderSubchunkingTraits`](super::SyncArrayPartialDecoderSubchunkingTraits).
 ///
 /// Implement [`ArrayPartialDecoderNoSubchunkingTraits`] instead of this trait for a partial decoder
 /// without subchunks.
@@ -27,24 +30,24 @@ pub trait AsyncArrayPartialDecoderSubchunkingTraits: MaybeSend + MaybeSync {
     /// preserves a level that cannot be resolved in this decoder's local context.
     ///
     /// # Errors
-    /// Returns [`CodecError`] if the local grid cannot be resolved.
+    /// Returns [`CodecIoError`] if the local grid cannot be resolved.
     async fn local_subchunk_grids(
         &self,
         options: &CodecOptions,
         resources: &Resources,
-    ) -> Result<Vec<Option<ChunkGrid>>, CodecError>;
+    ) -> Result<Vec<Option<ChunkGrid>>, CodecIoError>;
 
     /// Return the outermost chunk-local subchunk grid for this decoder, if available.
     ///
     /// This is a compatibility wrapper around [`local_subchunk_grids`](Self::local_subchunk_grids).
     ///
     /// # Errors
-    /// Returns [`CodecError`] if the local grid hierarchy cannot be resolved.
+    /// Returns [`CodecIoError`] if the local grid hierarchy cannot be resolved.
     async fn local_subchunk_grid(
         &self,
         options: &CodecOptions,
         resources: &Resources,
-    ) -> Result<Option<ChunkGrid>, CodecError> {
+    ) -> Result<Option<ChunkGrid>, CodecIoError> {
         Ok(self
             .local_subchunk_grids(options, resources)
             .await?
@@ -63,7 +66,7 @@ where
         &self,
         _options: &CodecOptions,
         _resources: &Resources,
-    ) -> Result<Vec<Option<ChunkGrid>>, CodecError> {
+    ) -> Result<Vec<Option<ChunkGrid>>, CodecIoError> {
         Ok(Vec::new())
     }
 }
@@ -98,13 +101,13 @@ pub trait AsyncArrayPartialDecoderTraits:
     /// [`IndexerError`](zarrs_chunk_grid::IndexerError).
     ///
     /// # Errors
-    /// Returns [`CodecError`] if a codec fails, array subset is invalid, or the array subset shape does not match array view subset shape.
+    /// Returns [`CodecIoError`] if a codec or storage operation fails, an array subset is invalid, or the array subset shape does not match array view subset shape.
     async fn partial_decode<'a>(
         &'a self,
         indexer: &dyn Indexer,
         options: &CodecOptions,
         resources: &Resources,
-    ) -> Result<ArrayBytes<'a>, CodecError>;
+    ) -> Result<ArrayBytes<'a>, CodecIoError>;
 
     /// Return this decoder as a [`AsyncArrayPartialDecoderDirectDecodeTraits`] if it decodes directly into targets.
     ///
@@ -127,7 +130,7 @@ pub trait AsyncArrayPartialDecoderTraits:
 ///
 /// # Safety
 /// Callers may assume that a target is initialised when [`partial_decode_into_direct`](Self::partial_decode_into_direct) succeeds, so an implementation must:
-/// - never write uninitialised values to `output_target`, and write only mask bytes with the representation defined by [`ArrayBytesMask`](crate::ArrayBytesMask);
+/// - never write uninitialised values to `output_target`, and write only mask bytes with the representation defined by [`ArrayBytesMask`](zarrs_codec::ArrayBytesMask);
 /// - initialise every element of `output_target` (the data and every optional mask) before returning `Ok`.
 #[maybe_send_sync::async_trait]
 pub unsafe trait AsyncArrayPartialDecoderDirectDecodeTraits:
@@ -142,7 +145,7 @@ pub unsafe trait AsyncArrayPartialDecoderDirectDecodeTraits:
     /// For an [`ArraySubset`](zarrs_chunk_grid::ArraySubset), that is C order.
     ///
     /// # Errors
-    /// Returns [`CodecError`] if a codec or storage operation fails, or the number of elements in `indexer` does not match the number of elements in `output_target`.
+    /// Returns [`CodecIoError`] if a codec or storage operation fails, or the number of elements in `indexer` does not match the number of elements in `output_target`.
     /// `output_target` may have been partially written.
     async fn partial_decode_into_direct(
         &self,
@@ -150,7 +153,7 @@ pub unsafe trait AsyncArrayPartialDecoderDirectDecodeTraits:
         output_target: &mut ArrayBytesTarget<'_>,
         options: &CodecOptions,
         resources: &Resources,
-    ) -> Result<(), CodecError>;
+    ) -> Result<(), CodecIoError>;
 }
 
 /// Partial decoding into a preallocated target for asynchronous partial decoders.
@@ -162,14 +165,14 @@ pub trait AsyncArrayPartialDecoderDecodeIntoExt: AsyncArrayPartialDecoderTraits 
     /// Every element of `output_target` is initialised on success.
     ///
     /// # Errors
-    /// Returns [`CodecError`] if decoding fails (see [`AsyncArrayPartialDecoderDirectDecodeTraits::partial_decode_into_direct`]).
+    /// Returns [`CodecIoError`] if decoding fails (see [`AsyncArrayPartialDecoderDirectDecodeTraits::partial_decode_into_direct`]).
     fn partial_decode_into(
         &self,
         indexer: &dyn Indexer,
         output_target: &mut ArrayBytesTarget<'_>,
         options: &CodecOptions,
         resources: &Resources,
-    ) -> impl Future<Output = Result<(), CodecError>> + MaybeSend;
+    ) -> impl Future<Output = Result<(), CodecIoError>> + MaybeSend;
 }
 
 impl<T: AsyncArrayPartialDecoderTraits + ?Sized> AsyncArrayPartialDecoderDecodeIntoExt for T {
@@ -179,22 +182,39 @@ impl<T: AsyncArrayPartialDecoderTraits + ?Sized> AsyncArrayPartialDecoderDecodeI
         output_target: &mut ArrayBytesTarget<'_>,
         options: &CodecOptions,
         resources: &Resources,
-    ) -> Result<(), CodecError> {
+    ) -> Result<(), CodecIoError> {
         if let Some(decoder) = self.as_direct_decoder() {
             return decoder
                 .partial_decode_into_direct(indexer, output_target, options, resources)
                 .await;
         }
-        if indexer.len() != output_target.num_elements() {
-            return Err(InvalidNumberOfElementsError::new(
-                indexer.len(),
-                output_target.num_elements(),
-            )
-            .into());
-        }
-        let decoded_value = self.partial_decode(indexer, options, resources).await?;
-        decode_into_array_bytes_target(self.data_type(), &decoded_value, output_target)
+        async_partial_decode_into_by_value(self, indexer, output_target, options, resources).await
     }
+}
+
+/// Partially decode `indexer` with `decoder` into a value, then copy it into `output_target`.
+pub(crate) async fn async_partial_decode_into_by_value<
+    T: AsyncArrayPartialDecoderTraits + ?Sized,
+>(
+    decoder: &T,
+    indexer: &dyn Indexer,
+    output_target: &mut ArrayBytesTarget<'_>,
+    options: &CodecOptions,
+    resources: &Resources,
+) -> Result<(), CodecIoError> {
+    if indexer.len() != output_target.num_elements() {
+        return Err(CodecError::from(InvalidNumberOfElementsError::new(
+            indexer.len(),
+            output_target.num_elements(),
+        ))
+        .into());
+    }
+    let decoded_value = decoder.partial_decode(indexer, options, resources).await?;
+    Ok(decode_into_array_bytes_target(
+        decoder.data_type(),
+        &decoded_value,
+        output_target,
+    )?)
 }
 
 /// A shared asynchronous partial array encoder.
@@ -208,8 +228,8 @@ pub trait AsyncArrayPartialEncoderTraits:
     /// Erase the chunk.
     ///
     /// # Errors
-    /// Returns an error if there is an underlying store error.
-    async fn erase(&self) -> Result<(), CodecError>;
+    /// Returns [`CodecIoError`] if there is an underlying store error.
+    async fn erase(&self) -> Result<(), CodecIoError>;
 
     /// Partially encode a chunk.
     ///
@@ -219,14 +239,14 @@ pub trait AsyncArrayPartialEncoderTraits:
     /// [`IndexerError`](zarrs_chunk_grid::IndexerError).
     ///
     /// # Errors
-    /// Returns [`CodecError`] if a codec fails or an array subset is invalid.
+    /// Returns [`CodecIoError`] if a codec or storage operation fails, or an array subset is invalid.
     async fn partial_encode(
         &self,
         indexer: &dyn Indexer,
         bytes: &ArrayBytes<'_>,
         options: &CodecOptions,
         resources: &Resources,
-    ) -> Result<(), CodecError>;
+    ) -> Result<(), CodecIoError>;
 
     /// Returns whether this encoder supports partial encoding.
     ///

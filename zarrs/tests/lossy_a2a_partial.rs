@@ -17,6 +17,35 @@ fn fixed_scale_offset_f32_to_i32() -> Arc<FixedScaleOffsetCodec> {
 }
 
 #[test]
+fn same_type_fixedscaleoffset_distinguishes_missing_and_stored_zeros() {
+    let resources = Resources::default();
+    let config = serde_json::from_str(r#"{"offset":-0.25,"scale":1,"dtype":"f4"}"#).unwrap();
+    let codec = FixedScaleOffsetCodec::new_with_configuration(&config).unwrap();
+    let array = ArrayBuilder::new(vec![8], vec![4], data_type::float32(), 0.0f32)
+        .array_to_array_codecs(vec![Arc::new(codec)])
+        .bytes_to_bytes_codecs(vec![])
+        .build(Arc::new(MemoryStore::new()), "/array")
+        .unwrap();
+    // SAFETY: sixteen zero bytes encode four f32 elements with this codec chain.
+    unsafe { array.store_encoded_chunk(&[1], vec![0; 16].into()).unwrap() };
+    let subset = ArraySubset::new_with_ranges(&[1..3]);
+    for (index, fill) in [(0, 0.0f32), (1, -0.25)] {
+        let values: Vec<f32> = array
+            .retrieve_partial_chunk(&[index], &subset, &resources)
+            .unwrap();
+        assert_eq!(values, [fill; 2]);
+        let decoder = array.partial_decoder(&[index], &resources).unwrap();
+        let values = decoder
+            .partial_decode(&subset, array.codec_options(), &resources)
+            .unwrap();
+        assert_eq!(
+            values.into_fixed().unwrap().as_ref(),
+            fill.to_ne_bytes().repeat(2)
+        );
+    }
+}
+
+#[test]
 fn fixedscaleoffset_missing_chunk_partial_decode_returns_outer_fill_value() {
     let resources = Resources::default();
     let store = Arc::new(MemoryStore::new());
@@ -33,6 +62,23 @@ fn fixedscaleoffset_missing_chunk_partial_decode_returns_outer_fill_value() {
         .retrieve_partial_chunk(&[0], &ArraySubset::new_with_ranges(&[0..2]), &resources)
         .unwrap();
     assert_eq!(partial, vec![0.5; 2]);
+
+    let decoder = array.partial_decoder(&[0], &resources).unwrap();
+    let prepared_partial = decoder
+        .partial_decode(
+            &ArraySubset::new_with_ranges(&[0..2]),
+            array.codec_options(),
+            &resources,
+        )
+        .unwrap();
+    assert_eq!(
+        prepared_partial.into_fixed().unwrap().as_ref(),
+        [0.5f32; 2]
+            .iter()
+            .flat_map(|v| v.to_ne_bytes())
+            .collect::<Vec<u8>>()
+            .as_slice()
+    );
 }
 
 #[test]

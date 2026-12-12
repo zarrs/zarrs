@@ -17,10 +17,10 @@ use crate::array::{
 };
 use std::num::NonZeroU64;
 use zarrs_codec::{
-    ArrayBytes, ArrayCodecTraits, ArrayToBytesCodecTraits, BytesRepresentation, CodecCreateError,
+    ArrayBytes, ArrayCodecTraits, ArrayToBytesCodec, ArrayToBytesCodecDirectDecodeTraits,
+    ArrayToBytesCodecDirectDecoder, ArrayToBytesCodecTraits, BytesRepresentation, CodecCreateError,
     CodecError, CodecMetadataOptions, CodecOptions, CodecSpecificOptions, CodecTraits,
-    ComputeResources, CowBytes, PartialDecoderCapability, PartialEncoderCapability,
-    RecommendedConcurrency, UnboundArrayToBytesCodecTraits,
+    ComputeResources, CowBytes, RecommendedConcurrency, UnboundArrayToBytesCodecTraits,
 };
 use zarrs_metadata::Configuration;
 use zarrs_metadata_ext::codec::pcodec::{
@@ -143,19 +143,6 @@ impl CodecTraits for PcodecCodec {
         });
 
         Ok(Some(configuration.into()))
-    }
-
-    fn partial_decoder_capability(&self) -> PartialDecoderCapability {
-        PartialDecoderCapability {
-            partial_read: false,
-            partial_decode: false,
-        }
-    }
-
-    fn partial_encoder_capability(&self) -> PartialEncoderCapability {
-        PartialEncoderCapability {
-            partial_encode: false,
-        }
     }
 }
 
@@ -289,6 +276,16 @@ impl ArrayToBytesCodecTraits for PcodecCodecBound {
         self as Arc<dyn ArrayToBytesCodecTraits>
     }
 
+    fn as_direct_decoder(&self) -> Option<&dyn ArrayToBytesCodecDirectDecodeTraits> {
+        Some(self)
+    }
+
+    fn try_into_direct_decoder(
+        self: Arc<Self>,
+    ) -> Result<ArrayToBytesCodecDirectDecoder, ArrayToBytesCodec> {
+        Ok(self)
+    }
+
     fn encode<'a>(
         &self,
         bytes: ArrayBytes<'a>,
@@ -350,10 +347,6 @@ impl ArrayToBytesCodecTraits for PcodecCodecBound {
         Ok(ArrayBytes::from(bytes))
     }
 
-    fn as_direct_decoder(&self) -> Option<&dyn zarrs_codec::ArrayToBytesCodecDirectDecodeTraits> {
-        Some(self)
-    }
-
     fn encoded_representation(
         &self,
         shape: &[NonZeroU64],
@@ -381,7 +374,8 @@ impl ArrayToBytesCodecTraits for PcodecCodecBound {
 }
 
 // SAFETY: `decode_into_direct` initialises a contiguous target with `decompress_into` (see its SAFETY comment), or copies decoded elements with `decode_into_array_bytes_target`.
-unsafe impl zarrs_codec::ArrayToBytesCodecDirectDecodeTraits for PcodecCodecBound {
+// Planned and prepared decodes use the defaults, which write targets with zarrs_codec helpers that initialise them.
+unsafe impl ArrayToBytesCodecDirectDecodeTraits for PcodecCodecBound {
     fn decode_into_direct(
         &self,
         input: BytesDecodeInput<'_>,

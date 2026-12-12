@@ -1,7 +1,8 @@
-use ambisync::ambisync;
+use crate::array::Resources;
 #[ambisync]
-use zarrs_codec::AsyncArrayPartialDecoder;
-use zarrs_codec::{ArrayBytesTarget, CodecError, Resources};
+use crate::array::codec::AsyncArrayPartialDecoder;
+use ambisync::ambisync;
+use zarrs_codec::{ArrayBytesTarget, CodecError};
 use zarrs_storage::{Bytes, MaybeSync};
 
 #[cfg(doc)]
@@ -335,8 +336,7 @@ pub trait AsyncArrayReadOps: ArrayOps {
             .async_partial_decoder(chunk_indices, resources)
             .await?
             .local_subchunk_grids(self.codec_options(), resources)
-            .await
-            .map_err(ArrayError::CodecError)?
+            .await?
             .into_iter()
             .nth(level)
             .flatten())

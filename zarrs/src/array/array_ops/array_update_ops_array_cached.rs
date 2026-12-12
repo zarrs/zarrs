@@ -1,15 +1,13 @@
 use std::sync::Arc;
 
+use crate::array::codec::CodecIoError;
+#[ambisync]
+use crate::array::codec::{
+    AsyncArrayPartialDecoderDirectDecodeTraits, AsyncArrayPartialDecoderSubchunkingTraits,
+    AsyncArrayPartialDecoderTraits, AsyncArrayPartialEncoder, AsyncArrayPartialEncoderTraits,
+};
 use ambisync::ambisync;
 use inherent::inherent;
-#[ambisync]
-use zarrs_codec::AsyncArrayPartialDecoderDirectDecodeTraits;
-use zarrs_codec::CodecError;
-#[ambisync]
-use zarrs_codec::{
-    AsyncArrayPartialDecoderSubchunkingTraits, AsyncArrayPartialDecoderTraits,
-    AsyncArrayPartialEncoder, AsyncArrayPartialEncoderTraits,
-};
 use zarrs_storage::StorageError;
 
 #[cfg(feature = "async")]
@@ -42,7 +40,7 @@ where
         &self,
         options: &CodecOptions,
         resources: &Resources,
-    ) -> Result<Vec<Option<ChunkGrid>>, CodecError> {
+    ) -> Result<Vec<Option<ChunkGrid>>, CodecIoError> {
         self.encoder.local_subchunk_grids(options, resources).await
     }
 }
@@ -71,7 +69,7 @@ where
         indexer: &dyn Indexer,
         options: &CodecOptions,
         resources: &Resources,
-    ) -> Result<ArrayBytes<'a>, CodecError> {
+    ) -> Result<ArrayBytes<'a>, CodecIoError> {
         self.encoder
             .partial_decode(indexer, options, resources)
             .await
@@ -93,7 +91,7 @@ where
     C: AsyncArrayCache + ?Sized + 'static,
     E: AsyncArrayPartialEncoderTraits + ?Sized + 'static,
 {
-    async fn erase(&self) -> Result<(), CodecError> {
+    async fn erase(&self) -> Result<(), CodecIoError> {
         let result = self.encoder.erase().await;
         self.cached
             .cache()
@@ -108,7 +106,7 @@ where
         bytes: &ArrayBytes<'_>,
         options: &CodecOptions,
         resources: &Resources,
-    ) -> Result<(), CodecError> {
+    ) -> Result<(), CodecIoError> {
         let result = self
             .encoder
             .partial_encode(indexer, bytes, options, resources)

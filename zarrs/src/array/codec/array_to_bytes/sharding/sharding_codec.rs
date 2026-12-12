@@ -8,16 +8,15 @@ use bytes::Bytes;
 use itertools::Itertools;
 #[cfg(not(target_arch = "wasm32"))]
 use rayon::prelude::*;
+use smallvec::SmallVec;
 
 use unsafe_cell_slice::UnsafeCellSlice;
 use zarrs_chunk_grid::{ChunkGridCreateError, ChunkGridTraits};
 
-use super::sharding_partial_decoder_sync::ShardingPartialDecoder;
 use super::{
-    CodecChain, RequireDivisibleSubchunks, ShardingCodecConfiguration,
+    CodecChain, RequireDivisibleSubchunks, ShardIndexLayout, ShardingCodecConfiguration,
     ShardingCodecConfigurationV1, ShardingCodecOptions, ShardingIndexLocation, SubchunkWriteOrder,
-    calculate_chunks_per_shard, compute_index_encoded_size, decode_shard_index,
-    sharding_index_shape, sharding_partial_encoder, subchunk_grid,
+    calculate_chunks_per_shard, decode_shard_index, subchunk_grid,
 };
 use crate::IntoConcurrentLimitIterator;
 use crate::array::array_bytes_internal::{FixedDecodeBuffers, merge_chunks};
@@ -28,27 +27,22 @@ use crate::array::chunk_grid::{
 use crate::array::concurrency::split_compute_resources;
 use crate::array::{
     ArrayBytes, ArraySubset, BytesRepresentation, ChunkGrid, ChunkShape, ChunkShapeTraits,
-    CodecChainBound, CowBytes, DataType, FillValue, transmute_to_bytes_vec, unravel_index,
+    CodecChainBound, CowBytes, DataType, FillValue, transmute_to_bytes, transmute_to_bytes_vec,
+    unravel_index,
 };
 use zarrs_codec::{
-    ArrayBytesTarget, ArrayCodecTraits, ArrayToBytesCodecDecodeIntoExt as _,
+    ArrayBytesTarget, ArrayCodecTraits, ArrayToBytesCodec, ArrayToBytesCodecDecodeIntoExt as _,
+    ArrayToBytesCodecDirectDecodeTraits, ArrayToBytesCodecDirectDecoder,
     ArrayToBytesCodecSubchunkingTraits, ArrayToBytesCodecTraits, BytesDecodeInput,
     ChunkGridDecoded, ChunkGridDecodedRef, CodecCreateError, CodecError, CodecMetadataOptions,
-    CodecOptions, CodecSpecificOptions, CodecTraits, ComputeResources, PartialDecoderCapability,
-    PartialEncoderCapability, RecommendedConcurrency, Resources, SyncArrayPartialDecoderTraits,
-    SyncArrayPartialEncoderTraits, SyncBytesPartialDecoderTraits, SyncBytesPartialEncoderTraits,
+    CodecOptions, CodecSpecificOptions, CodecTraits, ComputeResources, RecommendedConcurrency,
     UnboundArrayToBytesCodecTraits, copy_fill_value_into, decode_into_array_bytes_target,
-};
-#[cfg(feature = "async")]
-use zarrs_codec::{
-    AsyncArrayPartialDecoderTraits, AsyncArrayPartialEncoderTraits, AsyncBytesPartialDecoderTraits,
-    AsyncBytesPartialEncoderTraits,
 };
 use zarrs_metadata::Configuration;
 use zarrs_plugin::{ExtensionAliasesV3, ZarrVersion};
 
 /// Return the linearised (lexicographic) subchunk indices in the requested write order.
-fn subchunk_order_iterator(
+pub(super) fn subchunk_order_iterator(
     subchunks_write_order: SubchunkWriteOrder,
     n_chunks: usize,
     subchunk_grid: &RegularBoundedChunkGrid,
@@ -78,7 +72,7 @@ fn subchunk_order_iterator(
 }
 
 /// Compare two indices in Morton (Z) order, first axis most significant: <https://en.wikipedia.org/wiki/Z-order_curve#Efficiently_building_quadtrees_and_octrees>
-fn morton_cmp(a: &[u64], b: &[u64]) -> std::cmp::Ordering {
+pub(super) fn morton_cmp(a: &[u64], b: &[u64]) -> std::cmp::Ordering {
     // `x < y && x < x ^ y` iff the highest set bit of `x` is below that of `y`.
     let less_msb = |x: u64, y: u64| x < y && x < (x ^ y);
     let mut dim = 0;
@@ -90,7 +84,7 @@ fn morton_cmp(a: &[u64], b: &[u64]) -> std::cmp::Ordering {
             dim = d;
         }
     }
-    a[dim].cmp(&b[dim])
+    a.get(dim).cmp(&b.get(dim))
 }
 
 /// Return the subchunk grid of a sharded `chunk_grid`.
@@ -188,9 +182,9 @@ fn regular_subchunk_grid(
 
 /// Precomputed subchunk and index layout for encoding a shard.
 pub(super) struct ShardEncodeLayout {
-    pub(super) chunks_per_shard: ChunkShape,
+    pub(super) chunks_per_shard: SmallVec<[NonZeroU64; 4]>,
     pub(super) subchunk_grid: RegularBoundedChunkGrid,
-    pub(super) index_shape: ChunkShape,
+    pub(super) index_shape: SmallVec<[NonZeroU64; 5]>,
     pub(super) index_encoded_size: u64,
     pub(super) num_chunks: usize,
 }
@@ -309,22 +303,8 @@ impl CodecTraits for ShardingCodec {
         });
         Ok(Some(configuration.into()))
     }
-
-    fn partial_decoder_capability(&self) -> PartialDecoderCapability {
-        PartialDecoderCapability {
-            partial_read: true,
-            partial_decode: true,
-        }
-    }
-
-    fn partial_encoder_capability(&self) -> PartialEncoderCapability {
-        PartialEncoderCapability {
-            partial_encode: true,
-        }
-    }
 }
 
-#[cfg_attr(feature = "async", maybe_send_sync::async_trait)]
 impl UnboundArrayToBytesCodecTraits for ShardingCodec {
     fn into_dyn(self: Arc<Self>) -> Arc<dyn UnboundArrayToBytesCodecTraits> {
         self as Arc<dyn UnboundArrayToBytesCodecTraits>
@@ -426,10 +406,19 @@ impl ArrayToBytesCodecSubchunkingTraits for ShardingCodecBound {
     }
 }
 
-#[cfg_attr(feature = "async", maybe_send_sync::async_trait)]
 impl ArrayToBytesCodecTraits for ShardingCodecBound {
     fn into_dyn(self: Arc<Self>) -> Arc<dyn ArrayToBytesCodecTraits> {
         self as Arc<dyn ArrayToBytesCodecTraits>
+    }
+
+    fn as_direct_decoder(&self) -> Option<&dyn ArrayToBytesCodecDirectDecodeTraits> {
+        Some(self)
+    }
+
+    fn try_into_direct_decoder(
+        self: Arc<Self>,
+    ) -> Result<ArrayToBytesCodecDirectDecoder, ArrayToBytesCodec> {
+        Ok(self)
     }
 
     fn as_subchunking(&self) -> Option<&dyn ArrayToBytesCodecSubchunkingTraits> {
@@ -504,7 +493,7 @@ impl ArrayToBytesCodecTraits for ShardingCodecBound {
 
         let shard_index = self.decode_index(
             &encoded_shard,
-            chunks_per_shard.as_slice(),
+            &self.index_layout(shape)?,
             options,
             resources,
         )?;
@@ -553,12 +542,9 @@ impl ArrayToBytesCodecTraits for ShardingCodecBound {
         options: &CodecOptions,
         resources: &ComputeResources,
     ) -> Result<Option<CowBytes<'a>>, CodecError> {
-        // Calculate chunks per shard
-        let chunks_per_shard = calculate_chunks_per_shard(shape, self.subchunk_shape.as_slice())?;
-
         // Decode the shard index
-        let shard_index =
-            self.decode_index(&bytes, chunks_per_shard.as_slice(), options, resources)?;
+        let index_layout = self.index_layout(shape)?;
+        let shard_index = self.decode_index(&bytes, &index_layout, options, resources)?;
 
         // Sum the sizes of the encoded subchunks
         let mut data_size = 0usize;
@@ -592,8 +578,8 @@ impl ArrayToBytesCodecTraits for ShardingCodecBound {
         }
 
         // Encode and write index
-        let index_shape = sharding_index_shape(chunks_per_shard.as_slice());
-        let encoded_index = self.encode_shard_index(new_index, &index_shape, options, resources)?;
+        let encoded_index =
+            self.encode_shard_index(new_index, &index_layout.shape, options, resources)?;
 
         match self.index_location {
             ShardingIndexLocation::Start => {
@@ -603,99 +589,6 @@ impl ArrayToBytesCodecTraits for ShardingCodecBound {
         }
 
         Ok(Some(CowBytes::from(compact_shard)))
-    }
-
-    fn as_direct_decoder(&self) -> Option<&dyn zarrs_codec::ArrayToBytesCodecDirectDecodeTraits> {
-        Some(self)
-    }
-
-    fn partial_decoder(
-        self: Arc<Self>,
-        input_handle: Arc<dyn SyncBytesPartialDecoderTraits>,
-        shape: &[NonZeroU64],
-        options: &CodecOptions,
-        resources: &Resources,
-    ) -> Result<Arc<dyn SyncArrayPartialDecoderTraits>, CodecError> {
-        Ok(Arc::new(ShardingPartialDecoder::new(
-            input_handle,
-            shape,
-            self.subchunk_shape.clone(),
-            self.inner_codecs.clone(),
-            &self.index_codecs,
-            self.index_location,
-            options,
-            resources,
-            self.options.clone(),
-        )?))
-    }
-
-    #[cfg(feature = "async")]
-    async fn async_partial_decoder(
-        self: Arc<Self>,
-        input_handle: Arc<dyn AsyncBytesPartialDecoderTraits>,
-        shape: &[NonZeroU64],
-        options: &CodecOptions,
-        resources: &Resources,
-    ) -> Result<Arc<dyn AsyncArrayPartialDecoderTraits>, CodecError> {
-        Ok(Arc::new(
-            ShardingPartialDecoder::async_new(
-                input_handle,
-                shape,
-                self.subchunk_shape.clone(),
-                self.inner_codecs.clone(),
-                &self.index_codecs,
-                self.index_location,
-                options,
-                resources,
-                self.options.clone(),
-            )
-            .await?,
-        ))
-    }
-    fn partial_encoder(
-        self: Arc<Self>,
-        input_output_handle: Arc<dyn SyncBytesPartialEncoderTraits>,
-        shape: &[NonZeroU64],
-        options: &CodecOptions,
-        resources: &Resources,
-    ) -> Result<Arc<dyn SyncArrayPartialEncoderTraits>, CodecError> {
-        Ok(Arc::new(
-            sharding_partial_encoder::SyncShardingPartialEncoder::new(
-                input_output_handle,
-                shape,
-                self.subchunk_shape.clone(),
-                self.inner_codecs.clone(),
-                self.index_codecs.clone(),
-                self.index_location,
-                options,
-                resources,
-                self.options.clone(),
-            )?,
-        ))
-    }
-
-    #[cfg(feature = "async")]
-    async fn async_partial_encoder(
-        self: Arc<Self>,
-        input_output_handle: Arc<dyn AsyncBytesPartialEncoderTraits>,
-        shape: &[NonZeroU64],
-        options: &CodecOptions,
-        resources: &Resources,
-    ) -> Result<Arc<dyn AsyncArrayPartialEncoderTraits>, CodecError> {
-        Ok(Arc::new(
-            super::sharding_partial_encoder_async::AsyncShardingPartialEncoder::new(
-                input_output_handle,
-                shape,
-                self.subchunk_shape.clone(),
-                self.inner_codecs.clone(),
-                self.index_codecs.clone(),
-                self.index_location,
-                options,
-                resources,
-                self.options.clone(),
-            )
-            .await?,
-        ))
     }
 
     fn encoded_representation(
@@ -709,12 +602,8 @@ impl ArrayToBytesCodecTraits for ShardingCodecBound {
             BytesRepresentation::BoundedSize(size) | BytesRepresentation::FixedSize(size) => {
                 let chunks_per_shard =
                     calculate_chunks_per_shard(shape, self.subchunk_shape.as_slice())?;
-                let index_encoded_size = compute_index_encoded_size(
-                    self.index_codecs.as_ref(),
-                    &sharding_index_shape(chunks_per_shard.as_slice()),
-                )?;
                 let shard_size = Self::encoded_shard_bounded_size(
-                    index_encoded_size,
+                    self.index_layout(shape)?.encoded_size,
                     size,
                     chunks_per_shard.as_slice(),
                 );
@@ -723,10 +612,48 @@ impl ArrayToBytesCodecTraits for ShardingCodecBound {
             BytesRepresentation::UnboundedSize => Ok(BytesRepresentation::UnboundedSize),
         }
     }
+
+    fn plan_decode<'a>(
+        self: Arc<Self>,
+        source: zarrs_codec::plan::ByteSource<'a>,
+        shape: &[NonZeroU64],
+        request: zarrs_codec::plan::DecodeRequest<'a>,
+        options: &CodecOptions,
+    ) -> Result<zarrs_codec::plan::Task<'a>, CodecError> {
+        self.plan_decode_shard(source, shape, request, options)
+    }
+
+    fn prepare_decode(
+        self: Arc<Self>,
+        source: zarrs_codec::plan::ByteSource<'static>,
+        shape: &[NonZeroU64],
+        options: &CodecOptions,
+    ) -> Result<zarrs_codec::plan::PrepareDecode, CodecError> {
+        self.prepare_decode_shard(source, shape, options)
+    }
+
+    fn supports_partial_decode(&self) -> bool {
+        true
+    }
+
+    fn supports_partial_encode(&self) -> bool {
+        true
+    }
+
+    fn plan_partial_encode<'a>(
+        self: Arc<Self>,
+        source: zarrs_codec::plan::ByteSource<'a>,
+        shape: &[NonZeroU64],
+        request: zarrs_codec::plan::PartialEncodeRequest<'a>,
+        options: &CodecOptions,
+    ) -> Result<zarrs_codec::plan::Task<'a>, CodecError> {
+        self.plan_partial_encode_shard(source, shape, request, options)
+    }
 }
 
 // SAFETY: `decode_into_direct` subdivides a target into the disjoint subchunks of the shard, which cover it, and initialises each with the trusted inner `CodecChainBound` or `copy_fill_value_into`, or copies decoded elements with `decode_into_array_bytes_target`.
-unsafe impl zarrs_codec::ArrayToBytesCodecDirectDecodeTraits for ShardingCodecBound {
+// Planned and prepared decodes initialise each slot of a subdivided target in the same way, merge values with zarrs_codec helpers, or scatter every element of an indexer into a target from the subchunk groups that partition it.
+unsafe impl ArrayToBytesCodecDirectDecodeTraits for ShardingCodecBound {
     fn decode_into_direct(
         &self,
         input: BytesDecodeInput<'_>,
@@ -754,7 +681,7 @@ unsafe impl zarrs_codec::ArrayToBytesCodecDirectDecodeTraits for ShardingCodecBo
 
             let shard_index = codec.decode_index(
                 encoded_shard,
-                chunks_per_shard.as_slice(),
+                &codec.index_layout(shape)?,
                 &options,
                 resources,
             )?;
@@ -866,9 +793,11 @@ impl ShardingCodecBound {
     ) -> Result<ShardEncodeLayout, CodecError> {
         let chunks_per_shard = calculate_chunks_per_shard(shard_shape, subchunk_shape)?;
         let subchunk_grid = subchunk_grid(shard_shape, subchunk_shape)?;
-        let index_shape = sharding_index_shape(chunks_per_shard.as_slice());
-        let index_encoded_size =
-            compute_index_encoded_size(self.index_codecs.as_ref(), &index_shape)?;
+        let ShardIndexLayout {
+            shape: index_shape,
+            encoded_size: index_encoded_size,
+            ..
+        } = self.index_layout_from_chunks(&chunks_per_shard)?;
         let num_chunks = chunks_per_shard
             .iter()
             .map(|i| usize::try_from(i.get()).unwrap())
@@ -912,6 +841,21 @@ impl ShardingCodecBound {
             options,
             resources,
         )?;
+        Ok(encoded.into_static())
+    }
+
+    /// Encode a borrowed shard index slice into its byte representation.
+    pub(super) fn encode_shard_index_slice(
+        &self,
+        shard_index: &[u64],
+        index_shape: &[NonZeroU64],
+        options: &CodecOptions,
+        resources: &ComputeResources,
+    ) -> Result<CowBytes<'static>, CodecError> {
+        let shard_index_bytes: CowBytes = transmute_to_bytes(shard_index).into();
+        let encoded =
+            self.index_codecs
+                .encode(shard_index_bytes.into(), index_shape, options, resources)?;
         Ok(encoded.into_static())
     }
 
@@ -1272,17 +1216,15 @@ impl ShardingCodecBound {
     ///
     /// # Panics
     /// Panics if the encoded index size or the encoded shard minus its index length exceeds [`usize::MAX`].
-    pub(crate) fn decode_index(
+    pub(super) fn decode_index(
         &self,
         encoded_shard: &[u8],
-        chunks_per_shard: &[NonZeroU64],
+        layout: &ShardIndexLayout,
         options: &CodecOptions,
         resources: &ComputeResources,
     ) -> Result<super::ShardIndex, CodecError> {
-        // Get index array representation and encoded size
-        let index_shape = sharding_index_shape(chunks_per_shard);
-        let index_encoded_size =
-            compute_index_encoded_size(self.index_codecs.as_ref(), &index_shape)?;
+        let index_shape = &layout.shape;
+        let index_encoded_size = layout.encoded_size;
 
         // Get encoded shard index
         if (encoded_shard.len() as u64) < index_encoded_size {
@@ -1306,7 +1248,7 @@ impl ShardingCodecBound {
         // Decode the shard index
         let entries = decode_shard_index(
             encoded_shard_index,
-            &index_shape,
+            index_shape,
             self.index_codecs.as_ref(),
             self.index_location,
             options,

@@ -32,7 +32,7 @@ zlib = ["dep:flate2"] # Enable the zlib codec
 zstd = ["dep:zstd"] # Enable the zstd codec
 ndarray = ["dep:ndarray"] # Adds ndarray utility functions to Array
 dlpack =["dep:dlpark"] # Adds DLPack interoperability to Tensor
-async = ["dep:async-generic", "dep:futures", "maybe_send_sync/async_trait", "zarrs_storage/async", "zarrs_storage_transformer/async", "zarrs_codec/async"] # Enable experimental async API
+async = ["dep:futures", "maybe_send_sync/async_trait", "zarrs_storage/async", "zarrs_storage_transformer/async"] # Enable experimental async API
 jiff = ["dep:jiff"] # Adds support for jiff time array elements
 chrono = ["dep:chrono"] # Adds support for chrono time array elements
 float8 = ["dep:float8"] # Deprecated: Adds support for float8 array elements (use microfloat instead)
@@ -90,7 +90,6 @@ zarrs_storage.workspace = true
 zarrs_storage_transformer = { workspace = true, features = ["sync"] }
 zfp-rs = { version = "1.0.1", optional = true }
 dlpark = { version = "0.11.1", features = ["half"], optional = true }
-async-generic = { version = "1.1.2", optional = true }
 ambisync = "0.1.2"
 zarrs_metadata_ext.workspace = true
 jiff = { version = "1.0.0", optional = true }
@@ -123,6 +122,7 @@ version = "0.4.3"
 features = ["bytemuck"]
 
 [dev-dependencies]
+async-generic = "1.1.2"
 chrono = "0.4.39"
 criterion = { version = "0.8.1", features = ["async_tokio"] }
 serial_test = "3.5.0"
@@ -253,6 +253,10 @@ required-features = ["transpose"]
 
 [[test]]
 name = "local_subchunk_grid"
+required-features = ["transpose"]
+
+[[test]]
+name = "missing_shard_grids"
 required-features = ["transpose"]
 
 [[test]]

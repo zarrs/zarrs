@@ -32,7 +32,6 @@ use zarrs_codec::{
 };
 use zarrs_codec::{
     ArrayCodecTraits, ArrayToArrayCodecGeometryIdentityTraits, CodecError, CodecSpecificOptions,
-    PartialDecoderCapability, PartialEncoderCapability,
 };
 use zarrs_plugin::ZarrVersion;
 
@@ -40,10 +39,7 @@ pub(crate) const fn nz(value: u64) -> NonZeroU64 {
     NonZeroU64::new(value).unwrap()
 }
 
-/// An identity array-to-array codec that deliberately does not implement `partial_decoder`.
-///
-/// It therefore always resolves to [`CodecPartialDefault`](zarrs_codec::CodecPartialDefault),
-/// unlike any real codec, which may gain a bespoke partial codec at any time.
+/// An identity array-to-array codec that uses the default whole-chunk partial decode plan.
 #[derive(Debug)]
 pub(crate) struct IdentityCodec;
 
@@ -62,20 +58,6 @@ impl CodecTraits for IdentityCodec {
         _options: &CodecMetadataOptions,
     ) -> Result<Option<Configuration>, CodecCreateError> {
         Ok(Some(Configuration::default()))
-    }
-
-    fn partial_decoder_capability(&self) -> PartialDecoderCapability {
-        // The default array-to-array partial decoder supports partial read/decode.
-        PartialDecoderCapability {
-            partial_read: true,
-            partial_decode: true,
-        }
-    }
-
-    fn partial_encoder_capability(&self) -> PartialEncoderCapability {
-        PartialEncoderCapability {
-            partial_encode: false,
-        }
     }
 }
 
@@ -154,12 +136,10 @@ impl ArrayToArrayCodecTraits for IdentityCodecBound {
     }
 }
 
-/// A non-identity array-to-array codec that deliberately does not implement `partial_decoder`.
+/// A non-identity array-to-array codec that uses the default whole-chunk partial decode plan.
 ///
-/// It wraps [`TransposeCodec`] while resolving its partial decoder to
-/// [`CodecPartialDefault`](zarrs_codec::CodecPartialDefault), verifying that
-/// [`CodecPartialDefault`](zarrs_codec::CodecPartialDefault) maps chunk-local subchunk grids
-/// through [`ArrayToArrayCodecGeometryTraits::decoded_local_subchunk_grids`].
+/// It wraps [`TransposeCodec`] while verifying that default planned partial decoding maps
+/// chunk-local subchunk grids through [`ArrayToArrayCodecGeometryTraits::decoded_local_subchunk_grids`].
 ///
 /// Its direct decoder is a separate object that forwards to the transpose codec's, and it counts
 /// decode calls so tests can check which decode path a codec chain took.
@@ -247,19 +227,6 @@ impl CodecTraits for DefaultPartialTransposeCodec {
         options: &CodecMetadataOptions,
     ) -> Result<Option<Configuration>, CodecCreateError> {
         self.inner.configuration(version, options)
-    }
-
-    fn partial_decoder_capability(&self) -> PartialDecoderCapability {
-        PartialDecoderCapability {
-            partial_read: true,
-            partial_decode: true,
-        }
-    }
-
-    fn partial_encoder_capability(&self) -> PartialEncoderCapability {
-        PartialEncoderCapability {
-            partial_encode: false,
-        }
     }
 }
 
@@ -581,7 +548,7 @@ pub(crate) fn cases() -> Vec<Case> {
             absent_chunk_indices: vec![1, 0],
             local_subchunk_shape: vec![nz(2), nz(2)],
         },
-        // `IdentityCodec` has no bespoke partial decoder, so it exercises `CodecPartialDefault`.
+        // `IdentityCodec` has no bespoke partial decode plan, exercising the default fallback.
         Case {
             name: "identity",
             codec: Some(Arc::new(IdentityCodec)),

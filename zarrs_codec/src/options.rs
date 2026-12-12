@@ -4,7 +4,7 @@
 ///
 /// These are passed at each encode/decode call and control runtime behaviour such as checksum validation, storing empty chunks, and partial encoding.
 /// They are distinct from [`CodecSpecificOptions`](super::CodecSpecificOptions), which carry codec-specific configuration,
-/// and [`Resources`](super::Resources), which set the resources an operation may use.
+/// and [`ComputeResources`](super::ComputeResources), which set the compute resources an operation may use.
 ///
 /// The default values are:
 /// - `validate_checksums`: `true`

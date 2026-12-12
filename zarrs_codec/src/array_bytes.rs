@@ -240,6 +240,7 @@ impl<'a> ArrayBytes<'a> {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn new_empty(data_type: &DataType) -> Result<Self, CodecError> {
         match data_type {
             DataType::Fixed(_) => Ok(Self::new_flen(vec![])),
@@ -1297,6 +1298,50 @@ pub fn decode_into_array_bytes_target_elements(
 ) -> Result<(), CodecError> {
     check_bytes(data_type, bytes, target, positions.len() as u64)?;
     decode_into_target(bytes, target, TargetElements::Positions(positions))
+}
+
+/// Check that `bytes` holds `num_elements` elements with the layout of `target`.
+///
+/// The element size and optional nesting of `target` stand in for a data type.
+fn check_bytes_layout(
+    bytes: &ArrayBytes,
+    target: &ArrayBytesTarget<'_>,
+    num_elements: u64,
+) -> Result<(), CodecError> {
+    match (bytes, target) {
+        (ArrayBytes::Fixed(bytes), ArrayBytesTarget::Fixed(view)) => {
+            let len = num_elements
+                .checked_mul(view.data_type_size() as u64)
+                .and_then(|len| usize::try_from(len).ok())
+                .ok_or_else(|| {
+                    CodecError::Other("array byte length overflows usize".to_string())
+                })?;
+            Ok(validate_bytes_flen(bytes, len)?)
+        }
+        (ArrayBytes::Optional(optional_bytes), ArrayBytesTarget::Optional(optional_target)) => {
+            let mask_len = optional_bytes.mask().len();
+            if mask_len as u64 != num_elements {
+                return Err(
+                    InvalidNumberOfElementsError::new(mask_len as u64, num_elements).into(),
+                );
+            }
+            check_bytes_layout(optional_bytes.data(), optional_target.data(), num_elements)
+        }
+        (_, ArrayBytesTarget::Fixed(_)) => Err(ExpectedFixedLengthBytesError.into()),
+        (_, ArrayBytesTarget::Optional(_)) => Err(ExpectedOptionalBytesError.into()),
+    }
+}
+
+/// Decode `bytes` into `target`, checking `bytes` against the layout of `target`.
+///
+/// This is [`decode_into_array_bytes_target`] for callers that do not have the data type of the elements.
+/// Errors are returned before anything is written.
+pub(crate) fn decode_into_array_bytes_target_layout(
+    bytes: &ArrayBytes,
+    target: &mut ArrayBytesTarget<'_>,
+) -> Result<(), CodecError> {
+    check_bytes_layout(bytes, target, target.num_elements())?;
+    decode_into_target(bytes, target, TargetElements::All)
 }
 
 /// Decode `bytes` into the `elements` of `target`.

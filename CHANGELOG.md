@@ -59,6 +59,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Building an array or its metadata returns a chunk key encoding creation error if the encoding has no Zarr V3 name.
 - **Breaking**: Pass `Resources` per array and chunk-cache operation instead of setting the compute target in `CodecOptions` or `Config`
   - `chunk_concurrent_minimum` is private array state initialized from `Config`; `concurrency_chunks_and_codec` takes the minimum directly instead of `CodecOptions`
+- Implement partial decoding and prepared decoding (`plan_decode`, `prepare_decode`) for `OptionalCodec`, decoding the validity mask first, skipping data I/O completely when all requested elements are null, and fetching only the sparse data indices needed otherwise
 - **Breaking**: Add operation traits decoupling array methods from the `Array` type: `ArrayOps`, `ArrayMutOps`, `{Sync,Async}ArrayReadOps`, `{Sync,Async}ArrayWriteOps`, and `{Sync,Async}ArrayUpdateOps`
   - These are implemented as inherent traits on `Array` and `ArrayCached`
   - Array getter methods provided by these traits are no longer `const`
@@ -123,7 +124,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Fix invalidating a whole chunk cache to discard retrievals in progress, as invalidating a chunk does, so a chunk read before a write is not cached after it
 - Subchunks
   - **Breaking**: Remove `[Async]ArrayShardedReadableExt[Cache]`, whose methods are now part of `{Sync,Async}ArrayReadOps`
-    - `[async_]retrieve_encoded_subchunk` and `[async_]subchunk_byte_range` are removed; use `ShardingPartialDecoder::{[async_]retrieve_subchunk_encoded,subchunk_byte_range}` for low-level encoded subchunk access
+    - `[async_]retrieve_encoded_subchunk` and `[async_]subchunk_byte_range` are removed
   - **Breaking**: Remove `ArrayShardedExt`, whose `subchunk_grid` and `subchunk_shape` are now part of `ArrayOps`
     - `is_sharded` and `is_exclusively_sharded` are removed; query `ArrayOps::subchunk_grid()` instead
   - **Breaking**: `ArrayOps::subchunk_grid()` returns `ChunkGridDecodedRef<'_>`, which distinguishes an absent subchunk grid from one that is only resolvable per chunk
@@ -186,7 +187,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - To decode directly into (possibly uninitialised) targets, implement the `unsafe` `ArrayToBytesCodecDirectDecodeTraits::decode_into_direct` or `{Sync,Async}ArrayPartialDecoderDirectDecodeTraits::partial_decode_into_direct` and return `Some(self)` from the new `as_direct_decoder`; otherwise `decode_into` and `partial_decode_into` decode and copy
 - Expose `CodecChain` and `CodecChainBound` from `zarrs_codec`, retaining the existing `zarrs` re-exports
 
-`zarrs_codec` 0.2.1 → 0.3.0 (**Breaking**): `Sync`-prefixed sync partial codec traits and dual `ByteIntervalPartialDecoder<T>`; per-operation resources and deferred decoding; codecs bind to a data type and fill value at array creation; owned, subdividable, strided decode targets; `CowBytes` bytes; subchunk-grid traits replace partial decode granularity; `u32`/`u64` `ArrayBytesOffsets`; `ArrayBytesMask` guarantees optional masks are 0 or 1
+`zarrs_codec` 0.2.1 → 0.3.0 (**Breaking**): sans-I/O planned partial decoding and encoding (`plan` module) replacing per-codec partial decoder and encoder factories, `CodecPartialDefault`, `PartialDecoderCapability`, `PartialEncoderCapability`, and `ByteIntervalPartialDecoder`; per-operation resources and deferred decoding; codecs bind to a data type and fill value at array creation; owned, subdividable, strided decode targets; `CowBytes` bytes; subchunk-grid traits replace partial decode granularity; `u32`/`u64` `ArrayBytesOffsets`; `ArrayBytesMask` guarantees optional masks are 0 or 1
 
 #### General
 - Add `zarrs_codec::stream::BytePayload` for encoded byte payloads
@@ -195,7 +196,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Avoid allocating codec representation vectors during whole-chunk decoding when the corresponding codec stages are absent
 - Avoid allocating unused codec representation vectors when computing recommended concurrency
 - Add aliases for shared codec and partial codec handles, re-exported from `zarrs::array` and available through `zarrs::array::codec::api`
+- Add `CodecChainBound::new`, and expose `PlannedArrayPartialDecoder::{prepare_sync, prepare_async, from_prepared}`, `SyncPlannedArrayPartialEncoder::new`, and `AsyncPlannedArrayPartialEncoder::new`
+- **Breaking**: Decouple `zarrs_codec` from `zarrs_storage`, `async`/`futures`, and direct `rayon` dependencies (`zarrs_codec` now depends directly on `zarrs_byte_range`, `cowbytes`, and `maybe_send_sync`, drops its `async` feature, and re-exports `zarrs_codec::byte_range`)
+- **Breaking**: Move `Resources` from `zarrs_codec` into `zarrs` (exported at `zarrs::Resources` and `zarrs::array::Resources`, defaulting to Rayon's thread count or `1` on `wasm32`) and default `zarrs_codec::ComputeResources` to `std::thread::available_parallelism()`
+- **Breaking**: Separate storage errors from codec errors and expose the sans-I/O task drivers
+  - Add `CodecIoError` (re-exported from `zarrs::array` and `zarrs::array::codec`, convertible into `ArrayError`) and remove `CodecError::StorageError`
+  - `{Sync,Async}BytesPartial{Decoder,Encoder}Traits` return `StorageError` directly; `{Sync,Async}ArrayPartial{Decoder,Encoder}Traits`, `{Sync,Async}ArrayPartialDecoderSubchunkingTraits`, and `PlannedArrayPartialDecoder` / `{Sync,Async}PlannedArrayPartialEncoder` return `CodecIoError`
+  - Expose `zarrs::array::codec::driver::{drive, async_drive, drive_write, async_drive_write}`; existence-only reads query `exists()`, so partial updates of `bytes` chunks work with handles that do not support `size()`
+- **Breaking**: Move `{Sync,Async}{Array,Bytes}Partial{Decoder,Encoder}` aliases, `{Sync,Async}{Array,Bytes}Partial{Decoder,Encoder}Traits`, `{Sync,Async}ArrayPartialDecoderSubchunkingTraits`, and `ArrayPartialDecoderNoSubchunkingTraits` (and their `(storage, key)` and in-memory implementations) from `zarrs_codec` into `zarrs` (re-exported from `zarrs::array` and `zarrs::array::codec`)
+- **Breaking**: Replace per-codec partial decoder and encoder factories with planned partial decoding and encoding across all codec chains and array read/update operations
+  - Remove `partial_decoder`, `async_partial_decoder`, `partial_encoder`, and `async_partial_encoder` from `ArrayToArrayCodecTraits`, `ArrayToBytesCodecTraits`, and `BytesToBytesCodecTraits`, remove `CodecPartialDefault`, `PartialDecoderCapability`, `PartialEncoderCapability`, `CodecTraits::partial_decoder_capability`, `CodecTraits::partial_encoder_capability`, and `ByteIntervalPartialDecoder`, and remove `ShardingPartialDecoder` and `ShardingPartialEncoder`
+  - Expose `PlannedArrayPartialDecoder`, `SyncPlannedArrayPartialEncoder`, and `AsyncPlannedArrayPartialEncoder` for creating reusable partial decoders and encoders backed by `PreparedDecoder` and `PartialEncodeState`
+  - Custom codecs that do not override `source_step`, `plan_decode_request`, `plan_decode`, `prepare_decode`, `as_partial_encoder`, or `plan_partial_encode` fall back to whole-chunk decoding and read-modify-write encoding automatically
+  - Add planned partial encoding support for `fixedscaleoffset` and nested `sharding_indexed` (preserving untouched inner subchunks without decoding or re-encoding them)
 - **Breaking**: `ArrayBytes` and `ArrayBytesTarget` are non-exhaustive, so downstream matches require a wildcard arm
+- The direct decoder safety contract also covers planned and prepared target writes, including decoders produced by partial encode states.
+- Planned partial decoders and encoders dispatch through the decoder returned by `try_into_direct_decoder` and reuse the returned codec for checked placement on fallback.
 - **Breaking**: `update_array_bytes` takes `&DataType` instead of `DataTypeSize`, validating each optional layer, and `CodecError::CodecCreateError` holds a `Box<CodecCreateError>` to keep array results small
 - Return errors when fill requests or expected optional mask lengths exceed platform limits
 - **Breaking**: Bind array codec chains eagerly during array construction and use the bound chain for runtime and representation queries
@@ -227,7 +243,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Fix `Array::[async_]partial_encoder` leaving trailing bytes of the previous chunk if a bytes-to-bytes codec (e.g. `zstd`) re-encoded the chunk shorter, which could make it undecodable
   - Fix partial chunk writes with `experimental_partial_encoding` (and direct `bytes` partial encoders) storing a missing chunk if only the fill value is written, unless `store_empty_chunks` is enabled
     - *Behavioural change*: an empty partial chunk write no longer stores a missing chunk, even if `store_empty_chunks` is enabled
-  - Fix partial decode and partial encode of lossy array-to-array codecs (`bitround`, `numcodecs.fixedscaleoffset`) to return the outer fill value for missing chunks and avoid erasing non-fill chunks whose encoded representation matches the encoded fill value
+  - Fix partial decode and partial encode of lossy array-to-array codecs (`bitround`, `numcodecs.fixedscaleoffset`) to use explicit fill-preservation guarantees, return the outer fill value for missing chunks and avoid erasing non-fill chunks whose encoded representation matches the encoded fill value
   - Return errors instead of panicking on overflowing chunk/shard shapes or invalid custom `Indexer` coordinates and inverted byte ranges in `CodecChainBound`, `sharding_indexed`, `bytes`, and `packbits` partial codecs
   - Fix partial codecs to validate indexers against their own decoded shape
 - Fix the partial decode granularity potentially being incorrect with multiple array-to-array codecs
@@ -240,9 +256,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Add `SubchunkWriteOrder::{Lexicographic,Colexicographic,Morton}` for writing subchunks in row-major, column-major, or Morton (Z-order) order
   - *Deprecated*: `SubchunkWriteOrder::C` is soft deprecated in favour of `SubchunkWriteOrder::Lexicographic` and will be removed in a future release
   - **Breaking**: Remove `SubchunkWriteOrder::Random`; use `SubchunkWriteOrder::Unordered` for the same behaviour
-- Expose `ShardingCodecBound` and the generic `ShardingPartialDecoder<T>` API (supporting both sync and async) for low-level encoded subchunk access (see `sharding` module docs)
+- Expose `ShardingCodecBound` for bound sharding codec operations (see `sharding` module docs)
   - **Breaking**: `ShardingCodec::{compact,decode_into}` move to `ShardingCodecBound`, and `ShardingCodec::decode_index` is removed
+  - Prepare synchronous shard decoders without entering the task loop for a single index read
 - Support efficient asynchronous partial encoding, and partial encoding with generic indexers
+- Read the whole subchunks of a partial shard decode with one `partial_decode_many` request per worker, rather than a request per subchunk
 - Limit partial-encode subchunk concurrency and split the concurrent target between subchunks and their inner codecs, including async partial encoding
 - Avoid copying each encoded inner chunk
 - Fix decoding optional data types, which could be encoded but not decoded
@@ -264,7 +282,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking**: `packbits` requires components of at most 64 bits and matching data type/component sizes
 - Add `NumcodecsPackBitsCodec` for Numcodecs-compatible boolean packing (V2 `packbits`, V3 `numcodecs.packbits`)
 - Bind full-width whole-byte layouts without padding to the little-endian `bytes` codec for direct output placement
-- Copy only the packed bytes that are unpacked when unpacking part of a chunk
+- Copy only the packed bytes that are unpacked when unpacking part of a chunk, and pass disjoint packed ranges directly through `numcodecs.packbits` partial reads
 - Pack and unpack one-bit components of one byte (e.g. `bool`) eight at a time, about 20 and 14 times faster
 - Unpack one-bit components of one byte (e.g. `bool`, including through `numcodecs.packbits`) directly into output views whose contiguous regions have at least 1024 elements
 - Fix `packbits` sign extension, which was missing when partially decoding `int2`/`int4` and stopped at the byte containing the sign bit for multi-byte signed values

@@ -3,20 +3,11 @@ use zarrs_metadata::v2::MetadataV2;
 use zarrs_metadata::v3::MetadataV3;
 use zarrs_plugin::{ExtensionName, MaybeSend, MaybeSync, ZarrVersion};
 
-use crate::{
-    Codec, CodecCreateError, CodecMetadataOptions, PartialDecoderCapability,
-    PartialEncoderCapability,
-};
+use crate::{Codec, CodecCreateError, CodecMetadataOptions};
 
 pub(crate) mod array;
-#[cfg(feature = "async")]
-pub(crate) mod array_partial_async;
-pub(crate) mod array_partial_sync;
 pub(crate) mod array_to_array;
 pub(crate) mod array_to_bytes;
-#[cfg(feature = "async")]
-pub(crate) mod bytes_partial_async;
-pub(crate) mod bytes_partial_sync;
 pub(crate) mod bytes_to_bytes;
 
 /// Trait for creating a codec from Zarr V2 metadata.
@@ -81,10 +72,4 @@ pub trait CodecTraits: ExtensionName + MaybeSend + MaybeSync {
     ) -> Result<Option<Configuration>, CodecCreateError> {
         self.configuration(ZarrVersion::V2, options)
     }
-
-    /// Returns the partial decoder capability of this codec.
-    fn partial_decoder_capability(&self) -> PartialDecoderCapability;
-
-    /// Returns the partial encoder capability of this codec.
-    fn partial_encoder_capability(&self) -> PartialEncoderCapability;
 }

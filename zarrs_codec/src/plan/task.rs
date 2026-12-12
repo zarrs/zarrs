@@ -1,11 +1,16 @@
 //! Sans-I/O task protocol types for planned codec operations.
 
-use maybe_send_sync::MaybeSend;
-use smallvec::SmallVec;
-use zarrs_storage::byte_range::ByteRange;
+use std::sync::Arc;
 
+use maybe_send_sync::{MaybeSend, MaybeSync};
+use smallvec::SmallVec;
+use zarrs_byte_range::ByteRange;
+
+use super::encode::{PartialEncodeState, WriteOp};
+use super::prepare::PreparedDecoder;
 use super::source::ByteSource;
-use crate::{ArrayBytes, CodecError, ComputeResources, CowBytes};
+use crate::stream::BytePayload;
+use crate::{ArrayBytes, CodecError, ComputeResources, CowBytes, RecommendedConcurrency};
 
 /// Execution context passed into pure compute steps by drivers.
 #[derive(Clone, Debug)]
@@ -27,12 +32,13 @@ impl ComputeCtx {
     }
 }
 
-/// Lightweight scheduling hint attached to a deferred step.
-#[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
-pub struct StepHint {
-    /// Approximate bytes to be processed by the compute continuation (`0` = trivial / keep inline).
-    pub compute_bytes: u64,
-}
+// TODO: scheduling hint for drivers (e.g. offload large computes); restore when a driver consumes it.
+// /// Lightweight scheduling hint attached to a deferred step.
+// #[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
+// pub struct StepHint {
+//     /// Approximate bytes to be processed by the compute continuation (`0` = trivial / keep inline).
+//     pub compute_bytes: u64,
+// }
 
 /// What a [`DeferredStep`] needs from its [`ByteSource`].
 #[non_exhaustive]
@@ -42,6 +48,15 @@ pub enum ReadIntent {
     None,
     /// Fetch these byte ranges from the step's [`ByteSource`].
     Ranges(SmallVec<[ByteRange; 1]>),
+    /// Fetch these byte ranges and report the source window's total byte length in
+    /// [`Reads::Present::total_size`].
+    RangesWithSize(SmallVec<[ByteRange; 1]>),
+    /// Query only whether the source exists and its total byte length.
+    SizeOnly,
+    /// Query only whether the source exists.
+    ///
+    /// Drivers supply [`Reads::Missing`], or [`Reads::Present`] with no slices and no total size.
+    Exists,
 }
 
 /// Result supplied by a driver to [`DeferredStep::run`].
@@ -49,19 +64,65 @@ pub enum ReadIntent {
 pub enum Reads<'a> {
     /// Stored value does not exist, or the step had [`ReadIntent::None`].
     Missing,
-    /// Stored value exists; `slices` is 1-to-1 with the requested [`ByteRange`]s.
+    /// Stored value exists; `slices` is 1-to-1 with the requested [`ByteRange`]s (empty for
+    /// [`ReadIntent::SizeOnly`] and [`ReadIntent::Exists`]).
     Present {
         /// The fetched and validated byte slices.
         slices: SmallVec<[CowBytes<'a>; 1]>,
+        /// Total logical byte length of the source window, when requested or known.
+        total_size: Option<u64>,
     },
 }
 
 impl<'a> Reads<'a> {
-    /// Construct [`Reads::Present`] from `slices`.
+    /// Take the slice of a single-range read and the total size, or [`None`] if the source is missing.
+    ///
+    /// # Errors
+    /// Returns a [`CodecError`] if the read does not hold exactly one slice.
+    pub fn into_single_with_size(self) -> Result<Option<(CowBytes<'a>, Option<u64>)>, CodecError> {
+        match self {
+            Self::Missing => Ok(None),
+            Self::Present {
+                mut slices,
+                total_size,
+            } => {
+                let len = slices.len();
+                match (len, slices.pop()) {
+                    (1, Some(slice)) => Ok(Some((slice, total_size))),
+                    _ => Err(CodecError::Other(format!(
+                        "expected a single slice for a single-range read, got {len}"
+                    ))),
+                }
+            }
+        }
+    }
+
+    /// Take the slice of a single-range read, or [`None`] if the source is missing.
+    ///
+    /// # Errors
+    /// Returns a [`CodecError`] if the read does not hold exactly one slice.
+    pub fn into_single(self) -> Result<Option<CowBytes<'a>>, CodecError> {
+        Ok(self.into_single_with_size()?.map(|(slice, _)| slice))
+    }
+
+    /// Construct [`Reads::Present`] from `slices` with no reported total size.
     #[must_use]
     pub fn present(slices: impl Into<SmallVec<[CowBytes<'a>; 1]>>) -> Self {
         Self::Present {
             slices: slices.into(),
+            total_size: None,
+        }
+    }
+
+    /// Construct [`Reads::Present`] from `slices` and an optional logical `total_size`.
+    #[must_use]
+    pub fn present_with_size(
+        slices: impl Into<SmallVec<[CowBytes<'a>; 1]>>,
+        total_size: Option<u64>,
+    ) -> Self {
+        Self::Present {
+            slices: slices.into(),
+            total_size,
         }
     }
 }
@@ -75,8 +136,233 @@ pub enum TaskValue<'a> {
     None,
     /// Decoded array bytes.
     Array(ArrayBytes<'a>),
-    /// Raw bytes.
-    Bytes(CowBytes<'a>),
+    // TODO: raw byte values for external drivers.
+    // /// Raw bytes.
+    // Bytes(CowBytes<'a>),
+    /// Contiguous or vectored encoded byte payload.
+    Payload(BytePayload<'a>),
+    /// A reusable prepared partial decoder.
+    Prepared(Arc<dyn PreparedDecoder>),
+    /// Codec-private state persisted across sequential partial encodes.
+    EncodeState(PartialEncodeState),
+}
+
+/// I/O and scheduling description for one child of an [`IndexedTasks`] implementation.
+#[derive(Debug)]
+pub enum ChildStep<'a> {
+    /// No work for this index (produces [`TaskValue::None`] in [`Join::Collect`]).
+    Skip,
+    /// Pure compute with no I/O (e.g. filling a target, or returning [`Outcome::Next`]).
+    // TODO: scheduling hint for drivers (e.g. offload large computes); restore when a driver consumes it.
+    // Compute {
+    //     /// Scheduling hint for the compute step.
+    //     hint: StepHint,
+    // },
+    Compute,
+    /// Fetch `intent` from `source`, then run [`IndexedTasks::compute`] with the resolved reads.
+    Read {
+        /// Byte source for this child's read.
+        source: ByteSource<'a>,
+        /// What bytes to fetch from `source`.
+        intent: ReadIntent,
+        // TODO: scheduling hint for drivers (e.g. offload large computes); restore when a driver consumes it.
+        // /// Scheduling hint for the compute step.
+        // hint: StepHint,
+    },
+}
+
+/// Indexed parallel child tasks that describe each child's I/O and compute without allocating a
+/// boxed closure per child.
+pub trait IndexedTasks<'a>: MaybeSend + MaybeSync {
+    /// Total number of child indices (`0..self.len()`).
+    fn len(&self) -> usize;
+
+    /// Returns `true` if there are zero child indices.
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Concurrency hint for a single child's inner compute (enables outer/inner concurrency
+    /// splitting on nested subchunking).
+    fn child_concurrency(&self) -> RecommendedConcurrency {
+        RecommendedConcurrency::new_maximum(1)
+    }
+
+    /// Describe the I/O needed for child `index`.
+    ///
+    /// # Errors
+    /// Returns a [`CodecError`] if planning the child step fails.
+    fn step(&self, index: usize) -> Result<ChildStep<'a>, CodecError>;
+
+    /// Execute the pure compute step for child `index` given its resolved `reads`.
+    ///
+    /// # Errors
+    /// Returns a [`CodecError`] if decoding or computing fails.
+    fn compute(
+        &self,
+        index: usize,
+        reads: Reads<'a>,
+        ctx: &ComputeCtx,
+    ) -> Result<Outcome<'a>, CodecError>;
+}
+
+/// Child work items executed by [`Outcome::Fork`].
+pub enum Children<'a> {
+    /// Explicit vector of heterogeneous child tasks.
+    Tasks(Vec<Task<'a>>),
+    /// Indexed children without per-child boxed closures.
+    Indexed(Arc<dyn IndexedTasks<'a> + 'a>),
+}
+
+impl std::fmt::Debug for Children<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Tasks(tasks) => f.debug_tuple("Tasks").field(&tasks.len()).finish(),
+            Self::Indexed(indexed) => f.debug_tuple("Indexed").field(&indexed.len()).finish(),
+        }
+    }
+}
+
+impl Children<'_> {
+    /// Return the number of child tasks.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        match self {
+            Self::Tasks(tasks) => tasks.len(),
+            Self::Indexed(indexed) => indexed.len(),
+        }
+    }
+
+    /// Returns `true` if there are zero children.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Concurrency hint for a single child's inner compute.
+    #[must_use]
+    pub fn child_concurrency(&self) -> RecommendedConcurrency {
+        match self {
+            Self::Tasks(_) => RecommendedConcurrency::new_maximum(1),
+            Self::Indexed(indexed) => indexed.child_concurrency(),
+        }
+    }
+}
+
+/// Object-safe wrapper around a `Join::Collect` closure that respects [`MaybeSend`].
+trait JoinCollectFnBox<'a>: MaybeSend {
+    fn call(
+        self: Box<Self>,
+        values: Vec<TaskValue<'a>>,
+        ctx: &ComputeCtx,
+    ) -> Result<Outcome<'a>, CodecError>;
+}
+
+impl<'a, F> JoinCollectFnBox<'a> for F
+where
+    F: FnOnce(Vec<TaskValue<'a>>, &ComputeCtx) -> Result<Outcome<'a>, CodecError> + MaybeSend + 'a,
+{
+    fn call(
+        self: Box<Self>,
+        values: Vec<TaskValue<'a>>,
+        ctx: &ComputeCtx,
+    ) -> Result<Outcome<'a>, CodecError> {
+        (*self)(values, ctx)
+    }
+}
+
+/// Reduction closure invoked by [`Join::Collect`] with every child's [`TaskValue`] in index order.
+pub struct JoinCollectFn<'a>(Box<dyn JoinCollectFnBox<'a> + 'a>);
+
+impl std::fmt::Debug for JoinCollectFn<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("JoinCollectFn(..)")
+    }
+}
+
+impl<'a> JoinCollectFn<'a> {
+    /// Invoke the reduction closure with the collected child values and compute context.
+    ///
+    /// # Errors
+    /// Returns a [`CodecError`] if the reduction fails.
+    pub fn call(
+        self,
+        values: Vec<TaskValue<'a>>,
+        ctx: &ComputeCtx,
+    ) -> Result<Outcome<'a>, CodecError> {
+        self.0.call(values, ctx)
+    }
+}
+
+/// Object-safe wrapper around a `Join::Then` closure that respects [`MaybeSend`].
+trait JoinThenFnBox<'a>: MaybeSend {
+    fn call(self: Box<Self>, ctx: &ComputeCtx) -> Result<Outcome<'a>, CodecError>;
+}
+
+impl<'a, F> JoinThenFnBox<'a> for F
+where
+    F: FnOnce(&ComputeCtx) -> Result<Outcome<'a>, CodecError> + MaybeSend + 'a,
+{
+    fn call(self: Box<Self>, ctx: &ComputeCtx) -> Result<Outcome<'a>, CodecError> {
+        (*self)(ctx)
+    }
+}
+
+/// Barrier continuation invoked by [`Join::Then`] once all children complete without collecting values.
+pub struct JoinThenFn<'a>(Box<dyn JoinThenFnBox<'a> + 'a>);
+
+impl std::fmt::Debug for JoinThenFn<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("JoinThenFn(..)")
+    }
+}
+
+impl<'a> JoinThenFn<'a> {
+    /// Invoke the barrier continuation.
+    ///
+    /// # Errors
+    /// Returns a [`CodecError`] if the continuation fails.
+    pub fn call(self, ctx: &ComputeCtx) -> Result<Outcome<'a>, CodecError> {
+        self.0.call(ctx)
+    }
+}
+
+/// Barrier or reduction executed after every child of an [`Outcome::Fork`] completes and `children`
+/// has been dropped.
+#[derive(Debug)]
+pub enum Join<'a> {
+    /// Collect every child's [`TaskValue`] in index order (`TaskValue::None` for skipped children)
+    /// and reduce them.
+    Collect(JoinCollectFn<'a>),
+    /// Barrier only — no `Vec<TaskValue>` is allocated (e.g. children decoded into a
+    /// [`SubdividedTarget`](super::SubdividedTarget)).
+    Then(JoinThenFn<'a>),
+}
+
+impl<'a> Join<'a> {
+    /// Construct [`Join::Collect`] from a reduction closure.
+    #[must_use]
+    pub fn collect(
+        f: impl FnOnce(Vec<TaskValue<'a>>, &ComputeCtx) -> Result<Outcome<'a>, CodecError>
+        + MaybeSend
+        + 'a,
+    ) -> Self {
+        Self::Collect(JoinCollectFn(Box::new(f)))
+    }
+
+    /// Construct [`Join::Then`] from a barrier continuation.
+    #[must_use]
+    pub fn then(
+        f: impl FnOnce(&ComputeCtx) -> Result<Outcome<'a>, CodecError> + MaybeSend + 'a,
+    ) -> Self {
+        Self::Then(JoinThenFn(Box::new(f)))
+    }
+
+    /// Returns `true` if this join requires collecting child [`TaskValue`]s in index order.
+    #[must_use]
+    pub const fn wants_values(&self) -> bool {
+        matches!(self, Self::Collect(_))
+    }
 }
 
 /// The result of stepping a [`Task`].
@@ -87,13 +373,115 @@ pub enum Outcome<'a> {
     Value(TaskValue<'a>),
     /// Tail-call trampoline to another [`Task`] (driven iteratively without stack growth).
     Next(Box<Task<'a>>),
+    /// Independent parallel child tasks with an optional barrier or reduction.
+    ///
+    /// Drivers drop `children` before invoking `join`.
+    Fork {
+        /// Child tasks to execute.
+        children: Children<'a>,
+        /// Optional barrier or reduction run after all children complete.
+        join: Option<Join<'a>>,
+    },
+    /// Ordered storage mutations applied by a write driver, then yielding `then` (or
+    /// [`TaskValue::None`] when `then` is [`None`]).
+    Write {
+        /// Ordered write operations to apply to storage.
+        ops: SmallVec<[WriteOp<'a>; 1]>,
+        /// Optional terminal value returned by the write driver once all operations succeed.
+        ///
+        /// [`None`] yields [`TaskValue::None`] with zero heap allocation.
+        then: Option<Box<TaskValue<'a>>>,
+    },
 }
 
-impl Outcome<'_> {
+impl<'a> Outcome<'a> {
     /// Construct a terminal [`Outcome::Value`] carrying [`TaskValue::None`].
     #[must_use]
     pub const fn done() -> Self {
         Self::Value(TaskValue::None)
+    }
+
+    /// Construct [`Outcome::Write`] with `ops` and terminal value `then`.
+    #[must_use]
+    pub fn write(ops: impl Into<SmallVec<[WriteOp<'a>; 1]>>, then: TaskValue<'a>) -> Self {
+        let then = match then {
+            TaskValue::None => None,
+            other => Some(Box::new(other)),
+        };
+        Self::Write {
+            ops: ops.into(),
+            then,
+        }
+    }
+
+    /// Continue with `f` once this outcome yields its terminal [`TaskValue`].
+    ///
+    /// `f` runs now on a value, and is attached to the eventual value of a deferred outcome.
+    pub(crate) fn and_then_outcome(
+        self,
+        f: impl FnOnce(TaskValue<'a>, &ComputeCtx) -> Result<Outcome<'a>, CodecError> + MaybeSend + 'a,
+        ctx: &ComputeCtx,
+    ) -> Result<Self, CodecError> {
+        apply_and_then_outcome(self, f, ctx)
+    }
+
+    /// Construct [`Outcome::Write`] for a single [`WriteOp`] yielding [`TaskValue::None`].
+    #[must_use]
+    pub fn write_op(op: WriteOp<'a>) -> Self {
+        Self::Write {
+            ops: SmallVec::from_buf([op]),
+            then: None,
+        }
+    }
+}
+
+fn compose_join_and_then<'a, F>(join: Option<Join<'a>>, f: F) -> Join<'a>
+where
+    F: FnOnce(TaskValue<'a>, &ComputeCtx) -> Result<Outcome<'a>, CodecError> + MaybeSend + 'a,
+{
+    match join {
+        None => Join::then(move |ctx| f(TaskValue::None, ctx)),
+        Some(Join::Collect(j)) => {
+            Join::collect(move |vals, ctx| apply_and_then_outcome(j.call(vals, ctx)?, f, ctx))
+        }
+        Some(Join::Then(j)) => Join::then(move |ctx| apply_and_then_outcome(j.call(ctx)?, f, ctx)),
+    }
+}
+
+fn apply_and_then_outcome<'a, F>(
+    outcome: Outcome<'a>,
+    f: F,
+    ctx: &ComputeCtx,
+) -> Result<Outcome<'a>, CodecError>
+where
+    F: FnOnce(TaskValue<'a>, &ComputeCtx) -> Result<Outcome<'a>, CodecError> + MaybeSend + 'a,
+{
+    match outcome {
+        Outcome::Value(value) => f(value, ctx),
+        Outcome::Next(next) => Ok(Outcome::Next(Box::new((*next).and_then_boxed(Box::new(f))))),
+        Outcome::Fork { children, join } => Ok(Outcome::Fork {
+            children,
+            join: Some(compose_join_and_then(join, f)),
+        }),
+        Outcome::Write { ops, then } => and_then_after_write(ops, then, f, ctx),
+    }
+}
+
+/// Apply `f` to the value following write `ops`, which must complete with a value.
+fn and_then_after_write<'a, F>(
+    ops: SmallVec<[WriteOp<'a>; 1]>,
+    then: Option<Box<TaskValue<'a>>>,
+    f: F,
+    ctx: &ComputeCtx,
+) -> Result<Outcome<'a>, CodecError>
+where
+    F: FnOnce(TaskValue<'a>, &ComputeCtx) -> Result<Outcome<'a>, CodecError> + MaybeSend + 'a,
+{
+    match f(then.map_or(TaskValue::None, |b| *b), ctx)? {
+        Outcome::Value(value) => Ok(Outcome::write(ops, value)),
+        outcome => Err(CodecError::Other(format!(
+            "a continuation of a write outcome must complete with a value, got {outcome:?}"
+        ))),
     }
 }
 
@@ -118,11 +506,36 @@ where
 
 type ComputeFn<'a> = Box<dyn ComputeFnBox<'a> + 'a>;
 
+/// Object-safe wrapper around a fallible `FnOnce` post-step continuation that respects [`MaybeSend`].
+trait AndThenFnBox<'a>: MaybeSend {
+    fn call(
+        self: Box<Self>,
+        value: TaskValue<'a>,
+        ctx: &ComputeCtx,
+    ) -> Result<Outcome<'a>, CodecError>;
+}
+
+impl<'a, F> AndThenFnBox<'a> for F
+where
+    F: FnOnce(TaskValue<'a>, &ComputeCtx) -> Result<Outcome<'a>, CodecError> + MaybeSend + 'a,
+{
+    fn call(
+        self: Box<Self>,
+        value: TaskValue<'a>,
+        ctx: &ComputeCtx,
+    ) -> Result<Outcome<'a>, CodecError> {
+        (*self)(value, ctx)
+    }
+}
+
+type AndThenFn<'a> = Box<dyn AndThenFnBox<'a> + 'a>;
+
 /// A deferred sans-I/O step exposing everything a built-in or external driver needs.
 pub struct DeferredStep<'a> {
     source: Option<ByteSource<'a>>,
     intent: ReadIntent,
-    hint: StepHint,
+    // TODO: scheduling hint for drivers (e.g. offload large computes); restore when a driver consumes it.
+    // hint: StepHint,
     compute: ComputeFn<'a>,
 }
 
@@ -131,7 +544,6 @@ impl std::fmt::Debug for DeferredStep<'_> {
         f.debug_struct("DeferredStep")
             .field("source", &self.source)
             .field("intent", &self.intent)
-            .field("hint", &self.hint)
             .finish_non_exhaustive()
     }
 }
@@ -149,18 +561,22 @@ impl<'a> DeferredStep<'a> {
         &self.intent
     }
 
-    /// Return the scheduling [`StepHint`] for this step.
-    #[must_use]
-    pub const fn hint(&self) -> StepHint {
-        self.hint
-    }
+    // TODO: scheduling hint for drivers (e.g. offload large computes); restore when a driver consumes it.
+    // /// Return the scheduling [`StepHint`] for this step.
+    // #[must_use]
+    // pub const fn hint(&self) -> StepHint {
+    //     self.hint
+    // }
 
     /// Returns `true` if fulfilling [`intent`](Self::intent) requires external storage I/O.
     #[must_use]
     pub fn needs_external_io(&self) -> bool {
         match &self.intent {
             ReadIntent::None => false,
-            ReadIntent::Ranges(_) => self.source.as_ref().is_some_and(ByteSource::is_external),
+            ReadIntent::Ranges(_)
+            | ReadIntent::RangesWithSize(_)
+            | ReadIntent::SizeOnly
+            | ReadIntent::Exists => self.source.as_ref().is_some_and(ByteSource::is_external),
         }
     }
 
@@ -205,47 +621,181 @@ impl<'a> Task<'a> {
         Self(TaskStep::Ready(outcome))
     }
 
+    /// Construct a task that performs `intent` on `source`, then runs `compute`.
+    ///
+    /// `source` may be [`None`] only for [`ReadIntent::None`].
+    pub fn deferred(
+        source: Option<ByteSource<'a>>,
+        intent: ReadIntent,
+        compute: impl FnOnce(Reads<'a>, &ComputeCtx) -> Result<Outcome<'a>, CodecError> + MaybeSend + 'a,
+    ) -> Self {
+        Self(TaskStep::Deferred(DeferredStep {
+            source,
+            intent,
+            compute: Box::new(compute),
+        }))
+    }
+
     /// Construct a task that fetches `ranges` from `source`, then runs `compute`.
     pub fn read(
         source: ByteSource<'a>,
         ranges: impl Into<SmallVec<[ByteRange; 1]>>,
         compute: impl FnOnce(Reads<'a>, &ComputeCtx) -> Result<Outcome<'a>, CodecError> + MaybeSend + 'a,
     ) -> Self {
-        Self(TaskStep::Deferred(DeferredStep {
-            source: Some(source),
-            intent: ReadIntent::Ranges(ranges.into()),
-            hint: StepHint::default(),
-            compute: Box::new(compute),
-        }))
+        Self::deferred(Some(source), ReadIntent::Ranges(ranges.into()), compute)
+    }
+
+    /// Construct a task that fetches `ranges` from `source` along with the source window's total
+    /// logical byte length, then runs `compute`.
+    pub fn read_with_size(
+        source: ByteSource<'a>,
+        ranges: impl Into<SmallVec<[ByteRange; 1]>>,
+        compute: impl FnOnce(Reads<'a>, &ComputeCtx) -> Result<Outcome<'a>, CodecError> + MaybeSend + 'a,
+    ) -> Self {
+        Self::deferred(
+            Some(source),
+            ReadIntent::RangesWithSize(ranges.into()),
+            compute,
+        )
+    }
+
+    /// Construct a task that queries only whether `source` exists and its total logical byte
+    /// length, then runs `compute`.
+    pub fn size(
+        source: ByteSource<'a>,
+        compute: impl FnOnce(Reads<'a>, &ComputeCtx) -> Result<Outcome<'a>, CodecError> + MaybeSend + 'a,
+    ) -> Self {
+        Self::deferred(Some(source), ReadIntent::SizeOnly, compute)
+    }
+
+    /// Construct a task that queries only whether `source` exists, then runs `compute`.
+    ///
+    /// Prefer this over [`size`](Self::size) when the length is not needed, since not every
+    /// storage handle can report it.
+    pub fn exists(
+        source: ByteSource<'a>,
+        compute: impl FnOnce(Reads<'a>, &ComputeCtx) -> Result<Outcome<'a>, CodecError> + MaybeSend + 'a,
+    ) -> Self {
+        Self::deferred(Some(source), ReadIntent::Exists, compute)
     }
 
     /// Construct a pure deferred compute task requiring no I/O (`ReadIntent::None`).
     pub fn compute(
         compute: impl FnOnce(&ComputeCtx) -> Result<Outcome<'a>, CodecError> + MaybeSend + 'a,
     ) -> Self {
-        Self(TaskStep::Deferred(DeferredStep {
-            source: None,
-            intent: ReadIntent::None,
-            hint: StepHint::default(),
-            compute: Box::new(move |_reads: Reads<'a>, ctx: &ComputeCtx| compute(ctx)),
-        }))
+        Self::deferred(
+            None,
+            ReadIntent::None,
+            move |_reads: Reads<'a>, ctx: &ComputeCtx| compute(ctx),
+        )
     }
 
-    /// Attach a scheduling [`StepHint`] to a deferred task.
+    // TODO: scheduling hint for drivers (e.g. offload large computes); restore when a driver consumes it.
+    // /// Attach a scheduling [`StepHint`] to a deferred task.
+    // ///
+    // /// Has no effect on an already-[`Ready`](TaskStep::Ready) task.
+    // #[must_use]
+    // pub fn with_hint(mut self, hint: StepHint) -> Self {
+    //     if let TaskStep::Deferred(step) = &mut self.0 {
+    //         step.hint = hint;
+    //     }
+    //     self
+    // }
+
+    /// Transform the terminal [`TaskValue`] produced by this task.
     ///
-    /// Has no effect on an already-[`Ready`](TaskStep::Ready) task.
+    /// Runs inline with zero heap allocation when this task is already [`Ready`](TaskStep::Ready)
+    /// with [`Outcome::Value`] or [`Outcome::Write`].
     #[must_use]
-    pub fn with_hint(mut self, hint: StepHint) -> Self {
-        if let TaskStep::Deferred(step) = &mut self.0 {
-            step.hint = hint;
+    pub fn map(self, f: impl FnOnce(TaskValue<'a>) -> TaskValue<'a> + MaybeSend + 'a) -> Self {
+        match self.0 {
+            TaskStep::Ready(Outcome::Value(value)) => Self::value(f(value)),
+            TaskStep::Ready(Outcome::Write { ops, then }) => {
+                Self::ready(Outcome::write(ops, f(then.map_or(TaskValue::None, |b| *b))))
+            }
+            other => Self(other)
+                .and_then_impl(move |value, _ctx: &ComputeCtx| Ok(Outcome::Value(f(value)))),
         }
-        self
+    }
+
+    /// Attach a fallible post-step continuation executed with [`ComputeCtx`] once this task yields
+    /// its terminal [`TaskValue`] (after any [`Outcome::Next`] trampolines or [`Outcome::Fork`]
+    /// joins complete).
+    #[must_use]
+    pub fn and_then(
+        self,
+        f: impl FnOnce(TaskValue<'a>, &ComputeCtx) -> Result<TaskValue<'a>, CodecError> + MaybeSend + 'a,
+    ) -> Self {
+        self.and_then_impl(move |value, ctx: &ComputeCtx| f(value, ctx).map(Outcome::Value))
+    }
+
+    /// Attach a continuation that may itself defer, executed once this task yields its terminal
+    /// [`TaskValue`].
+    ///
+    /// The outcome of `f` replaces the terminal value, so it may read, fork or trampoline further.
+    pub(crate) fn and_then_outcome(
+        self,
+        f: impl FnOnce(TaskValue<'a>, &ComputeCtx) -> Result<Outcome<'a>, CodecError> + MaybeSend + 'a,
+    ) -> Self {
+        self.and_then_impl(f)
+    }
+
+    fn and_then_boxed(self, f: AndThenFn<'a>) -> Self {
+        match self.0 {
+            TaskStep::Ready(Outcome::Next(next)) => {
+                Self::ready(Outcome::Next(Box::new((*next).and_then_boxed(f))))
+            }
+            other => Self(other).and_then_impl(move |value, ctx| f.call(value, ctx)),
+        }
+    }
+
+    fn and_then_impl<F>(self, f: F) -> Self
+    where
+        F: FnOnce(TaskValue<'a>, &ComputeCtx) -> Result<Outcome<'a>, CodecError> + MaybeSend + 'a,
+    {
+        match self.0 {
+            TaskStep::Ready(Outcome::Value(value)) => Self::compute(move |ctx| f(value, ctx)),
+            TaskStep::Ready(Outcome::Next(next)) => {
+                Self::ready(Outcome::Next(Box::new((*next).and_then_boxed(Box::new(f)))))
+            }
+            TaskStep::Ready(Outcome::Fork { children, join }) => Self::ready(Outcome::Fork {
+                children,
+                join: Some(compose_join_and_then(join, f)),
+            }),
+            TaskStep::Ready(Outcome::Write { ops, then }) => {
+                Self::compute(move |ctx| and_then_after_write(ops, then, f, ctx))
+            }
+            TaskStep::Deferred(step) => {
+                let DeferredStep {
+                    source,
+                    intent,
+                    compute,
+                } = step;
+                Self(TaskStep::Deferred(DeferredStep {
+                    source,
+                    intent,
+                    compute: Box::new(move |reads: Reads<'a>, ctx: &ComputeCtx| {
+                        apply_and_then_outcome(compute.call(reads, ctx)?, f, ctx)
+                    }),
+                }))
+            }
+        }
     }
 
     /// Decompose this task into its next [`TaskStep`] for execution by a driver.
     #[must_use]
     pub fn into_step(self) -> TaskStep<'a> {
         self.0
+    }
+
+    /// Convert this task into an [`Outcome`], returning a [`Ready`](TaskStep::Ready) outcome
+    /// directly without boxing it into [`Outcome::Next`].
+    #[must_use]
+    pub fn into_outcome(self) -> Outcome<'a> {
+        match self.0 {
+            TaskStep::Ready(outcome) => outcome,
+            TaskStep::Deferred(_) => Outcome::Next(Box::new(self)),
+        }
     }
 }
 
@@ -257,11 +807,6 @@ mod tests {
     #[test]
     fn plan_type_sizes() {
         assert!(
-            size_of::<StepHint>() <= 8,
-            "StepHint size {}",
-            size_of::<StepHint>()
-        );
-        assert!(
             size_of::<ResolvedRange>() <= 40,
             "ResolvedRange size {}",
             size_of::<ResolvedRange>()
@@ -272,14 +817,19 @@ mod tests {
             size_of::<ByteSource<'_>>()
         );
         assert!(
-            size_of::<ReadIntent>() <= 40,
+            size_of::<ReadIntent>() <= 48,
             "ReadIntent size {}",
             size_of::<ReadIntent>()
         );
         assert!(
-            size_of::<Reads<'_>>() <= 48,
+            size_of::<Reads<'_>>() <= 64,
             "Reads size {}",
             size_of::<Reads<'_>>()
+        );
+        assert!(
+            size_of::<WriteOp<'_>>() <= 48,
+            "WriteOp size {}",
+            size_of::<WriteOp<'_>>()
         );
         assert!(
             size_of::<TaskValue<'_>>() <= 96,
@@ -321,5 +871,134 @@ mod tests {
         };
         assert!(step.needs_external_io());
         assert!(step.source().is_some_and(ByteSource::is_external));
+
+        for (source, external) in [
+            (ByteSource::external(), true),
+            (ByteSource::missing(), false),
+            (ByteSource::memory(CowBytes::from(vec![1u8])), false),
+        ] {
+            let TaskStep::Deferred(step) =
+                Task::exists(source, |_, _| Ok(Outcome::done())).into_step()
+            else {
+                panic!("expected deferred");
+            };
+            assert_eq!(step.intent(), &ReadIntent::Exists);
+            assert_eq!(step.needs_external_io(), external);
+        }
+    }
+
+    #[test]
+    fn map_and_and_then_propagate_across_next() {
+        let ctx = ComputeCtx::new(ComputeResources::default());
+
+        let task = Task::value(TaskValue::Payload(BytePayload::Single(CowBytes::from(
+            vec![1u8, 2],
+        ))))
+        .map(|v| {
+            let TaskValue::Payload(BytePayload::Single(b)) = v else {
+                panic!("expected Bytes");
+            };
+            TaskValue::Payload(BytePayload::Single(CowBytes::from(
+                b.iter().map(|x| x + 10).collect::<Vec<_>>(),
+            )))
+        });
+        let TaskStep::Ready(Outcome::Value(TaskValue::Payload(BytePayload::Single(b)))) =
+            task.into_step()
+        else {
+            panic!("expected Ready(Value)");
+        };
+        assert_eq!(b.as_ref(), &[11, 12]);
+
+        let mut task = Task::compute(|_| {
+            Ok(Outcome::Next(Box::new(Task::compute(|_| {
+                Ok(Outcome::Value(TaskValue::Payload(BytePayload::Single(
+                    CowBytes::from(vec![5u8]),
+                ))))
+            }))))
+        })
+        .and_then(|v, _| {
+            let TaskValue::Payload(BytePayload::Single(b)) = v else {
+                panic!("expected Bytes");
+            };
+            Ok(TaskValue::Payload(BytePayload::Single(CowBytes::from(
+                vec![b[0] * 3],
+            ))))
+        });
+
+        let result = loop {
+            let outcome = match task.into_step() {
+                TaskStep::Ready(o) => o,
+                TaskStep::Deferred(s) => s.run(Reads::Missing, &ctx).unwrap(),
+            };
+            match outcome {
+                Outcome::Value(v) => break v,
+                Outcome::Next(next) => task = *next,
+                Outcome::Fork { .. } | Outcome::Write { .. } => panic!("unexpected outcome"),
+            }
+        };
+        let TaskValue::Payload(BytePayload::Single(b)) = result else {
+            panic!("expected Bytes");
+        };
+        assert_eq!(b.as_ref(), &[15]);
+    }
+
+    #[test]
+    fn map_and_and_then_compose_over_fork() {
+        let ctx = ComputeCtx::new(ComputeResources::default());
+
+        // `map` over Fork with `join: None` attaches a `Join::Then` transforming `TaskValue::None`.
+        let task = Task::ready(Outcome::Fork {
+            children: Children::Tasks(Vec::new()),
+            join: None,
+        })
+        .map(|v| {
+            assert!(matches!(v, TaskValue::None));
+            TaskValue::Payload(BytePayload::Single(CowBytes::from(vec![7u8])))
+        });
+        let TaskStep::Ready(Outcome::Fork {
+            children,
+            join: Some(Join::Then(join)),
+        }) = task.into_step()
+        else {
+            panic!("expected Fork with Join::Then");
+        };
+        assert!(children.is_empty());
+        let Outcome::Value(TaskValue::Payload(BytePayload::Single(b))) = join.call(&ctx).unwrap()
+        else {
+            panic!("expected Bytes");
+        };
+        assert_eq!(b.as_ref(), &[7]);
+
+        // `and_then` over Fork with `Join::Collect` composes onto the reduced value.
+        let task = Task::ready(Outcome::Fork {
+            children: Children::Tasks(vec![Task::done()]),
+            join: Some(Join::collect(|vals, _| {
+                Ok(Outcome::Value(TaskValue::Payload(BytePayload::Single(
+                    CowBytes::from(vec![vals.len() as u8]),
+                ))))
+            })),
+        })
+        .and_then(|v, _| {
+            let TaskValue::Payload(BytePayload::Single(b)) = v else {
+                panic!("expected Bytes");
+            };
+            Ok(TaskValue::Payload(BytePayload::Single(CowBytes::from(
+                vec![b[0] + 41],
+            ))))
+        });
+        let TaskStep::Ready(Outcome::Fork {
+            children,
+            join: Some(Join::Collect(join)),
+        }) = task.into_step()
+        else {
+            panic!("expected Fork with Join::Collect");
+        };
+        assert_eq!(children.len(), 1);
+        let Outcome::Value(TaskValue::Payload(BytePayload::Single(b))) =
+            join.call(vec![TaskValue::None], &ctx).unwrap()
+        else {
+            panic!("expected Bytes");
+        };
+        assert_eq!(b.as_ref(), &[42]);
     }
 }

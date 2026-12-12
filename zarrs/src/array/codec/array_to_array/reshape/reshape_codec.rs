@@ -10,14 +10,12 @@ use crate::array::{
     unravel_index,
 };
 use zarrs_codec::{
-    ArrayBytes, ArrayBytesTarget, ArrayCodecTraits, ArrayToArrayCodecTraits, ChunkGridDecoded,
-    ChunkGridDecodedRef, ChunkGridEncoded, ChunkGridEncodedRef, CodecCreateError, CodecError,
-    CodecMetadataOptions, CodecOptions, CodecSpecificOptions, CodecTraits, ComputeResources,
-    PartialDecoderCapability, PartialEncoderCapability, RecommendedConcurrency, Resources,
-    SyncArrayPartialDecoderTraits, SyncArrayPartialEncoderTraits, UnboundArrayToArrayCodecTraits,
+    ArrayBytes, ArrayBytesTarget, ArrayCodecTraits, ArrayToArrayCodecDirectDecodeTraits,
+    ArrayToArrayCodecTraits, ChunkGridDecoded, ChunkGridDecodedRef, ChunkGridEncoded,
+    ChunkGridEncodedRef, CodecCreateError, CodecError, CodecMetadataOptions, CodecOptions,
+    CodecSpecificOptions, CodecTraits, ComputeResources, RecommendedConcurrency,
+    UnboundArrayToArrayCodecTraits,
 };
-#[cfg(feature = "async")]
-use zarrs_codec::{AsyncArrayPartialDecoderTraits, AsyncArrayPartialEncoderTraits};
 use zarrs_metadata::Configuration;
 use zarrs_metadata_ext::codec::reshape::{
     ReshapeCodecConfiguration, ReshapeCodecConfigurationV1, ReshapeShape,
@@ -64,22 +62,6 @@ impl ReshapeCodec {
     }
 }
 
-impl ReshapeCodecBound {
-    fn new_partial<T: ?Sized>(
-        &self,
-        input_handle: Arc<T>,
-        decoded_shape: &[NonZeroU64],
-    ) -> Result<super::reshape_codec_partial::ReshapeCodecPartial<T>, CodecError> {
-        let encoded_shape = super::get_encoded_shape(&self.shape, decoded_shape)?;
-        Ok(super::reshape_codec_partial::ReshapeCodecPartial::new(
-            input_handle,
-            decoded_shape,
-            &self.data_type,
-            encoded_shape,
-        ))
-    }
-}
-
 impl CodecTraits for ReshapeCodec {
     fn configuration(
         &self,
@@ -91,22 +73,8 @@ impl CodecTraits for ReshapeCodec {
         });
         Ok(Some(configuration.into()))
     }
-
-    fn partial_decoder_capability(&self) -> PartialDecoderCapability {
-        PartialDecoderCapability {
-            partial_read: true,
-            partial_decode: true,
-        }
-    }
-
-    fn partial_encoder_capability(&self) -> PartialEncoderCapability {
-        PartialEncoderCapability {
-            partial_encode: true,
-        }
-    }
 }
 
-#[cfg_attr(feature = "async", maybe_send_sync::async_trait)]
 impl UnboundArrayToArrayCodecTraits for ReshapeCodec {
     fn into_dyn(self: Arc<Self>) -> Arc<dyn UnboundArrayToArrayCodecTraits> {
         self as Arc<dyn UnboundArrayToArrayCodecTraits>
@@ -123,6 +91,44 @@ impl UnboundArrayToArrayCodecTraits for ReshapeCodec {
             data_type,
             fill_value,
         }))
+    }
+}
+
+impl ReshapeCodecBound {
+    fn map_indexer<'a>(
+        &self,
+        shape: &[NonZeroU64],
+        indexer: &zarrs_codec::plan::PlanIndexer<'a>,
+    ) -> Result<zarrs_codec::plan::PlanIndexer<'a>, CodecError> {
+        use zarrs_codec::ArrayToArrayCodecGeometryTraits;
+        use zarrs_codec::plan::PlanIndexer;
+
+        let encoded_shape = self.encoded_shape(shape)?;
+        indexer.validate(shape)?;
+        let subset_owned;
+        let subset_ref = match indexer {
+            PlanIndexer::Subset(subset) => Some(subset),
+            PlanIndexer::Borrowed(_) | PlanIndexer::Shared(_) => {
+                if let Some(subset) = indexer.as_indexer().as_array_subset() {
+                    subset_owned = subset.to_array_subset();
+                    Some(&subset_owned)
+                } else {
+                    None
+                }
+            }
+        };
+        if let Some(subset) = subset_ref
+            && !subset.is_empty()
+            && let Some(encoded_subset) = self.encoded_subset(shape, subset)?
+        {
+            return Ok(PlanIndexer::Subset(encoded_subset));
+        }
+        let encoded_indexer =
+            match super::get_reshaped_indexer(indexer.as_indexer(), shape, &encoded_shape)? {
+                super::ReshapedIndexer::Empty(subset) => PlanIndexer::Subset(subset),
+                super::ReshapedIndexer::Indices(indices) => PlanIndexer::Shared(Arc::new(indices)),
+            };
+        Ok(encoded_indexer)
     }
 }
 
@@ -224,14 +230,17 @@ impl zarrs_codec::ArrayToArrayCodecGeometryTraits for ReshapeCodecBound {
     }
 }
 
-#[cfg_attr(feature = "async", maybe_send_sync::async_trait)]
 impl ArrayToArrayCodecTraits for ReshapeCodecBound {
-    fn as_direct_decoder(&self) -> Option<&dyn zarrs_codec::ArrayToArrayCodecDirectDecodeTraits> {
-        Some(self)
-    }
-
     fn into_dyn(self: Arc<Self>) -> Arc<dyn ArrayToArrayCodecTraits> {
         self as Arc<dyn ArrayToArrayCodecTraits>
+    }
+
+    fn preserves_fill_value(&self) -> bool {
+        true
+    }
+
+    fn as_direct_decoder(&self) -> Option<&dyn ArrayToArrayCodecDirectDecodeTraits> {
+        Some(self)
     }
 
     fn encoded_data_type(&self) -> &DataType {
@@ -262,51 +271,37 @@ impl ArrayToArrayCodecTraits for ReshapeCodecBound {
         Ok(bytes)
     }
 
-    fn partial_decoder(
-        self: Arc<Self>,
-        input_handle: Arc<dyn SyncArrayPartialDecoderTraits>,
-        shape: &[NonZeroU64],
-        _options: &CodecOptions,
-        _resources: &Resources,
-    ) -> Result<Arc<dyn SyncArrayPartialDecoderTraits>, CodecError> {
-        Ok(Arc::new(self.new_partial(input_handle, shape)?))
+    fn supports_partial_decode(&self) -> bool {
+        true
     }
 
-    fn partial_encoder(
-        self: Arc<Self>,
-        input_output_handle: Arc<dyn SyncArrayPartialEncoderTraits>,
+    fn plan_decode_request<'a>(
+        &self,
         shape: &[NonZeroU64],
-        _options: &CodecOptions,
-        _resources: &Resources,
-    ) -> Result<Arc<dyn SyncArrayPartialEncoderTraits>, CodecError> {
-        Ok(Arc::new(self.new_partial(input_output_handle, shape)?))
+        mut request: zarrs_codec::plan::DecodeRequest<'a>,
+    ) -> Result<zarrs_codec::plan::ArrayToArrayDecodePlan<'a>, CodecError> {
+        use zarrs_codec::plan::{ArrayToArrayDecodePlan, DecodeRequest, PlanIndexer};
+
+        let encoded_indexer = self.map_indexer(shape, &request.indexer)?;
+        if let PlanIndexer::Subset(subset) = &encoded_indexer
+            && !subset.is_empty()
+        {
+            let _ = request.target.reshape_in_place(subset.shape());
+        }
+        Ok(ArrayToArrayDecodePlan::PassThrough(DecodeRequest {
+            indexer: encoded_indexer,
+            target: request.target,
+        }))
     }
 
-    #[cfg(feature = "async")]
-    async fn async_partial_decoder(
-        self: Arc<Self>,
-        input_handle: Arc<dyn AsyncArrayPartialDecoderTraits>,
-        shape: &[NonZeroU64],
-        _options: &CodecOptions,
-        _resources: &Resources,
-    ) -> Result<Arc<dyn AsyncArrayPartialDecoderTraits>, CodecError> {
-        Ok(Arc::new(self.new_partial(input_handle, shape)?))
-    }
-
-    #[cfg(feature = "async")]
-    async fn async_partial_encoder(
-        self: Arc<Self>,
-        input_output_handle: Arc<dyn AsyncArrayPartialEncoderTraits>,
-        shape: &[NonZeroU64],
-        _options: &CodecOptions,
-        _resources: &Resources,
-    ) -> Result<Arc<dyn AsyncArrayPartialEncoderTraits>, CodecError> {
-        Ok(Arc::new(self.new_partial(input_output_handle, shape)?))
+    fn as_partial_encoder(&self) -> Option<&dyn zarrs_codec::ArrayToArrayCodecPartialEncodeTraits> {
+        Some(self)
     }
 }
 
-// SAFETY: `encoded_target` reshapes `target`, so it addresses exactly the same data and mask elements.
-unsafe impl zarrs_codec::ArrayToArrayCodecDirectDecodeTraits for ReshapeCodecBound {
+// SAFETY: `decode_into_direct` is the default decode and checked copy.
+// `encoded_target` and `plan_decode_request` reshape the target, which addresses the same elements, and the plan is a `PassThrough` plan that carries it.
+unsafe impl ArrayToArrayCodecDirectDecodeTraits for ReshapeCodecBound {
     fn encoded_target<'t>(
         &self,
         decoded_shape: &[NonZeroU64],
@@ -315,6 +310,19 @@ unsafe impl zarrs_codec::ArrayToArrayCodecDirectDecodeTraits for ReshapeCodecBou
         // Reshaping keeps elements in C order
         let encoded_shape = super::get_encoded_shape(&self.shape, decoded_shape).ok()?;
         target.reshaped(bytemuck::must_cast_slice(&encoded_shape))
+    }
+}
+
+impl zarrs_codec::ArrayToArrayCodecPartialEncodeTraits for ReshapeCodecBound {
+    fn plan_partial_encode_request<'a>(
+        &self,
+        shape: &[NonZeroU64],
+        indexer: zarrs_codec::plan::PlanIndexer<'a>,
+    ) -> Result<zarrs_codec::plan::ArrayToArrayEncodePlan<'a>, CodecError> {
+        let encoded_indexer = self.map_indexer(shape, &indexer)?;
+        Ok(zarrs_codec::plan::ArrayToArrayEncodePlan::PassThrough(
+            encoded_indexer,
+        ))
     }
 }
 

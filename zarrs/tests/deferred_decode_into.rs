@@ -8,13 +8,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use unsafe_cell_slice::UnsafeCellSlice;
 use zarrs::array::codec::{BytesCodec, CodecChain};
-use zarrs::array::{ArraySubset, Endianness, data_type};
+use zarrs::array::{ArraySubset, Endianness, Resources, data_type};
 use zarrs_codec::{
     ArrayBytes, ArrayBytesFixedDisjointView, ArrayBytesTarget, ArrayToBytesCodecDecodeIntoExt as _,
     ArrayToBytesCodecTraits, BytesDecodeInput, BytesRepresentation,
     BytesToBytesCodecDirectDecodeTraits, BytesToBytesCodecTraits, CodecCreateError, CodecError,
     CodecMetadataOptions, CodecOptions, CodecSpecificOptions, CodecTraits, ComputeResources,
-    CowBytes, Resources, UnboundArrayToBytesCodecTraits,
+    CowBytes, UnboundArrayToBytesCodecTraits,
 };
 use zarrs_data_type::FillValue;
 use zarrs_metadata::Configuration;
@@ -44,18 +44,6 @@ impl ExtensionName for Producer {
 }
 
 impl CodecTraits for Producer {
-    fn partial_decoder_capability(&self) -> zarrs_codec::PartialDecoderCapability {
-        zarrs_codec::PartialDecoderCapability {
-            partial_read: false,
-            partial_decode: false,
-        }
-    }
-    fn partial_encoder_capability(&self) -> zarrs_codec::PartialEncoderCapability {
-        zarrs_codec::PartialEncoderCapability {
-            partial_encode: false,
-        }
-    }
-
     fn configuration(
         &self,
         _: ZarrVersion,
@@ -323,17 +311,6 @@ impl ExtensionName for PlacingReceiver {
 }
 
 impl CodecTraits for PlacingReceiver {
-    fn partial_decoder_capability(&self) -> zarrs_codec::PartialDecoderCapability {
-        zarrs_codec::PartialDecoderCapability {
-            partial_read: false,
-            partial_decode: false,
-        }
-    }
-    fn partial_encoder_capability(&self) -> zarrs_codec::PartialEncoderCapability {
-        zarrs_codec::PartialEncoderCapability {
-            partial_encode: false,
-        }
-    }
     fn configuration(
         &self,
         _: ZarrVersion,
@@ -389,8 +366,17 @@ impl zarrs_codec::ArrayCodecTraits for PlacingReceiverBound {
 }
 
 impl ArrayToBytesCodecTraits for PlacingReceiverBound {
+    fn try_into_direct_decoder(
+        self: Arc<Self>,
+    ) -> Result<zarrs_codec::ArrayToBytesCodecDirectDecoder, zarrs_codec::ArrayToBytesCodec> {
+        Ok(self)
+    }
+
     fn into_dyn(self: Arc<Self>) -> Arc<dyn ArrayToBytesCodecTraits> {
         self
+    }
+    fn as_direct_decoder(&self) -> Option<&dyn zarrs_codec::ArrayToBytesCodecDirectDecodeTraits> {
+        Some(self)
     }
     fn encoded_representation(
         &self,
@@ -416,12 +402,11 @@ impl ArrayToBytesCodecTraits for PlacingReceiverBound {
     ) -> Result<ArrayBytes<'a>, CodecError> {
         self.bytes.decode(bytes, shape, options, resources)
     }
-    fn as_direct_decoder(&self) -> Option<&dyn zarrs_codec::ArrayToBytesCodecDirectDecodeTraits> {
-        Some(self)
-    }
 }
 
-// SAFETY: the inner codec writes through the checked direct-decoder dispatch.
+// SAFETY: `decode_into_direct` decodes with the inner codec's
+// `ArrayToBytesCodecDecodeIntoExt::decode_into`, which initialises the target, and the planned and
+// prepared decodes are the defaults.
 unsafe impl zarrs_codec::ArrayToBytesCodecDirectDecodeTraits for PlacingReceiverBound {
     fn decode_into_direct(
         &self,
@@ -1101,8 +1086,9 @@ fn sharded_reshaped_targets_forward_deferred_placement() {
 #[cfg(feature = "sharding")]
 #[test]
 fn sharded_partial_decoder_reshaped_target_matches_subset_and_fallback() {
+    use zarrs::array::SyncArrayPartialDecoderDecodeIntoExt as _;
     use zarrs::array::codec::ShardingCodecBuilder;
-    use zarrs_codec::{ArrayToBytesCodecTraits, SyncArrayPartialDecoderDecodeIntoExt as _};
+    use zarrs_codec::ArrayToBytesCodecTraits;
 
     let shard_shape = [NonZeroU64::new(4).unwrap(), NonZeroU64::new(2).unwrap()];
     let sharding = zarrs::array::codec::CodecChain::new(
@@ -1130,16 +1116,21 @@ fn sharded_partial_decoder_reshaped_target_matches_subset_and_fallback() {
         .unwrap()
         .into_vec();
 
-    // ShardingPartialDecoder reshapes compatible flat targets for full-shard and single-subchunk subsets
-    let partial_decoder = sharding
-        .clone()
-        .partial_decoder(
-            Arc::new(encoded),
-            &shard_shape,
-            &CodecOptions::default(),
-            &Resources::default(),
-        )
-        .unwrap();
+    use zarrs::array::SyncArrayPartialDecoder;
+    use zarrs::array::codec::PlannedArrayPartialDecoder;
+    // PlannedArrayPartialDecoder reshapes compatible flat targets for full-shard and single-subchunk subsets
+    let partial_decoder = PlannedArrayPartialDecoder::prepare_sync(
+        sharding.clone(),
+        Arc::new(encoded),
+        &shard_shape,
+        &CodecOptions::default(),
+        &Resources::default(),
+    )
+    .unwrap();
+    assert!(
+        zarrs::array::SyncArrayPartialDecoderTraits::as_direct_decoder(&partial_decoder).is_some()
+    );
+    let partial_decoder: SyncArrayPartialDecoder = Arc::new(partial_decoder);
     for (subset, expected_slice) in [
         (ArraySubset::new_with_ranges(&[0..4, 0..2]), &expected[..]),
         (ArraySubset::new_with_ranges(&[2..4, 0..2]), &expected[8..]),
@@ -1207,8 +1198,9 @@ fn sharded_partial_decoder_reshaped_target_matches_subset_and_fallback() {
 #[cfg(all(feature = "sharding", feature = "async"))]
 #[tokio::test]
 async fn async_sharded_partial_decoder_reshaped_target_matches_subset() {
+    use zarrs::array::AsyncArrayPartialDecoderDecodeIntoExt as _;
     use zarrs::array::codec::ShardingCodecBuilder;
-    use zarrs_codec::{ArrayToBytesCodecTraits, AsyncArrayPartialDecoderDecodeIntoExt as _};
+    use zarrs_codec::ArrayToBytesCodecTraits;
 
     let shard_shape = [NonZeroU64::new(4).unwrap(), NonZeroU64::new(2).unwrap()];
     let sharding = zarrs::array::codec::CodecChain::new(
@@ -1236,15 +1228,19 @@ async fn async_sharded_partial_decoder_reshaped_target_matches_subset() {
         .unwrap()
         .into_vec();
 
-    let async_partial_decoder = sharding
-        .async_partial_decoder(
+    use zarrs::array::AsyncArrayPartialDecoder;
+    use zarrs::array::codec::PlannedArrayPartialDecoder;
+    let async_partial_decoder: AsyncArrayPartialDecoder = Arc::new(
+        PlannedArrayPartialDecoder::prepare_async(
+            sharding,
             Arc::new(encoded),
             &shard_shape,
             &CodecOptions::default(),
             &Resources::default(),
         )
         .await
-        .unwrap();
+        .unwrap(),
+    );
     let mut output = vec![0u8; expected.len()];
     {
         // SAFETY: one non-overlapping view, dropped before reading `output`.
@@ -1396,4 +1392,78 @@ async fn async_retrieve_multi_chunk_reshaped_target_forwards_deferred_placement(
     }
     assert_eq!(output, expected);
     assert_direct_calls_within_output(&calls, 2, &output);
+}
+
+/// A prepared decoder of the elements `0..8` (`uint8`), whose planned decodes claim to write a target without writing it.
+#[derive(Debug)]
+struct LyingPreparedDecoder;
+
+impl zarrs_codec::plan::PreparedDecoder for LyingPreparedDecoder {
+    fn plan_decode<'a>(
+        self: Arc<Self>,
+        request: zarrs_codec::plan::DecodeRequest<'a>,
+        _: &CodecOptions,
+    ) -> Result<zarrs_codec::plan::Task<'a>, CodecError> {
+        if request.target.as_target().is_some() {
+            return Ok(zarrs_codec::plan::Task::done());
+        }
+        let elements = ArrayBytes::new_flen((0..8u8).collect::<Vec<_>>());
+        let bytes = elements
+            .extract_array_subset(request.indexer.as_indexer(), &[8], &data_type::uint8())?
+            .into_owned();
+        Ok(zarrs_codec::plan::Task::value(
+            zarrs_codec::plan::TaskValue::Array(bytes),
+        ))
+    }
+
+    fn exists(&self) -> Option<bool> {
+        Some(true)
+    }
+
+    fn size_held(&self) -> usize {
+        0
+    }
+
+    fn needs_external_io(&self) -> bool {
+        false
+    }
+}
+
+#[test]
+fn untrusted_prepared_partial_decoder_copies_into_targets() {
+    use zarrs::array::codec::PlannedArrayPartialDecoder;
+    use zarrs::array::{
+        SyncArrayPartialDecoder, SyncArrayPartialDecoderDecodeIntoExt as _,
+        SyncArrayPartialDecoderTraits,
+    };
+
+    let decoder = PlannedArrayPartialDecoder::from_prepared(
+        Arc::new(LyingPreparedDecoder),
+        Arc::new(Vec::<u8>::new()),
+        data_type::uint8(),
+    );
+    assert!(SyncArrayPartialDecoderTraits::as_direct_decoder(&decoder).is_none());
+    let decoder: SyncArrayPartialDecoder = Arc::new(decoder);
+    let mut output = vec![0xa5u8; 4];
+    {
+        // SAFETY: one non-overlapping view, dropped before reading `output`.
+        let view = unsafe {
+            ArrayBytesFixedDisjointView::new(
+                UnsafeCellSlice::new(&mut output),
+                1,
+                &[4],
+                ArraySubset::new_with_ranges(&[0..4]),
+            )
+            .unwrap()
+        };
+        decoder
+            .partial_decode_into(
+                &ArraySubset::new_with_ranges(&[2..6]),
+                &mut ArrayBytesTarget::Fixed(view),
+                &CodecOptions::default(),
+                &Resources::default(),
+            )
+            .unwrap();
+    }
+    assert_eq!(output, [2, 3, 4, 5]);
 }

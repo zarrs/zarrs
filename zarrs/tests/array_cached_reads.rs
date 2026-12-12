@@ -6,6 +6,7 @@
 use std::fmt::Debug;
 use std::sync::Arc;
 
+use zarrs::Resources;
 use zarrs::array::cache::{
     SyncChunkCacheDecoded, SyncChunkCacheEncoded, SyncChunkCachePartialDecoder,
     SyncChunkCacheTraits, SyncChunkCacheType,
@@ -15,7 +16,6 @@ use zarrs::array::{
     ElementOwned, FillValue, Indexer, IndexerError, data_type,
 };
 use zarrs_chunk_grid::IndexerIterator;
-use zarrs_codec::Resources;
 use zarrs_storage::store::MemoryStore;
 
 const SHAPE: [u64; 2] = [7, 9];
@@ -562,27 +562,23 @@ mod invalid_partial_decode_validation {
 
     use zarrs::array::cache::{SyncChunkCacheEncoded, SyncChunkCachePartialDecoder};
     use zarrs::array::{
-        ArrayBuilder, ArrayBytes, ArrayCached, ArrayError, ArraySubset, DataType, data_type,
+        ArrayBuilder, ArrayBytes, ArrayCached, ArrayError, ArraySubset, DataType, Resources,
+        data_type,
+    };
+    use zarrs_codec::plan::{
+        ByteSource, DecodeRequest, PrepareDecode, PreparedDecoder, Task, TaskValue,
     };
     use zarrs_codec::{
         ArrayCodecTraits, ArrayToBytesCodecTraits, BytesRepresentation, CodecCreateError,
         CodecError, CodecMetadataOptions, CodecOptions, CodecSpecificOptions, CodecTraits,
-        ComputeResources, CowBytes, PartialDecoderCapability, PartialEncoderCapability, Resources,
-        SyncArrayPartialDecoderSubchunkingTraits, SyncArrayPartialDecoderTraits,
-        SyncBytesPartialDecoderTraits, UnboundArrayToBytesCodecTraits,
-    };
-    #[cfg(feature = "async")]
-    use zarrs_codec::{
-        AsyncArrayPartialDecoderSubchunkingTraits, AsyncArrayPartialDecoderTraits,
-        AsyncBytesPartialDecoderTraits,
+        ComputeResources, CowBytes, UnboundArrayToBytesCodecTraits,
     };
     use zarrs_data_type::FillValue;
     use zarrs_metadata::Configuration;
     use zarrs_plugin::{ExtensionName, ZarrVersion};
-    use zarrs_storage::StorageError;
     use zarrs_storage::store::MemoryStore;
 
-    /// Custom array-to-bytes codec whose partial decoder returns truncated bytes.
+    /// Custom array-to-bytes codec whose planned partial decoder returns truncated bytes.
     #[derive(Debug)]
     struct TruncatingPartialCodec;
 
@@ -592,9 +588,8 @@ mod invalid_partial_decode_validation {
         fill_value: FillValue,
     }
 
-    struct TruncatingPartialDecoder {
-        data_type: DataType,
-    }
+    #[derive(Debug)]
+    struct TruncatingPreparedDecoder;
 
     impl ExtensionName for TruncatingPartialCodec {
         fn name(&self, _: ZarrVersion) -> Option<Cow<'static, str>> {
@@ -609,19 +604,6 @@ mod invalid_partial_decode_validation {
     }
 
     impl CodecTraits for TruncatingPartialCodec {
-        fn partial_decoder_capability(&self) -> PartialDecoderCapability {
-            PartialDecoderCapability {
-                partial_read: true,
-                partial_decode: true,
-            }
-        }
-
-        fn partial_encoder_capability(&self) -> PartialEncoderCapability {
-            PartialEncoderCapability {
-                partial_encode: false,
-            }
-        }
-
         fn configuration(
             &self,
             _: ZarrVersion,
@@ -632,19 +614,6 @@ mod invalid_partial_decode_validation {
     }
 
     impl CodecTraits for TruncatingPartialCodecBound {
-        fn partial_decoder_capability(&self) -> PartialDecoderCapability {
-            PartialDecoderCapability {
-                partial_read: true,
-                partial_decode: true,
-            }
-        }
-
-        fn partial_encoder_capability(&self) -> PartialEncoderCapability {
-            PartialEncoderCapability {
-                partial_encode: false,
-            }
-        }
-
         fn configuration(
             &self,
             _: ZarrVersion,
@@ -675,7 +644,6 @@ mod invalid_partial_decode_validation {
         }
     }
 
-    #[cfg_attr(feature = "async", maybe_send_sync::async_trait)]
     impl UnboundArrayToBytesCodecTraits for TruncatingPartialCodec {
         fn into_dyn(self: Arc<Self>) -> zarrs_codec::UnboundArrayToBytesCodec {
             self
@@ -694,86 +662,28 @@ mod invalid_partial_decode_validation {
         }
     }
 
-    impl SyncArrayPartialDecoderSubchunkingTraits for TruncatingPartialDecoder {
-        fn local_subchunk_grids(
-            &self,
+    impl PreparedDecoder for TruncatingPreparedDecoder {
+        fn plan_decode<'a>(
+            self: Arc<Self>,
+            _: DecodeRequest<'a>,
             _: &CodecOptions,
-            _: &Resources,
-        ) -> Result<Vec<Option<zarrs::array::ChunkGrid>>, CodecError> {
-            Ok(Vec::new())
-        }
-    }
-
-    impl SyncArrayPartialDecoderTraits for TruncatingPartialDecoder {
-        fn data_type(&self) -> &DataType {
-            &self.data_type
-        }
-
-        fn exists(&self) -> Result<bool, StorageError> {
-            Ok(true)
-        }
-
-        fn size_held(&self) -> usize {
-            0
-        }
-
-        fn partial_decode(
-            &self,
-            _: &dyn zarrs::array::Indexer,
-            _: &CodecOptions,
-            _: &Resources,
-        ) -> Result<ArrayBytes<'_>, CodecError> {
+        ) -> Result<Task<'a>, CodecError> {
             // Return 1 byte regardless of requested element count (invalid for uint16).
-            Ok(ArrayBytes::new_flen(vec![0u8; 1]))
+            Ok(Task::value(TaskValue::Array(ArrayBytes::new_flen(vec![
+                0u8;
+                1
+            ]))))
         }
 
-        fn supports_partial_decode(&self) -> bool {
-            true
-        }
-    }
-
-    #[cfg(feature = "async")]
-    #[maybe_send_sync::async_trait]
-    impl AsyncArrayPartialDecoderSubchunkingTraits for TruncatingPartialDecoder {
-        async fn local_subchunk_grids(
-            &self,
-            _: &CodecOptions,
-            _: &Resources,
-        ) -> Result<Vec<Option<zarrs::array::ChunkGrid>>, CodecError> {
-            Ok(Vec::new())
-        }
-    }
-
-    #[cfg(feature = "async")]
-    #[maybe_send_sync::async_trait]
-    impl AsyncArrayPartialDecoderTraits for TruncatingPartialDecoder {
-        fn data_type(&self) -> &DataType {
-            &self.data_type
-        }
-
-        async fn exists(&self) -> Result<bool, StorageError> {
-            Ok(true)
+        fn exists(&self) -> Option<bool> {
+            Some(true)
         }
 
         fn size_held(&self) -> usize {
             0
         }
-
-        async fn partial_decode<'a>(
-            &'a self,
-            _: &dyn zarrs::array::Indexer,
-            _: &CodecOptions,
-            _: &Resources,
-        ) -> Result<ArrayBytes<'a>, CodecError> {
-            Ok(ArrayBytes::new_flen(vec![0u8; 1]))
-        }
-
-        fn supports_partial_decode(&self) -> bool {
-            true
-        }
     }
 
-    #[cfg_attr(feature = "async", maybe_send_sync::async_trait)]
     impl ArrayToBytesCodecTraits for TruncatingPartialCodecBound {
         fn into_dyn(self: Arc<Self>) -> zarrs_codec::ArrayToBytesCodec {
             self
@@ -807,29 +717,26 @@ mod invalid_partial_decode_validation {
             Ok(BytesRepresentation::FixedSize(n * 2))
         }
 
-        fn partial_decoder(
+        fn plan_decode<'a>(
             self: Arc<Self>,
-            _: Arc<dyn SyncBytesPartialDecoderTraits>,
+            _: ByteSource<'a>,
             _: &[NonZeroU64],
+            _: DecodeRequest<'a>,
             _: &CodecOptions,
-            _: &Resources,
-        ) -> Result<Arc<dyn SyncArrayPartialDecoderTraits>, CodecError> {
-            Ok(Arc::new(TruncatingPartialDecoder {
-                data_type: self.data_type.clone(),
-            }))
+        ) -> Result<Task<'a>, CodecError> {
+            Ok(Task::value(TaskValue::Array(ArrayBytes::new_flen(vec![
+                0u8;
+                1
+            ]))))
         }
 
-        #[cfg(feature = "async")]
-        async fn async_partial_decoder(
+        fn prepare_decode(
             self: Arc<Self>,
-            _: Arc<dyn AsyncBytesPartialDecoderTraits>,
+            _: ByteSource<'static>,
             _: &[NonZeroU64],
             _: &CodecOptions,
-            _: &Resources,
-        ) -> Result<Arc<dyn AsyncArrayPartialDecoderTraits>, CodecError> {
-            Ok(Arc::new(TruncatingPartialDecoder {
-                data_type: self.data_type.clone(),
-            }))
+        ) -> Result<PrepareDecode, CodecError> {
+            Ok(PrepareDecode::Ready(Arc::new(TruncatingPreparedDecoder)))
         }
     }
 

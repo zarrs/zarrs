@@ -30,7 +30,6 @@ pub use array_to_array::squeeze::*;
 pub use array_to_array::transpose::*;
 // Array to bytes
 pub use array_to_bytes::bytes::*;
-pub use array_to_bytes::codec_chain::{CodecChain, CodecChainBound};
 pub use array_to_bytes::optional::*;
 pub use array_to_bytes::packbits::*;
 #[cfg(feature = "pcodec")]
@@ -45,6 +44,7 @@ pub use array_to_bytes::vlen_v2::*;
 pub use array_to_bytes::zfp::*;
 #[cfg(feature = "zfp")]
 pub use array_to_bytes::zfpy::*;
+pub use zarrs_codec::{CodecChain, CodecChainBound};
 
 // Bytes to bytes
 #[cfg(feature = "adler32")]
@@ -67,7 +67,53 @@ pub use bytes_to_bytes::zlib::*;
 #[cfg(feature = "zstd")]
 pub use bytes_to_bytes::zstd::*;
 
-pub(crate) mod driver;
+#[cfg(feature = "async")]
+mod array_partial_async;
+mod array_partial_sync;
+#[cfg(feature = "async")]
+mod bytes_partial_async;
+mod bytes_partial_sync;
+pub mod driver;
+pub(crate) mod planned_partial_decoder;
+pub(crate) mod planned_partial_encoder;
+
+/// An error from a codec operation that performs storage I/O.
+#[derive(Clone, Debug, thiserror::Error)]
+pub enum CodecIoError {
+    /// A codec error.
+    #[error(transparent)]
+    Codec(#[from] zarrs_codec::CodecError),
+    /// A storage error.
+    #[error(transparent)]
+    Storage(#[from] zarrs_storage::StorageError),
+}
+
+pub use array_partial_sync::{
+    ArrayPartialDecoderNoSubchunkingTraits, SyncArrayPartialDecoder,
+    SyncArrayPartialDecoderDecodeIntoExt, SyncArrayPartialDecoderDirectDecodeTraits,
+    SyncArrayPartialDecoderSubchunkingTraits, SyncArrayPartialDecoderTraits,
+    SyncArrayPartialEncoder, SyncArrayPartialEncoderTraits,
+};
+pub use bytes_partial_sync::{
+    SyncBytesPartialDecoder, SyncBytesPartialDecoderTraits, SyncBytesPartialEncoder,
+    SyncBytesPartialEncoderTraits,
+};
+pub use planned_partial_decoder::PlannedArrayPartialDecoder;
+#[cfg(feature = "async")]
+pub use planned_partial_encoder::AsyncPlannedArrayPartialEncoder;
+pub use planned_partial_encoder::SyncPlannedArrayPartialEncoder;
+
+#[cfg(feature = "async")]
+pub use array_partial_async::{
+    AsyncArrayPartialDecoder, AsyncArrayPartialDecoderDecodeIntoExt,
+    AsyncArrayPartialDecoderDirectDecodeTraits, AsyncArrayPartialDecoderSubchunkingTraits,
+    AsyncArrayPartialDecoderTraits, AsyncArrayPartialEncoder, AsyncArrayPartialEncoderTraits,
+};
+#[cfg(feature = "async")]
+pub use bytes_partial_async::{
+    AsyncBytesPartialDecoder, AsyncBytesPartialDecoderTraits, AsyncBytesPartialEncoder,
+    AsyncBytesPartialEncoderTraits,
+};
 
 /// Re-export the `zarrs_codec` API.
 ///
@@ -133,137 +179,225 @@ pub(crate) mod test_helpers {
     use std::num::NonZeroU64;
     use std::sync::Arc;
 
+    use crate::array::Resources;
     use zarrs_codec::{
-        ArrayToBytesCodecTraits, BytesToBytesCodecTraits, CodecError, CodecOptions,
-        CodecSpecificOptions, Resources, SyncArrayPartialDecoderTraits,
-        SyncBytesPartialDecoderTraits, UnboundArrayToArrayCodecTraits,
-        UnboundArrayToBytesCodecTraits,
+        ArrayToBytesCodec, BytesToBytesCodec, CodecError, CodecOptions, CodecSpecificOptions,
+        UnboundArrayToArrayCodec, UnboundArrayToBytesCodec,
     };
-    #[cfg(feature = "async")]
-    use zarrs_codec::{AsyncArrayPartialDecoderTraits, AsyncBytesPartialDecoderTraits};
     use zarrs_data_type::{DataType, FillValue};
 
-    use super::{BytesCodec, CodecChain};
+    #[cfg(feature = "async")]
+    use super::{
+        AsyncArrayPartialDecoder, AsyncArrayPartialEncoder, AsyncBytesPartialDecoder,
+        AsyncBytesPartialEncoder, AsyncPlannedArrayPartialEncoder,
+    };
+    use super::{
+        BytesCodec, CodecChain, CodecIoError, PlannedArrayPartialDecoder, SyncArrayPartialDecoder,
+        SyncArrayPartialEncoder, SyncBytesPartialDecoder, SyncBytesPartialEncoder,
+        SyncPlannedArrayPartialEncoder,
+    };
 
     pub(crate) fn bound_a2b_partial_decoder(
-        codec: Arc<dyn ArrayToBytesCodecTraits>,
-        input_handle: Arc<dyn SyncBytesPartialDecoderTraits>,
+        codec: ArrayToBytesCodec,
+        input_handle: SyncBytesPartialDecoder,
         shape: &[NonZeroU64],
         options: &CodecOptions,
         resources: &Resources,
-    ) -> Result<Arc<dyn SyncArrayPartialDecoderTraits>, CodecError> {
-        codec.partial_decoder(input_handle, shape, options, resources)
+    ) -> Result<SyncArrayPartialDecoder, CodecIoError> {
+        Ok(Arc::new(PlannedArrayPartialDecoder::prepare_sync(
+            codec,
+            input_handle,
+            shape,
+            options,
+            resources,
+        )?))
+    }
+
+    pub(crate) fn bound_a2b_partial_encoder(
+        codec: ArrayToBytesCodec,
+        input_output_handle: SyncBytesPartialEncoder,
+        shape: &[NonZeroU64],
+        _options: &CodecOptions,
+        _resources: &Resources,
+    ) -> Result<SyncArrayPartialEncoder, CodecIoError> {
+        Ok(Arc::new(SyncPlannedArrayPartialEncoder::new(
+            codec,
+            input_output_handle,
+            shape,
+        )))
+    }
+
+    #[cfg(feature = "async")]
+    #[allow(clippy::unused_async)]
+    pub(crate) async fn bound_a2b_async_partial_encoder(
+        codec: ArrayToBytesCodec,
+        input_output_handle: AsyncBytesPartialEncoder,
+        shape: &[NonZeroU64],
+        _options: &CodecOptions,
+        _resources: &Resources,
+    ) -> Result<AsyncArrayPartialEncoder, CodecIoError> {
+        Ok(Arc::new(AsyncPlannedArrayPartialEncoder::new(
+            codec,
+            input_output_handle,
+            shape,
+        )))
     }
 
     #[cfg(feature = "async")]
     pub(crate) async fn bound_a2b_async_partial_decoder(
-        codec: Arc<dyn ArrayToBytesCodecTraits>,
-        input_handle: Arc<dyn AsyncBytesPartialDecoderTraits>,
+        codec: ArrayToBytesCodec,
+        input_handle: AsyncBytesPartialDecoder,
         shape: &[NonZeroU64],
         options: &CodecOptions,
         resources: &Resources,
-    ) -> Result<Arc<dyn AsyncArrayPartialDecoderTraits>, CodecError> {
-        codec
-            .async_partial_decoder(input_handle, shape, options, resources)
-            .await
+    ) -> Result<AsyncArrayPartialDecoder, CodecIoError> {
+        Ok(Arc::new(
+            PlannedArrayPartialDecoder::prepare_async(
+                codec,
+                input_handle,
+                shape,
+                options,
+                resources,
+            )
+            .await?,
+        ))
     }
 
     pub(crate) fn unbound_a2b_partial_decoder(
-        codec: Arc<dyn UnboundArrayToBytesCodecTraits>,
+        codec: UnboundArrayToBytesCodec,
         data_type: DataType,
         fill_value: Option<FillValue>,
-        input_handle: Arc<dyn SyncBytesPartialDecoderTraits>,
+        input_handle: SyncBytesPartialDecoder,
         shape: &[NonZeroU64],
         options: &CodecOptions,
         resources: &Resources,
-    ) -> Result<Arc<dyn SyncArrayPartialDecoderTraits>, CodecError> {
+    ) -> Result<SyncArrayPartialDecoder, CodecIoError> {
         let chain = CodecChain::new(vec![], codec, vec![])
             .with_context(data_type, fill_value, &CodecSpecificOptions::default())
             .map_err(|e| CodecError::Other(e.to_string()))?;
-        chain.partial_decoder(input_handle, shape, options, resources)
+        Ok(Arc::new(PlannedArrayPartialDecoder::prepare_sync(
+            chain,
+            input_handle,
+            shape,
+            options,
+            resources,
+        )?))
     }
 
     #[cfg(feature = "async")]
     pub(crate) async fn unbound_a2b_async_partial_decoder(
-        codec: Arc<dyn UnboundArrayToBytesCodecTraits>,
+        codec: UnboundArrayToBytesCodec,
         data_type: DataType,
         fill_value: Option<FillValue>,
-        input_handle: Arc<dyn AsyncBytesPartialDecoderTraits>,
+        input_handle: AsyncBytesPartialDecoder,
         shape: &[NonZeroU64],
         options: &CodecOptions,
         resources: &Resources,
-    ) -> Result<Arc<dyn AsyncArrayPartialDecoderTraits>, CodecError> {
+    ) -> Result<AsyncArrayPartialDecoder, CodecIoError> {
         let chain = CodecChain::new(vec![], codec, vec![])
             .with_context(data_type, fill_value, &CodecSpecificOptions::default())
             .map_err(|e| CodecError::Other(e.to_string()))?;
-        chain
-            .async_partial_decoder(input_handle, shape, options, resources)
-            .await
+        Ok(Arc::new(
+            PlannedArrayPartialDecoder::prepare_async(
+                chain,
+                input_handle,
+                shape,
+                options,
+                resources,
+            )
+            .await?,
+        ))
     }
 
     pub(crate) fn a2a_partial_decoder(
-        codec: Arc<dyn UnboundArrayToArrayCodecTraits>,
+        codec: UnboundArrayToArrayCodec,
         data_type: DataType,
         fill_value: Option<FillValue>,
-        input_handle: Arc<dyn SyncBytesPartialDecoderTraits>,
+        input_handle: SyncBytesPartialDecoder,
         shape: &[NonZeroU64],
         options: &CodecOptions,
         resources: &Resources,
-    ) -> Result<Arc<dyn SyncArrayPartialDecoderTraits>, CodecError> {
+    ) -> Result<SyncArrayPartialDecoder, CodecIoError> {
         let chain = CodecChain::new(vec![codec], Arc::new(BytesCodec::default()), vec![])
             .with_context(data_type, fill_value, &CodecSpecificOptions::default())
             .map_err(|e| CodecError::Other(e.to_string()))?;
-        chain.partial_decoder(input_handle, shape, options, resources)
+        Ok(Arc::new(PlannedArrayPartialDecoder::prepare_sync(
+            chain,
+            input_handle,
+            shape,
+            options,
+            resources,
+        )?))
     }
 
     #[cfg(feature = "async")]
     pub(crate) async fn a2a_async_partial_decoder(
-        codec: Arc<dyn UnboundArrayToArrayCodecTraits>,
+        codec: UnboundArrayToArrayCodec,
         data_type: DataType,
         fill_value: Option<FillValue>,
-        input_handle: Arc<dyn AsyncBytesPartialDecoderTraits>,
+        input_handle: AsyncBytesPartialDecoder,
         shape: &[NonZeroU64],
         options: &CodecOptions,
         resources: &Resources,
-    ) -> Result<Arc<dyn AsyncArrayPartialDecoderTraits>, CodecError> {
+    ) -> Result<AsyncArrayPartialDecoder, CodecIoError> {
         let chain = CodecChain::new(vec![codec], Arc::new(BytesCodec::default()), vec![])
             .with_context(data_type, fill_value, &CodecSpecificOptions::default())
             .map_err(|e| CodecError::Other(e.to_string()))?;
-        chain
-            .async_partial_decoder(input_handle, shape, options, resources)
-            .await
+        Ok(Arc::new(
+            PlannedArrayPartialDecoder::prepare_async(
+                chain,
+                input_handle,
+                shape,
+                options,
+                resources,
+            )
+            .await?,
+        ))
     }
 
     pub(crate) fn b2b_partial_decoder(
-        codec: Arc<dyn BytesToBytesCodecTraits>,
+        codec: BytesToBytesCodec,
         data_type: DataType,
         fill_value: Option<FillValue>,
-        input_handle: Arc<dyn SyncBytesPartialDecoderTraits>,
+        input_handle: SyncBytesPartialDecoder,
         shape: &[NonZeroU64],
         options: &CodecOptions,
         resources: &Resources,
-    ) -> Result<Arc<dyn SyncArrayPartialDecoderTraits>, CodecError> {
+    ) -> Result<SyncArrayPartialDecoder, CodecIoError> {
         let chain = CodecChain::new(vec![], Arc::new(BytesCodec::default()), vec![codec])
             .with_context(data_type, fill_value, &CodecSpecificOptions::default())
             .map_err(|e| CodecError::Other(e.to_string()))?;
-        chain.partial_decoder(input_handle, shape, options, resources)
+        Ok(Arc::new(PlannedArrayPartialDecoder::prepare_sync(
+            chain,
+            input_handle,
+            shape,
+            options,
+            resources,
+        )?))
     }
 
     #[cfg(feature = "async")]
     pub(crate) async fn b2b_async_partial_decoder(
-        codec: Arc<dyn BytesToBytesCodecTraits>,
+        codec: BytesToBytesCodec,
         data_type: DataType,
         fill_value: Option<FillValue>,
-        input_handle: Arc<dyn AsyncBytesPartialDecoderTraits>,
+        input_handle: AsyncBytesPartialDecoder,
         shape: &[NonZeroU64],
         options: &CodecOptions,
         resources: &Resources,
-    ) -> Result<Arc<dyn AsyncArrayPartialDecoderTraits>, CodecError> {
+    ) -> Result<AsyncArrayPartialDecoder, CodecIoError> {
         let chain = CodecChain::new(vec![], Arc::new(BytesCodec::default()), vec![codec])
             .with_context(data_type, fill_value, &CodecSpecificOptions::default())
             .map_err(|e| CodecError::Other(e.to_string()))?;
-        chain
-            .async_partial_decoder(input_handle, shape, options, resources)
-            .await
+        Ok(Arc::new(
+            PlannedArrayPartialDecoder::prepare_async(
+                chain,
+                input_handle,
+                shape,
+                options,
+                resources,
+            )
+            .await?,
+        ))
     }
 }
