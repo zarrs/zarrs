@@ -91,7 +91,7 @@ mod byte_interval_partial_decoder;
 pub use byte_interval_partial_decoder::ByteIntervalPartialDecoder;
 
 use derive_more::derive::Display;
-pub use options::{CodecMetadataOptions, CodecOptions};
+pub use options::{CodecMetadataOptions, CodecOptions, ValidateChecksums};
 use thiserror::Error;
 use zarrs_byte_range::InvalidByteRangeError;
 use zarrs_metadata::{ArrayShape, ChunkShape, Configuration};

@@ -7,42 +7,67 @@
 /// and [`Resources`](super::Resources), which set the resources an operation may use.
 ///
 /// The default values are:
-/// - `validate_checksums`: `true`
+/// - `validate_checksums`: [`ValidateChecksums::Always`]
 /// - `store_empty_chunks`: `false`
 /// - `experimental_partial_encoding`: `false`
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct CodecOptions {
-    validate_checksums: bool,
+    validate_checksums: ValidateChecksums,
     store_empty_chunks: bool,
     experimental_partial_encoding: bool,
 }
 
-impl Default for CodecOptions {
-    fn default() -> Self {
-        Self {
-            validate_checksums: true,
-            store_empty_chunks: false,
-            experimental_partial_encoding: false,
-        }
+/// How checksums are validated when decoding.
+///
+/// Checksum codecs (e.g. `crc32c`, `fletcher32`, `adler32`) store a checksum alongside the encoded
+/// data. Validating a whole chunk is cheap relative to decoding it, but validating a partial read
+/// requires the entire encoded chunk to be decoded.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ValidateChecksums {
+    /// Validate checksums whenever a chunk is decoded, including partial reads.
+    ///
+    /// A partial read decodes and validates the entire encoded chunk before returning the requested
+    /// byte ranges.
+    #[default]
+    Always,
+    /// Validate checksums only when a whole chunk is decoded.
+    ///
+    /// A partial read strips the checksum without validating it.
+    WholeChunks,
+    /// Never validate checksums.
+    Never,
+}
+
+impl ValidateChecksums {
+    /// Return whether a whole chunk decode should validate the checksum.
+    #[must_use]
+    pub fn validate_whole_chunk(self) -> bool {
+        !matches!(self, Self::Never)
+    }
+
+    /// Return whether a partial read should validate the checksum.
+    #[must_use]
+    pub fn validate_partial_read(self) -> bool {
+        matches!(self, Self::Always)
     }
 }
 
 impl CodecOptions {
     /// Return the validate checksums setting.
     #[must_use]
-    pub fn validate_checksums(&self) -> bool {
+    pub fn validate_checksums(&self) -> ValidateChecksums {
         self.validate_checksums
     }
 
-    /// Set whether or not to validate checksums.
-    pub fn set_validate_checksums(&mut self, validate_checksums: bool) -> &mut Self {
+    /// Set how checksums are validated.
+    pub fn set_validate_checksums(&mut self, validate_checksums: ValidateChecksums) -> &mut Self {
         self.validate_checksums = validate_checksums;
         self
     }
 
-    /// Set whether or not to validate checksums.
+    /// Set how checksums are validated.
     #[must_use]
-    pub fn with_validate_checksums(mut self, validate_checksums: bool) -> Self {
+    pub fn with_validate_checksums(mut self, validate_checksums: ValidateChecksums) -> Self {
         self.validate_checksums = validate_checksums;
         self
     }

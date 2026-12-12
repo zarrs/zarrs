@@ -4,6 +4,7 @@ use zarrs_metadata_ext::codec::crc32c::Crc32cCodecConfigurationLocation;
 use zarrs_plugin::ZarrVersion;
 
 use super::{CHECKSUM_SIZE, Crc32cCodecConfiguration, Crc32cCodecConfigurationV1};
+use crate::array::codec::bytes_to_bytes::checksum_partial_decoder::ChecksumPartialDecoder;
 use crate::array::codec::bytes_to_bytes::into_owned_with_spare_capacity;
 use crate::array::codec::bytes_to_bytes::strip_prefix_partial_decoder::StripPrefixPartialDecoder;
 use crate::array::codec::bytes_to_bytes::strip_suffix_partial_decoder::StripSuffixPartialDecoder;
@@ -124,7 +125,7 @@ impl BytesToBytesCodecTraits for Crc32cCodec {
                 ),
             };
 
-            if options.validate_checksums() {
+            if options.validate_checksums().validate_whole_chunk() {
                 let checksum = crc32c::crc32c(data).to_le_bytes();
                 if checksum != checksum_stored {
                     return Err(CodecError::InvalidChecksum);
@@ -148,38 +149,50 @@ impl BytesToBytesCodecTraits for Crc32cCodec {
     fn partial_decoder(
         self: Arc<Self>,
         input_handle: Arc<dyn SyncBytesPartialDecoderTraits>,
-        _decoded_representation: &BytesRepresentation,
+        decoded_representation: &BytesRepresentation,
         _options: &CodecOptions,
         _resources: &Resources,
     ) -> Result<Arc<dyn SyncBytesPartialDecoderTraits>, CodecError> {
-        match self.0 {
-            Crc32cCodecConfigurationLocation::End => Ok(Arc::new(StripSuffixPartialDecoder::new(
-                input_handle,
-                CHECKSUM_SIZE,
-            ))),
-            Crc32cCodecConfigurationLocation::Start => Ok(Arc::new(
-                StripPrefixPartialDecoder::new(input_handle, CHECKSUM_SIZE),
-            )),
-        }
+        let checked: Arc<dyn SyncBytesPartialDecoderTraits> =
+            Arc::new(zarrs_codec::CodecPartialDefault::new_bytes(
+                input_handle.clone(),
+                *decoded_representation,
+                self.clone().into_dyn(),
+            ));
+        let unchecked: Arc<dyn SyncBytesPartialDecoderTraits> = match self.0 {
+            Crc32cCodecConfigurationLocation::End => {
+                Arc::new(StripSuffixPartialDecoder::new(input_handle, CHECKSUM_SIZE))
+            }
+            Crc32cCodecConfigurationLocation::Start => {
+                Arc::new(StripPrefixPartialDecoder::new(input_handle, CHECKSUM_SIZE))
+            }
+        };
+        Ok(Arc::new(ChecksumPartialDecoder::new(checked, unchecked)))
     }
 
     #[cfg(feature = "async")]
     async fn async_partial_decoder(
         self: Arc<Self>,
         input_handle: Arc<dyn AsyncBytesPartialDecoderTraits>,
-        _decoded_representation: &BytesRepresentation,
+        decoded_representation: &BytesRepresentation,
         _options: &CodecOptions,
         _resources: &Resources,
     ) -> Result<Arc<dyn AsyncBytesPartialDecoderTraits>, CodecError> {
-        match self.0 {
-            Crc32cCodecConfigurationLocation::End => Ok(Arc::new(StripSuffixPartialDecoder::new(
-                input_handle,
-                CHECKSUM_SIZE,
-            ))),
-            Crc32cCodecConfigurationLocation::Start => Ok(Arc::new(
-                StripPrefixPartialDecoder::new(input_handle, CHECKSUM_SIZE),
-            )),
-        }
+        let checked: Arc<dyn AsyncBytesPartialDecoderTraits> =
+            Arc::new(zarrs_codec::CodecPartialDefault::new_bytes(
+                input_handle.clone(),
+                *decoded_representation,
+                self.clone().into_dyn(),
+            ));
+        let unchecked: Arc<dyn AsyncBytesPartialDecoderTraits> = match self.0 {
+            Crc32cCodecConfigurationLocation::End => {
+                Arc::new(StripSuffixPartialDecoder::new(input_handle, CHECKSUM_SIZE))
+            }
+            Crc32cCodecConfigurationLocation::Start => {
+                Arc::new(StripPrefixPartialDecoder::new(input_handle, CHECKSUM_SIZE))
+            }
+        };
+        Ok(Arc::new(ChecksumPartialDecoder::new(checked, unchecked)))
     }
 
     fn encoded_representation(

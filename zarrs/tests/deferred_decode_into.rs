@@ -14,7 +14,7 @@ use zarrs_codec::{
     ArrayToBytesCodecTraits, BytesDecodeInput, BytesRepresentation,
     BytesToBytesCodecDirectDecodeTraits, BytesToBytesCodecTraits, CodecCreateError, CodecError,
     CodecMetadataOptions, CodecOptions, CodecSpecificOptions, CodecTraits, ComputeResources,
-    CowBytes, Resources, UnboundArrayToBytesCodecTraits,
+    CowBytes, Resources, UnboundArrayToBytesCodecTraits, ValidateChecksums,
 };
 use zarrs_data_type::FillValue;
 use zarrs_metadata::Configuration;
@@ -123,7 +123,7 @@ impl BytesToBytesCodecTraits for Producer {
         options: &CodecOptions,
         _resources: &ComputeResources,
     ) -> Result<CowBytes<'a>, CodecError> {
-        if !options.validate_checksums() {
+        if options.validate_checksums() == ValidateChecksums::Never {
             self.record(false, repr, 0);
             return Err(CodecError::Other(
                 "producer rejected operation options".into(),
@@ -153,7 +153,7 @@ unsafe impl BytesToBytesCodecDirectDecodeTraits for Producer {
         _resources: &ComputeResources,
     ) -> Result<(), CodecError> {
         self.record(true, repr, output.as_ptr() as usize);
-        if !options.validate_checksums() {
+        if options.validate_checksums() == ValidateChecksums::Never {
             return Err(CodecError::Other(
                 "producer rejected operation options".into(),
             ));
@@ -956,7 +956,7 @@ fn operation_options_reach_producer_and_rejection_is_not_retried() {
                     CowBytes::Borrowed(&[0; 8]).into(),
                     &[NonZeroU64::new(4).unwrap()],
                     &mut ArrayBytesTarget::Fixed(view),
-                    &CodecOptions::default().with_validate_checksums(false),
+                    &CodecOptions::default().with_validate_checksums(ValidateChecksums::Never),
                     &ComputeResources::default(),
                 )
                 .unwrap_err();

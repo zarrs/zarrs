@@ -8,7 +8,51 @@ use serde::{Deserialize, Serialize};
 
 use crate::array::ArrayMetadataOptions;
 use crate::group::GroupMetadataOptions;
+pub use zarrs_codec::ValidateChecksums;
 use zarrs_codec::{CodecMetadataOptions, CodecOptions};
+
+/// Serialise [`ValidateChecksums`] as a string so that a serialised [`Config`] stays human readable
+/// and forward compatible with more modes.
+mod validate_checksums_serde {
+    use super::ValidateChecksums;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    enum Repr {
+        Always,
+        WholeChunks,
+        Never,
+    }
+
+    impl From<Repr> for ValidateChecksums {
+        fn from(repr: Repr) -> Self {
+            match repr {
+                Repr::Always => Self::Always,
+                Repr::WholeChunks => Self::WholeChunks,
+                Repr::Never => Self::Never,
+            }
+        }
+    }
+
+    pub(super) fn serialize<S: Serializer>(
+        validate_checksums: &ValidateChecksums,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        let repr = match validate_checksums {
+            ValidateChecksums::Always => "always",
+            ValidateChecksums::WholeChunks => "whole_chunks",
+            ValidateChecksums::Never => "never",
+        };
+        serializer.serialize_str(repr)
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<ValidateChecksums, D::Error> {
+        Ok(Repr::deserialize(deserializer)?.into())
+    }
+}
 
 /// Global configuration options for the `zarrs` crate.
 ///
@@ -22,12 +66,18 @@ use zarrs_codec::{CodecMetadataOptions, CodecOptions};
 /// ## Codec / Chunk Options
 ///
 /// ### Validate Checksums
-///  > default: [`true`]
+///  > default: [`ValidateChecksums::Always`]
 ///
 /// [`CodecOptions::validate_checksums()`] defaults to [`Config::validate_checksums()`].
 ///
-/// If validate checksums is enabled, checksum codecs (e.g. `crc32c`, `fletcher32`) will validate that encoded data matches stored checksums, otherwise validation is skipped.
-/// Note that regardless of this configuration option, checksum codecs may skip validation when partial decoding.
+/// Controls whether checksum codecs (e.g. `crc32c`, `fletcher32`) validate that encoded data matches the stored checksum.
+///
+/// - [`ValidateChecksums::Always`] validates every decode, including partial reads.
+///   A partial read has to decode the entire encoded chunk to validate it, which is expensive if the
+///   data is known to be good.
+/// - [`ValidateChecksums::WholeChunks`] validates only when a whole chunk is decoded.
+///   Partial reads strip the checksum without validating it.
+/// - [`ValidateChecksums::Never`] never validates.
 ///
 /// ### Store Empty Chunks
 ///  > default: [`false`]
@@ -110,7 +160,8 @@ use zarrs_codec::{CodecMetadataOptions, CodecOptions};
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[allow(clippy::struct_excessive_bools)]
 pub struct Config {
-    validate_checksums: bool,
+    #[serde(with = "validate_checksums_serde")]
+    validate_checksums: ValidateChecksums,
     store_empty_chunks: bool,
     chunk_concurrent_minimum: usize,
     codec_store_metadata_if_encode_only: bool,
@@ -126,7 +177,7 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
-            validate_checksums: true,
+            validate_checksums: ValidateChecksums::default(),
             store_empty_chunks: false,
             chunk_concurrent_minimum: 4,
             codec_store_metadata_if_encode_only: true,
@@ -175,12 +226,12 @@ impl Config {
 
     /// Get the [validate checksums](#validate-checksums) configuration.
     #[must_use]
-    pub fn validate_checksums(&self) -> bool {
+    pub fn validate_checksums(&self) -> ValidateChecksums {
         self.validate_checksums
     }
 
     /// Set the [validate checksums](#validate-checksums) configuration.
-    pub fn set_validate_checksums(&mut self, validate_checksums: bool) -> &mut Self {
+    pub fn set_validate_checksums(&mut self, validate_checksums: ValidateChecksums) -> &mut Self {
         self.validate_checksums = validate_checksums;
         self
     }
@@ -387,10 +438,21 @@ mod tests {
     #[serial]
     fn config_validate_checksums() {
         *global_config_mut() = Config::default();
-        assert!(global_config().validate_checksums());
-        global_config_mut().set_validate_checksums(false);
-        assert!(!global_config().validate_checksums());
-        global_config_mut().set_validate_checksums(true);
+        assert_eq!(
+            global_config().validate_checksums(),
+            ValidateChecksums::Always
+        );
+        global_config_mut().set_validate_checksums(ValidateChecksums::WholeChunks);
+        assert_eq!(
+            global_config().validate_checksums(),
+            ValidateChecksums::WholeChunks
+        );
+        global_config_mut().set_validate_checksums(ValidateChecksums::Never);
+        assert_eq!(
+            global_config().validate_checksums(),
+            ValidateChecksums::Never
+        );
+        global_config_mut().set_validate_checksums(ValidateChecksums::Always);
         *global_config_mut() = Config::default();
     }
 
@@ -400,17 +462,27 @@ mod tests {
     fn config_serialize_deserialize_update() {
         *global_config_mut() = Config::default();
 
-        global_config_mut().set_validate_checksums(false);
+        global_config_mut().set_validate_checksums(ValidateChecksums::WholeChunks);
         let serialized = serde_json::to_string(&*global_config()).unwrap();
+        assert!(serialized.contains(r#""validate_checksums":"whole_chunks""#));
 
-        global_config_mut().set_validate_checksums(true);
-        assert!(global_config().validate_checksums());
+        global_config_mut().set_validate_checksums(ValidateChecksums::Always);
+        assert_eq!(
+            global_config().validate_checksums(),
+            ValidateChecksums::Always
+        );
 
         let restored_config: Config = serde_json::from_str(&serialized).unwrap();
-        assert!(!restored_config.validate_checksums());
+        assert_eq!(
+            restored_config.validate_checksums(),
+            ValidateChecksums::WholeChunks
+        );
 
         *global_config_mut() = restored_config;
-        assert!(!global_config().validate_checksums());
+        assert_eq!(
+            global_config().validate_checksums(),
+            ValidateChecksums::WholeChunks
+        );
 
         *global_config_mut() = Config::default();
     }
