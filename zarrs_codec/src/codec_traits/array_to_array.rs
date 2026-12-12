@@ -326,6 +326,35 @@ pub trait ArrayToArrayCodecTraits: ArrayToArrayCodecGeometryTraits + core::fmt::
         false
     }
 
+    /// Whether decoding the encoded fill value reproduces the decoded fill value exactly.
+    fn preserves_fill_value(&self) -> bool {
+        false
+    }
+
+    /// Returns whether this codec can map partial decode requests onto its encoded array without
+    /// decoding the entire chunk.
+    ///
+    /// Defaults to `false`.
+    fn supports_partial_decode(&self) -> bool {
+        false
+    }
+
+    /// Map a partial decode `request` for chunks of decoded `shape` onto the encoded array.
+    ///
+    /// The default implementation returns [`crate::plan::ArrayToArrayDecodePlan::Whole`], causing the chain to
+    /// decode the whole encoded chunk before extracting the requested elements.
+    ///
+    /// # Errors
+    /// Returns a [`CodecError`] if `request` is incompatible with `shape` or mapping fails.
+    fn plan_decode_request<'a>(
+        &self,
+        shape: &[NonZeroU64],
+        request: crate::plan::DecodeRequest<'a>,
+    ) -> Result<crate::plan::ArrayToArrayDecodePlan<'a>, CodecError> {
+        let _ = shape;
+        Ok(crate::plan::ArrayToArrayDecodePlan::Whole(request))
+    }
+
     /// Initialise a partial decoder.
     ///
     /// # Errors
@@ -425,11 +454,13 @@ pub trait ArrayToArrayCodecTraits: ArrayToArrayCodecGeometryTraits + core::fmt::
 /// Decode with [`ArrayToArrayCodecDecodeIntoExt::decode_into`], which falls back to [`ArrayToArrayCodecTraits::decode`] and a copy for codecs without a direct decoder.
 ///
 /// # Safety
-/// Callers may assume that a successful decode initialises the target.
-/// Implementations must:
+/// Callers may assume that a target is initialised when any of the following succeed, so an implementation must:
 /// - never write uninitialised values to a target, and write only mask bytes with the representation defined by [`ArrayBytesMask`](crate::ArrayBytesMask);
-/// - initialise every element of `target` (the data and every optional mask) before [`decode_into_direct`](Self::decode_into_direct) returns `Ok`.
-/// - return from [`encoded_target`](Self::encoded_target) a target that addresses exactly the elements of `target`, so that initialising it initialises `target`.
+/// - initialise every element of `target` (the data and every optional mask) before [`decode_into_direct`](Self::decode_into_direct) returns `Ok`;
+/// - return from [`encoded_target`](Self::encoded_target) a target that addresses exactly the elements of `target`, so that initialising it initialises `target`;
+/// - for a [`Mapped`](crate::plan::ArrayToArrayDecodePlan::Mapped) or [`Subarray`](crate::plan::ArrayToArrayDecodePlan::Subarray) plan from [`plan_decode_request`](ArrayToArrayCodecTraits::plan_decode_request) of a request with a [`TaskTarget::Into`](crate::plan::TaskTarget::Into) or [`TaskTarget::Owned`](crate::plan::TaskTarget::Owned) target:
+///   initialise every element of that target when the mapped decode, or [`decode_into_direct`](Self::decode_into_direct) of the subarray into its `target`, succeeds.
+///   A [`PassThrough`](crate::plan::ArrayToArrayDecodePlan::PassThrough) or [`Whole`](crate::plan::ArrayToArrayDecodePlan::Whole) plan must carry that target unchanged.
 pub unsafe trait ArrayToArrayCodecDirectDecodeTraits: ArrayToArrayCodecTraits {
     /// Decode `bytes`, the encoded representation of a chunk with the decoded `shape`, into `target`, which may be uninitialised.
     ///

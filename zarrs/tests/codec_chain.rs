@@ -511,3 +511,48 @@ fn codec_chain_encode_overflowing_shape_returns_error() {
     );
     assert!(matches!(err, Err(CodecError::Other(_))));
 }
+
+#[cfg(feature = "gzip")]
+#[test]
+fn planned_decode_materializes_outer_bytes_codec() {
+    use zarrs_codec::plan::{ByteSource, DecodeRequest, PlanIndexer, TaskTarget, TaskValue};
+    let chain = CodecChain::new(
+        vec![],
+        Arc::new(BytesCodec::default()),
+        vec![Arc::new(zarrs::array::codec::GzipCodec::new(1).unwrap())],
+    )
+    .with_context(
+        data_type::uint8(),
+        Some(FillValue::new(vec![0])),
+        &Default::default(),
+    )
+    .unwrap();
+    let options = CodecOptions::default();
+    let resources = Resources::default();
+    let shape = [NonZeroU64::new(4).unwrap()];
+    let bytes = chain
+        .encode(
+            ArrayBytes::new_flen(vec![2, 4, 6, 8]),
+            &shape,
+            &options,
+            resources.compute(),
+        )
+        .unwrap();
+    let task = chain
+        .plan_decode(
+            ByteSource::external(),
+            &shape,
+            DecodeRequest {
+                indexer: PlanIndexer::Subset(ArraySubset::new_with_ranges(&[1..3])),
+                target: TaskTarget::Value,
+            },
+            &options,
+        )
+        .unwrap();
+    let TaskValue::Array(decoded) =
+        zarrs::array::codec::driver::drive(task, &bytes.into_vec(), &options, &resources).unwrap()
+    else {
+        panic!("expected a decoded array")
+    };
+    assert_eq!(decoded.into_fixed().unwrap().as_ref(), &[4, 6]);
+}

@@ -5,14 +5,16 @@ use std::num::NonZeroU64;
 use std::ops::Deref;
 use std::sync::Arc;
 
+use maybe_send_sync::MaybeSend;
 use smallvec::SmallVec;
 use zarrs_byte_range::ByteRange;
 use zarrs_chunk_grid::{ArraySubset, Indexer, IndexerError};
 use zarrs_data_type::{DataType, FillValue};
+use zarrs_metadata::ChunkShape;
 
 use super::source::ByteSource;
 use super::target::{OwnedFixedTarget, SubdividedTarget};
-use super::task::{Outcome, Task, TaskValue};
+use super::task::{ComputeCtx, Outcome, Task, TaskValue};
 use crate::{
     ArrayBytes, ArrayBytesTarget, ArrayToBytesCodec, ArrayToBytesCodecDecodeIntoExt,
     ArrayToBytesCodecTraits, BytesDecodeInput, CodecError, CodecOptions, ComputeResources,
@@ -196,6 +198,149 @@ pub struct DecodeRequest<'a> {
     pub indexer: PlanIndexer<'a>,
     /// Where to place the decoded elements.
     pub target: TaskTarget<'a>,
+}
+
+/// Object-safe wrapper around a post-decode closure for [`ArrayToArrayDecodePlan::Mapped`].
+trait MappedDecodeFnBox<'a>: MaybeSend {
+    fn call(
+        self: Box<Self>,
+        encoded: ArrayBytes<'a>,
+        options: &CodecOptions,
+        ctx: &ComputeCtx,
+    ) -> Result<Outcome<'a>, CodecError>;
+}
+
+impl<'a, F> MappedDecodeFnBox<'a> for F
+where
+    F: FnOnce(ArrayBytes<'a>, &CodecOptions, &ComputeCtx) -> Result<Outcome<'a>, CodecError>
+        + MaybeSend
+        + 'a,
+{
+    fn call(
+        self: Box<Self>,
+        encoded: ArrayBytes<'a>,
+        options: &CodecOptions,
+        ctx: &ComputeCtx,
+    ) -> Result<Outcome<'a>, CodecError> {
+        (*self)(encoded, options, ctx)
+    }
+}
+
+/// Post-decode transformation for [`ArrayToArrayDecodePlan::Mapped`].
+pub struct MappedDecodeFn<'a>(Box<dyn MappedDecodeFnBox<'a> + 'a>);
+
+impl std::fmt::Debug for MappedDecodeFn<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("MappedDecodeFn(..)")
+    }
+}
+
+impl<'a> MappedDecodeFn<'a> {
+    /// Wrap a post-decode closure.
+    #[must_use]
+    pub fn new(
+        f: impl FnOnce(ArrayBytes<'a>, &CodecOptions, &ComputeCtx) -> Result<Outcome<'a>, CodecError>
+        + MaybeSend
+        + 'a,
+    ) -> Self {
+        Self(Box::new(f))
+    }
+
+    /// Invoke the post-decode transformation on the inner codec's decoded `encoded` array bytes.
+    ///
+    /// # Errors
+    /// Returns a [`CodecError`] if the transformation fails.
+    pub fn call(
+        self,
+        encoded: ArrayBytes<'a>,
+        options: &CodecOptions,
+        ctx: &ComputeCtx,
+    ) -> Result<Outcome<'a>, CodecError> {
+        self.0.call(encoded, options, ctx)
+    }
+}
+
+/// How an array-to-array codec maps a partial decode request onto its encoded (inner) array.
+#[derive(Debug)]
+pub enum ArrayToArrayDecodePlan<'a> {
+    /// Safe default: decode the entire encoded chunk, run this codec's full decode, and extract `request`.
+    Whole(DecodeRequest<'a>),
+    /// Forward the mapped request directly to the inner codec with zero post-step.
+    PassThrough(DecodeRequest<'a>),
+    /// Fetch `encoded_indexer` as a value from the inner codec, then run this codec's `decode` /
+    /// `decode_into` with `decoded_shape` into `target`.
+    Subarray {
+        /// Element selection in the encoded array.
+        encoded_indexer: PlanIndexer<'a>,
+        /// Decoded shape of the subarray corresponding to `encoded_indexer`.
+        decoded_shape: ChunkShape,
+        /// Destination for the decoded subarray.
+        target: TaskTarget<'a>,
+    },
+    /// Fetch `encoded_indexer` as a value from the inner codec, then run a custom post-decode step.
+    Mapped {
+        /// Element selection in the encoded array.
+        encoded_indexer: PlanIndexer<'a>,
+        /// Post-decode step producing the final [`Outcome`].
+        ///
+        /// It may defer with [`Outcome::Next`] or [`Outcome::Fork`], and the outer array-to-array codecs then decode its eventual value.
+        decode: MappedDecodeFn<'a>,
+    },
+}
+
+impl<'a> ArrayToArrayDecodePlan<'a> {
+    /// Construct [`ArrayToArrayDecodePlan::Mapped`] from `encoded_indexer` and a post-decode closure.
+    #[must_use]
+    pub fn mapped(
+        encoded_indexer: PlanIndexer<'a>,
+        decode: impl FnOnce(
+            ArrayBytes<'a>,
+            &CodecOptions,
+            &ComputeCtx,
+        ) -> Result<Outcome<'a>, CodecError>
+        + MaybeSend
+        + 'a,
+    ) -> Self {
+        Self::Mapped {
+            encoded_indexer,
+            decode: MappedDecodeFn::new(decode),
+        }
+    }
+}
+
+/// Plan a partial decode request for an elementwise fixed-size array-to-array codec whose decoded
+/// elements depend only on the corresponding encoded elements at the same coordinates.
+///
+/// Validates `request.indexer` against `shape` and target element count, returning
+/// [`ArrayToArrayDecodePlan::Subarray`] with 1D shape `[num_elements]` for non-empty selections
+/// and a mapped empty output for empty selections (preserving missing-chunk checks).
+///
+/// # Errors
+/// Returns a [`CodecError`] if `request.indexer` is invalid for `shape` or `request.target` has
+/// a mismatched element count.
+pub fn plan_elementwise_decode_request<'a>(
+    shape: &[NonZeroU64],
+    request: DecodeRequest<'a>,
+) -> Result<ArrayToArrayDecodePlan<'a>, CodecError> {
+    request.indexer.validate(shape)?;
+    let num_elements = request.indexer.as_indexer().len();
+    if let Some(target_len) = request.target.num_elements()
+        && target_len != num_elements
+    {
+        return Err(InvalidNumberOfElementsError::new(target_len, num_elements).into());
+    }
+    let Some(num_elements_nz) = NonZeroU64::new(num_elements) else {
+        let DecodeRequest { indexer, target } = request;
+        return Ok(ArrayToArrayDecodePlan::mapped(
+            indexer,
+            move |_encoded, _options, _ctx| place_decoded(ArrayBytes::new_flen(Vec::new()), target),
+        ));
+    };
+    Ok(ArrayToArrayDecodePlan::Subarray {
+        encoded_indexer: request.indexer,
+        decoded_shape: vec![num_elements_nz],
+        target: request.target,
+    })
 }
 
 /// Returns `true` if `indexer` selects every element of a chunk with `shape` in C order.

@@ -10,9 +10,11 @@ pub mod source;
 pub mod target;
 pub mod task;
 
+pub use crate::SourceStep;
 pub use decode::{
-    DecodeRequest, PlanIndexer, TaskTarget, decode_whole, is_whole_chunk, place_decoded,
-    place_fill_value, plan_decode_whole,
+    ArrayToArrayDecodePlan, DecodeRequest, MappedDecodeFn, PlanIndexer, TaskTarget, decode_whole,
+    is_whole_chunk, place_decoded, place_fill_value, plan_decode_whole,
+    plan_elementwise_decode_request,
 };
 pub use prepare::{
     DecodedDecoder, MissingDecoder, PrepareDecode, PreparedDecoder, SourceDecoder,

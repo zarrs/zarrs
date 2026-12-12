@@ -52,7 +52,7 @@ pub use codec_traits::bytes_partial_sync::{
     SyncBytesPartialEncoderTraits,
 };
 pub use codec_traits::bytes_to_bytes::{
-    BytesToBytesCodec, BytesToBytesCodecDirectDecodeTraits, BytesToBytesCodecTraits,
+    BytesToBytesCodec, BytesToBytesCodecDirectDecodeTraits, BytesToBytesCodecTraits, SourceStep,
     copy_decoded_bytes_into, read_decoded_bytes_into,
 };
 pub use codec_traits::{CodecTraits, CodecTraitsV2, CodecTraitsV3};

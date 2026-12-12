@@ -275,6 +275,14 @@ pub trait ArrayToBytesCodecTraits: ArrayCodecTraits + core::fmt::Debug {
         crate::plan::prepare_decode_default(self.into_dyn(), source, shape, options)
     }
 
+    /// Returns whether this codec can partially decode a chunk without reading and decoding the
+    /// entire chunk.
+    ///
+    /// Defaults to `false`.
+    fn supports_partial_decode(&self) -> bool {
+        false
+    }
+
     #[doc(hidden)]
     fn plans_partial_decode(&self) -> bool {
         false

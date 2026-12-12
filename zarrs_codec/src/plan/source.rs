@@ -272,6 +272,17 @@ impl<'a> ByteSource<'a> {
         }
     }
 
+    /// Take the in-memory bytes of this source, if it is backed by memory.
+    pub(crate) fn into_memory(self) -> Option<CowBytes<'a>> {
+        match self.0 {
+            SourceInner::Memory(bytes) => Some(bytes),
+            SourceInner::ExternalOpen { .. }
+            | SourceInner::ExternalKnown { .. }
+            | SourceInner::RangeDecoded { .. }
+            | SourceInner::Missing => None,
+        }
+    }
+
     /// Return a window over `[offset, offset + len)` of this source.
     ///
     /// For in-memory sources, slicing is O(1) and zero-copy.

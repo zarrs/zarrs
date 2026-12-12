@@ -38,6 +38,42 @@ use crate::plan::{
     ByteSource, DecodeRequest, PrepareDecode, PreparedDecoder, Task, TaskValue, place_decoded,
 };
 
+/// Result of folding the outer bytes-to-bytes codecs of a [`CodecChainBound`].
+enum FoldedB2B<'a> {
+    /// All bytes-to-bytes codecs folded directly into the returned source without reading it.
+    Direct(ByteSource<'a>),
+    /// Must read `source` whole and fold codecs `0..=from_idx`.
+    ReadAndFold {
+        source: ByteSource<'a>,
+        bytes_representations: BytesRepresentations,
+        from_idx: usize,
+    },
+}
+
+/// Deferred post-decode step collected while mapping a [`DecodeRequest`] inward through
+/// array-to-array codecs.
+enum A2APostStep<'a> {
+    Subarray {
+        codec: ArrayToArrayCodec,
+        decoded_shape: ChunkShape,
+        target: TaskTarget<'a>,
+    },
+    Mapped {
+        decode: MappedDecodeFn<'a>,
+    },
+    Whole {
+        from_idx: usize,
+        array_to_array: Vec<ArrayToArrayCodec>,
+        array_representations: ArrayRepresentations,
+        request: DecodeRequest<'a>,
+    },
+    /// Place the decoded value into a target withheld from a codec that is not trusted to
+    /// initialise it.
+    Place {
+        target: TaskTarget<'a>,
+    },
+}
+
 /// Plan `request` with `plan`, a planner that is not trusted to initialise targets.
 ///
 /// A target of `request` is withheld from `plan`, which decodes to a value that is then copied
@@ -96,8 +132,313 @@ impl PreparedDecoder for UntrustedPreparedDecoder {
     }
 }
 
+use crate::plan::decode::place_from_decoded;
+use crate::plan::{
+    ArrayToArrayDecodePlan, ByteSourceKind, ComputeCtx, MappedDecodeFn, Outcome, PlanIndexer,
+    Reads, TaskTarget, place_fill_value, plan_decode_whole,
+};
+use crate::{ArrayToArrayCodecDecodeIntoExt as _, ArrayToBytesCodecDirectDecoder, SourceStep};
+use std::borrow::Cow;
+use zarrs_byte_range::ByteRange;
+use zarrs_chunk_grid::ArraySubset;
 type ArrayRepresentations = Vec<(ChunkShape, DataType)>;
 type BytesRepresentations = Vec<BytesRepresentation>;
+
+/// Apply collected array-to-array post-decode steps from innermost to outermost.
+///
+/// If a mapped step defers with [`Outcome::Next`] or [`Outcome::Fork`], the remaining steps run
+/// on its eventual value.
+fn run_a2a_post_steps<'a>(
+    mut post_steps: smallvec::SmallVec<[A2APostStep<'a>; 2]>,
+    value: TaskValue<'a>,
+    options: &CodecOptions,
+    ctx: &ComputeCtx,
+) -> Result<Outcome<'a>, CodecError> {
+    let mut current: Option<ArrayBytes<'a>> = match value {
+        TaskValue::Array(bytes) => Some(bytes),
+        TaskValue::None => None,
+        value => {
+            return Err(CodecError::Other(format!(
+                "expected array task value for array-to-array post-decode, got {value:?}"
+            )));
+        }
+    };
+    while let Some(step) = post_steps.pop() {
+        let Some(mut bytes) = current.take() else {
+            return Err(CodecError::Other(
+                "an inner array-to-array post-decode step consumed the output target".to_string(),
+            ));
+        };
+        match step {
+            A2APostStep::Subarray {
+                codec,
+                decoded_shape,
+                mut target,
+            } => {
+                if target.as_target().is_some() {
+                    target
+                        .with_target_mut(|target| {
+                            codec.decode_into(
+                                bytes,
+                                &decoded_shape,
+                                target,
+                                options,
+                                ctx.resources(),
+                            )
+                        })
+                        .transpose()?;
+                } else {
+                    current =
+                        Some(codec.decode(bytes, &decoded_shape, options, ctx.resources())?);
+                }
+            }
+            A2APostStep::Mapped { decode } => match decode.call(bytes, options, ctx)? {
+                Outcome::Value(TaskValue::Array(decoded)) => current = Some(decoded),
+                Outcome::Value(TaskValue::None) => {}
+                outcome @ (Outcome::Next(_) | Outcome::Fork { .. }) => {
+                    let options = *options;
+                    return outcome.and_then_outcome(
+                        move |value, ctx| run_a2a_post_steps(post_steps, value, &options, ctx),
+                        ctx,
+                    );
+                }
+                outcome @ Outcome::Value(_) => {
+                    return Err(CodecError::Other(format!(
+                        "mapped array-to-array post-decode returned unexpected outcome: {outcome:?}"
+                    )));
+                }
+            },
+            A2APostStep::Place { mut target } => {
+                if let Some(res) = target.with_target_mut(|target| {
+                    crate::array_bytes::decode_into_array_bytes_target_layout(&bytes, target)
+                }) {
+                    res?;
+                } else {
+                    current = Some(bytes);
+                }
+            }
+            A2APostStep::Whole {
+                from_idx,
+                array_to_array,
+                array_representations,
+                request,
+            } => {
+                for idx in (from_idx..array_to_array.len()).rev() {
+                    bytes = array_to_array[idx].decode(
+                        bytes,
+                        &array_representations[idx].0,
+                        options,
+                        ctx.resources(),
+                    )?;
+                }
+                let (shape_i, data_type_i) = &array_representations[from_idx];
+                match place_from_decoded(Cow::Owned(bytes), shape_i, data_type_i, request)? {
+                    Outcome::Value(TaskValue::Array(decoded)) => current = Some(decoded),
+                    Outcome::Value(TaskValue::None) => {}
+                    outcome @ (Outcome::Value(_) | Outcome::Next(_) | Outcome::Fork { .. }) => {
+                        return Err(CodecError::Other(format!(
+                            "whole-chunk placement returned unexpected outcome: {outcome:?}"
+                        )));
+                    }
+                }
+            }
+        }
+    }
+    Ok(Outcome::Value(
+        current.map_or(TaskValue::None, TaskValue::Array),
+    ))
+}
+
+/// Map `request` inward through `array_to_array`, invoke `plan_inner` on the mapped inner request,
+/// and fold all post-decode steps into a single [`Task::and_then`].
+fn plan_decode_through_a2a<'a>(
+    array_to_array: &[ArrayToArrayCodec],
+    array_representations: &ArrayRepresentations,
+    request: DecodeRequest<'a>,
+    options: &CodecOptions,
+    plan_inner: impl FnOnce(DecodeRequest<'a>) -> Result<Task<'a>, CodecError>,
+) -> Result<Task<'a>, CodecError> {
+    let mut cur_request = request;
+    let mut post_steps: smallvec::SmallVec<[A2APostStep<'a>; 2]> = smallvec::SmallVec::new();
+    for (idx, codec) in array_to_array.iter().enumerate() {
+        let shape_i = &array_representations[idx].0;
+        // Withhold the target from a codec that is not trusted to initialise it, and place the
+        // decoded value into it instead.
+        let direct = codec.as_direct_decoder();
+        let withheld = direct.is_none() && cur_request.target.as_target().is_some();
+        if withheld {
+            let target = std::mem::replace(&mut cur_request.target, TaskTarget::Value);
+            post_steps.push(A2APostStep::Place { target });
+        }
+        let planner = if cur_request.target.as_target().is_some() {
+            direct.map_or(codec.as_ref(), |decoder| {
+                decoder as &dyn crate::ArrayToArrayCodecTraits
+            })
+        } else {
+            codec.as_ref()
+        };
+        match planner.plan_decode_request(shape_i, cur_request)? {
+            ArrayToArrayDecodePlan::PassThrough(next_req) => {
+                cur_request = next_req;
+            }
+            ArrayToArrayDecodePlan::Subarray {
+                encoded_indexer,
+                decoded_shape,
+                target,
+            } => {
+                post_steps.push(A2APostStep::Subarray {
+                    codec: codec.clone(),
+                    decoded_shape,
+                    target,
+                });
+                cur_request = DecodeRequest {
+                    indexer: encoded_indexer,
+                    target: TaskTarget::Value,
+                };
+            }
+            ArrayToArrayDecodePlan::Mapped {
+                encoded_indexer,
+                decode,
+            } => {
+                post_steps.push(A2APostStep::Mapped { decode });
+                cur_request = DecodeRequest {
+                    indexer: encoded_indexer,
+                    target: TaskTarget::Value,
+                };
+            }
+            ArrayToArrayDecodePlan::Whole(mut orig_req) => {
+                orig_req.indexer.validate(shape_i)?;
+                // The whole-chunk step initialises its target itself, so it can take a withheld
+                // target without a copy.
+                if withheld
+                    && orig_req.target.as_target().is_none()
+                    && matches!(post_steps.last(), Some(A2APostStep::Place { .. }))
+                    && let Some(A2APostStep::Place { target }) = post_steps.pop()
+                {
+                    orig_req.target = target;
+                }
+                let inner_shape = &array_representations[array_to_array.len()].0;
+                let whole_subset =
+                    ArraySubset::new_with_shape(bytemuck::must_cast_slice(inner_shape));
+                post_steps.push(A2APostStep::Whole {
+                    from_idx: idx,
+                    array_to_array: array_to_array.to_vec(),
+                    array_representations: array_representations.clone(),
+                    request: orig_req,
+                });
+                cur_request = DecodeRequest {
+                    indexer: PlanIndexer::Subset(whole_subset),
+                    target: TaskTarget::Value,
+                };
+                break;
+            }
+        }
+    }
+    let inner_task = plan_inner(cur_request)?;
+    if post_steps.is_empty() {
+        return Ok(inner_task);
+    }
+    let options = *options;
+    Ok(inner_task
+        .and_then_outcome(move |value, ctx| run_a2a_post_steps(post_steps, value, &options, ctx)))
+}
+
+/// Whether decoding the encoded fill reproduces the outer fill at each stage.
+fn a2a_preserves_fill_value(array_to_array: &[ArrayToArrayCodec]) -> bool {
+    array_to_array
+        .iter()
+        .all(|codec| codec.fill_value().is_none() || codec.preserves_fill_value())
+}
+
+/// Reusable [`PreparedDecoder`] wrapping an inner prepared decoder with array-to-array codecs.
+///
+/// The inner decoder is retained for a chunk known to be missing, so that it can still supply
+/// chunk-local subchunk grids derived from the chunk shape.
+#[derive(Debug)]
+struct ArrayToArrayPreparedDecoder {
+    array_to_array: Vec<ArrayToArrayCodec>,
+    array_representations: ArrayRepresentations,
+    inner: Arc<dyn PreparedDecoder>,
+    missing: bool,
+}
+
+impl ArrayToArrayPreparedDecoder {
+    /// Wrap `inner` with `array_to_array`, recording whether the outer chunk is known to be missing.
+    fn wrap_with_missing(
+        array_to_array: &[ArrayToArrayCodec],
+        array_representations: ArrayRepresentations,
+        inner: Arc<dyn PreparedDecoder>,
+        missing: bool,
+    ) -> Arc<dyn PreparedDecoder> {
+        if array_to_array.is_empty() {
+            return inner;
+        }
+        Arc::new(Self {
+            array_to_array: array_to_array.to_vec(),
+            array_representations,
+            inner,
+            missing,
+        })
+    }
+}
+
+impl PreparedDecoder for ArrayToArrayPreparedDecoder {
+    fn plan_decode<'a>(
+        self: Arc<Self>,
+        request: DecodeRequest<'a>,
+        options: &CodecOptions,
+    ) -> Result<Task<'a>, CodecError> {
+        if self.missing || self.inner.exists() == Some(false) {
+            // Place the outer fill value without mapping the request through the codecs.
+            let (shape, data_type) = self.array_representations.first().ok_or_else(|| {
+                CodecError::Other("array-to-array prepared decoder has no representations".into())
+            })?;
+            request.indexer.validate(shape)?;
+            let fill_value = self
+                .array_to_array
+                .first()
+                .and_then(|codec| codec.fill_value())
+                .ok_or(CodecError::UndefinedFillValue)?;
+            return Ok(Task::ready(place_fill_value(
+                data_type, fill_value, request,
+            )?));
+        }
+        plan_decode_through_a2a(
+            &self.array_to_array,
+            &self.array_representations,
+            request,
+            options,
+            |inner_req| self.inner.clone().plan_decode(inner_req, options),
+        )
+    }
+
+    fn exists(&self) -> Option<bool> {
+        if self.missing {
+            Some(false)
+        } else {
+            self.inner.exists()
+        }
+    }
+
+    fn size_held(&self) -> usize {
+        self.inner.size_held()
+    }
+
+    fn needs_external_io(&self) -> bool {
+        !self.missing && self.inner.needs_external_io()
+    }
+
+    fn local_subchunk_grids(&self) -> Result<Vec<Option<ChunkGrid>>, CodecError> {
+        let mut grids = self.inner.local_subchunk_grids()?;
+        for (codec, (shape, _)) in std::iter::zip(
+            self.array_to_array.iter().rev(),
+            self.array_representations.iter().rev().skip(1),
+        ) {
+            grids = codec.decoded_local_subchunk_grids(shape, grids)?;
+        }
+        Ok(grids)
+    }
+}
 
 fn cumulative_boundaries(edge_lengths: &[NonZeroU64]) -> Vec<u64> {
     let mut offset = 0;
@@ -415,6 +756,177 @@ impl CodecChainBound {
             plan.decodes_whole_chunk_reads = wraps;
         }
         plan
+    }
+
+    /// Returns `true` if a whole-chunk decode may bypass partial decoding of the bytes-to-bytes codecs.
+    ///
+    /// This is `false` if any bytes-to-bytes codec strips framing bytes on partial decode.
+    #[must_use]
+    pub fn can_decode_whole_directly(&self) -> bool {
+        !self
+            .bytes_to_bytes
+            .iter()
+            .any(|codec| matches!(codec.source_step(), SourceStep::Strip { .. }))
+    }
+
+    /// Fold outer bytes-to-bytes codecs that need no read from `source`, stopping at the outermost
+    /// codec that requires materializing or decoding the full input.
+    fn fold_b2b_source<'a>(
+        &self,
+        mut source: ByteSource<'a>,
+        inner_shape: &[NonZeroU64],
+    ) -> Result<FoldedB2B<'a>, CodecError> {
+        if self.bytes_to_bytes.is_empty() {
+            return Ok(FoldedB2B::Direct(source));
+        }
+        for idx in (0..self.bytes_to_bytes.len()).rev() {
+            if let SourceStep::Strip { prefix, suffix } = self.bytes_to_bytes[idx].source_step() {
+                source = source.strip(prefix, suffix)?;
+            } else {
+                return Ok(FoldedB2B::ReadAndFold {
+                    source,
+                    bytes_representations: self.get_bytes_representations(inner_shape)?,
+                    from_idx: idx,
+                });
+            }
+        }
+        Ok(FoldedB2B::Direct(source))
+    }
+
+    /// Decode `raw` through `bytes_to_bytes[0..=from_idx]` from outermost to innermost into an
+    /// in-memory or range-decoded [`ByteSource`].
+    fn finish_b2b_fold<'a>(
+        &self,
+        mut bytes: CowBytes<'a>,
+        bytes_representations: &[BytesRepresentation],
+        from_idx: usize,
+        options: &CodecOptions,
+        resources: &ComputeResources,
+    ) -> Result<ByteSource<'a>, CodecError> {
+        let steps: smallvec::SmallVec<[SourceStep; 2]> = (0..=from_idx)
+            .map(|i| self.bytes_to_bytes[i].source_step())
+            .collect();
+        let inner_materialize = steps.iter().position(|step| {
+            !matches!(step, SourceStep::Strip { .. } | SourceStep::RangeDecode(_))
+        });
+
+        let rem_end = if let Some(inner_mat) = inner_materialize {
+            for idx in (inner_mat..=from_idx).rev() {
+                if let SourceStep::Strip { prefix, suffix } = &steps[idx] {
+                    bytes = ByteSource::memory(bytes)
+                        .strip(*prefix, *suffix)?
+                        .into_memory()
+                        .ok_or_else(|| {
+                            CodecError::Other("stripped in-memory bytes left memory".to_string())
+                        })?;
+                } else {
+                    bytes = self.bytes_to_bytes[idx].decode(
+                        bytes,
+                        &bytes_representations[idx],
+                        options,
+                        resources,
+                    )?;
+                }
+            }
+            inner_mat
+        } else {
+            from_idx + 1
+        };
+
+        let mut source = ByteSource::memory(bytes);
+        for (idx, step) in steps.into_iter().enumerate().take(rem_end).rev() {
+            if let SourceStep::Strip { prefix, suffix } = step {
+                source = source.strip(prefix, suffix)?;
+            } else if let SourceStep::RangeDecode(decoder) = step {
+                let Some(encoded) = source
+                    .read_inline(&[ByteRange::FromStart(0, None)], false)?
+                    .into_single()?
+                else {
+                    return Err(CodecError::Other(
+                        "expected in-memory bytes for range decoder".to_string(),
+                    ));
+                };
+                source = ByteSource::range_decoded(encoded, decoder, bytes_representations[idx])?;
+            }
+        }
+        Ok(source)
+    }
+
+    /// Plan decoding `request` through the bytes-to-bytes and array-to-bytes stages of the chain,
+    /// where `inner_shape` is the decoded shape of `self.array_to_bytes`.
+    fn plan_decode_inner<'a>(
+        self: Arc<Self>,
+        source: ByteSource<'a>,
+        inner_shape: &[NonZeroU64],
+        request: DecodeRequest<'a>,
+        options: &CodecOptions,
+    ) -> Result<Task<'a>, CodecError> {
+        match self.fold_b2b_source(source, inner_shape)? {
+            FoldedB2B::Direct(inner_source) => {
+                self.plan_array_to_bytes(inner_source, inner_shape, request, options)
+            }
+            FoldedB2B::ReadAndFold {
+                source,
+                bytes_representations,
+                from_idx,
+            } => {
+                request.indexer.validate(inner_shape)?;
+                let shape_owned: smallvec::SmallVec<[NonZeroU64; 4]> =
+                    smallvec::SmallVec::from_slice(inner_shape);
+                let options = *options;
+                Ok(Task::read(
+                    source,
+                    [ByteRange::FromStart(0, None)],
+                    move |reads, ctx| {
+                        let Some(raw) = reads.into_single()? else {
+                            let fill_value = self
+                                .array_to_bytes
+                                .fill_value()
+                                .ok_or(CodecError::UndefinedFillValue)?;
+                            return place_fill_value(
+                                self.array_to_bytes.data_type(),
+                                fill_value,
+                                request,
+                            );
+                        };
+                        let inner_source = self.finish_b2b_fold(
+                            raw,
+                            &bytes_representations,
+                            from_idx,
+                            &options,
+                            ctx.resources(),
+                        )?;
+                        let next = self.plan_array_to_bytes(
+                            inner_source,
+                            &shape_owned,
+                            request,
+                            &options,
+                        )?;
+                        Ok(next.into_outcome())
+                    },
+                ))
+            }
+        }
+    }
+
+    /// Wrap the array-to-bytes codec's ready or planned prepared decoder for the array-to-array codecs.
+    fn wrap_prepare_a2a(
+        self: Arc<Self>,
+        prepare: PrepareDecode,
+        array_representations: ArrayRepresentations,
+        missing: bool,
+    ) -> PrepareDecode {
+        if self.array_to_array.is_empty() {
+            return prepare;
+        }
+        prepare.map_prepared(move |prepared| {
+            ArrayToArrayPreparedDecoder::wrap_with_missing(
+                &self.array_to_array,
+                array_representations,
+                prepared,
+                missing,
+            )
+        })
     }
 
     /// Plan decoding `request` with the array-to-bytes codec, withholding a target from it if it is
@@ -944,6 +1456,12 @@ impl ArrayToBytesCodecTraits for CodecChainBound {
         Some(self)
     }
 
+    fn try_into_direct_decoder(
+        self: Arc<Self>,
+    ) -> Result<ArrayToBytesCodecDirectDecoder, ArrayToBytesCodec> {
+        Ok(self)
+    }
+
     fn as_subchunking(&self) -> Option<&dyn ArrayToBytesCodecSubchunkingTraits> {
         self.array_to_bytes.as_subchunking().map(|_| self as _)
     }
@@ -955,11 +1473,136 @@ impl ArrayToBytesCodecTraits for CodecChainBound {
         request: DecodeRequest<'a>,
         options: &CodecOptions,
     ) -> Result<Task<'a>, CodecError> {
-        if self.array_to_array.is_empty() && self.bytes_to_bytes.is_empty() {
-            self.plan_array_to_bytes(source, shape, request, options)
-        } else {
-            crate::plan::plan_decode_whole(self, source, shape, request, options)
+        // Preserve zero-copy deferred whole-chunk `decode_into` when there are wrapping codecs
+        // and no outer checksum strip would be bypassed.
+        if (!self.array_to_array.is_empty() || !self.bytes_to_bytes.is_empty())
+            && request.indexer.is_whole(shape)
+            && self.can_decode_whole_directly()
+        {
+            return plan_decode_whole(self, source, shape, request, options);
         }
+        if self.array_to_array.is_empty() {
+            return self.plan_decode_inner(source, shape, request, options);
+        }
+        if source.kind() == ByteSourceKind::Missing {
+            request.indexer.validate(shape)?;
+            let fill_value = self.fill_value().ok_or(CodecError::UndefinedFillValue)?;
+            return Ok(Task::ready(place_fill_value(
+                self.data_type(),
+                fill_value,
+                request,
+            )?));
+        }
+        let array_representations = self.get_array_representations(shape)?;
+        let inner_shape = &array_representations[self.array_to_array.len()].0;
+        if !a2a_preserves_fill_value(&self.array_to_array) {
+            request.indexer.validate(shape)?;
+            let outer_fill_value = self
+                .fill_value()
+                .ok_or(CodecError::UndefinedFillValue)?
+                .clone();
+            let options_val = *options;
+            match self.fold_b2b_source(source, inner_shape)? {
+                FoldedB2B::ReadAndFold {
+                    source,
+                    bytes_representations,
+                    from_idx,
+                } => {
+                    return Ok(Task::read(
+                        source,
+                        [ByteRange::FromStart(0, None)],
+                        move |reads, ctx| {
+                            let Some(raw) = reads.into_single()? else {
+                                return place_fill_value(
+                                    self.data_type(),
+                                    &outer_fill_value,
+                                    request,
+                                );
+                            };
+                            let inner_source = self.finish_b2b_fold(
+                                raw,
+                                &bytes_representations,
+                                from_idx,
+                                &options_val,
+                                ctx.resources(),
+                            )?;
+                            let inner_shape = &array_representations[self.array_to_array.len()].0;
+                            let chain = Arc::clone(&self);
+                            let task = plan_decode_through_a2a(
+                                &self.array_to_array,
+                                &array_representations,
+                                request,
+                                &options_val,
+                                |inner_req| {
+                                    chain.plan_array_to_bytes(
+                                        inner_source,
+                                        inner_shape,
+                                        inner_req,
+                                        &options_val,
+                                    )
+                                },
+                            )?;
+                            Ok(task.into_outcome())
+                        },
+                    ));
+                }
+                FoldedB2B::Direct(inner_source) => {
+                    if inner_source.kind() == ByteSourceKind::Missing {
+                        return Ok(Task::ready(place_fill_value(
+                            self.data_type(),
+                            &outer_fill_value,
+                            request,
+                        )?));
+                    }
+                    if inner_source.is_external() {
+                        return Ok(Task::exists(inner_source.clone(), move |reads, _ctx| {
+                            if matches!(reads, Reads::Missing) {
+                                return place_fill_value(
+                                    self.data_type(),
+                                    &outer_fill_value,
+                                    request,
+                                );
+                            }
+                            let inner_shape = &array_representations[self.array_to_array.len()].0;
+                            let chain = Arc::clone(&self);
+                            let task = plan_decode_through_a2a(
+                                &self.array_to_array,
+                                &array_representations,
+                                request,
+                                &options_val,
+                                |inner_req| {
+                                    chain.plan_array_to_bytes(
+                                        inner_source,
+                                        inner_shape,
+                                        inner_req,
+                                        &options_val,
+                                    )
+                                },
+                            )?;
+                            Ok(task.into_outcome())
+                        }));
+                    }
+                    let chain = Arc::clone(&self);
+                    return plan_decode_through_a2a(
+                        &self.array_to_array,
+                        &array_representations,
+                        request,
+                        options,
+                        |inner_req| {
+                            chain.plan_array_to_bytes(inner_source, inner_shape, inner_req, options)
+                        },
+                    );
+                }
+            }
+        }
+        let chain = Arc::clone(&self);
+        plan_decode_through_a2a(
+            &self.array_to_array,
+            &array_representations,
+            request,
+            options,
+            |inner_req| chain.plan_decode_inner(source, inner_shape, inner_req, options),
+        )
     }
 
     fn prepare_decode(
@@ -969,10 +1612,150 @@ impl ArrayToBytesCodecTraits for CodecChainBound {
         options: &CodecOptions,
     ) -> Result<PrepareDecode, CodecError> {
         if self.array_to_array.is_empty() && self.bytes_to_bytes.is_empty() {
-            self.prepare_array_to_bytes(source, shape, options)
-        } else {
-            crate::plan::prepare_decode_default(self, source, shape, options)
+            return self.prepare_array_to_bytes(source, shape, options);
         }
+        if !self
+            .array_to_array
+            .iter()
+            .all(|codec| codec.supports_partial_decode())
+        {
+            let array_representations = self.get_array_representations(shape)?;
+            let inner_shape = array_representations[self.array_to_array.len()].0.clone();
+            let shape_owned: ChunkShape = shape.to_vec();
+            let options = *options;
+            let task = Task::read(
+                source,
+                [ByteRange::FromStart(0, None)],
+                move |reads, ctx| {
+                    let Some(raw) = reads.into_single()? else {
+                        let prepare = self.prepare_array_to_bytes(
+                            ByteSource::missing(),
+                            &inner_shape,
+                            &options,
+                        )?;
+                        return Ok(self
+                            .wrap_prepare_a2a(prepare, array_representations, true)
+                            .into_outcome());
+                    };
+                    let decoded = self
+                        .decode(raw, &shape_owned, &options, ctx.resources())?
+                        .into_owned();
+                    let mut decoder = crate::plan::DecodedDecoder::new(
+                        decoded,
+                        &shape_owned,
+                        self.data_type().clone(),
+                    );
+                    if self.array_to_bytes.as_subchunking().is_none() {
+                        let prepared: Arc<dyn PreparedDecoder> = Arc::new(decoder);
+                        return Ok(Outcome::Value(TaskValue::Prepared(prepared)));
+                    }
+                    let prepare =
+                        self.prepare_array_to_bytes(ByteSource::missing(), &inner_shape, &options)?;
+                    let mapped = prepare.map_prepared(move |inner| {
+                        let grids = inner.local_subchunk_grids().unwrap_or_default();
+                        let mut grids = grids;
+                        for (codec, (shape, _)) in std::iter::zip(
+                            self.array_to_array.iter().rev(),
+                            array_representations.iter().rev().skip(1),
+                        ) {
+                            match codec.decoded_local_subchunk_grids(shape, grids) {
+                                Ok(mapped) => grids = mapped,
+                                Err(_) => {
+                                    grids = Vec::new();
+                                    break;
+                                }
+                            }
+                        }
+                        decoder = decoder.with_local_subchunk_grids(grids);
+                        Arc::new(decoder)
+                    });
+                    Ok(mapped.into_outcome())
+                },
+            );
+            return Ok(PrepareDecode::Plan(task));
+        }
+        let array_representations = if self.array_to_array.is_empty() {
+            Vec::new()
+        } else {
+            self.get_array_representations(shape)?
+        };
+        let inner_shape: ChunkShape = if array_representations.is_empty() {
+            shape.to_vec()
+        } else {
+            array_representations[self.array_to_array.len()].0.clone()
+        };
+        match self.fold_b2b_source(source, &inner_shape)? {
+            FoldedB2B::Direct(inner_source) => {
+                if !self.array_to_array.is_empty()
+                    && inner_source.is_external()
+                    && !a2a_preserves_fill_value(&self.array_to_array)
+                {
+                    let options = *options;
+                    let task = Task::exists(inner_source.clone(), move |reads, _ctx| {
+                        let missing = matches!(reads, Reads::Missing);
+                        let source_for_inner = if missing {
+                            ByteSource::missing()
+                        } else {
+                            inner_source
+                        };
+                        let prepare =
+                            self.prepare_array_to_bytes(source_for_inner, &inner_shape, &options)?;
+                        Ok(self
+                            .wrap_prepare_a2a(prepare, array_representations, missing)
+                            .into_outcome())
+                    });
+                    return Ok(PrepareDecode::Plan(task));
+                }
+                let missing = inner_source.kind() == ByteSourceKind::Missing;
+                let prepare = self.prepare_array_to_bytes(inner_source, &inner_shape, options)?;
+                Ok(self.wrap_prepare_a2a(prepare, array_representations, missing))
+            }
+            FoldedB2B::ReadAndFold {
+                source,
+                bytes_representations,
+                from_idx,
+            } => {
+                let options = *options;
+                let task = Task::read(
+                    source,
+                    [ByteRange::FromStart(0, None)],
+                    move |reads, ctx| {
+                        // Prepare the inner codec over a missing source for a missing chunk, so
+                        // that it can still supply subchunk grids derived from the chunk shape.
+                        let (inner_source, missing) = match reads.into_single()? {
+                            None => (ByteSource::missing(), true),
+                            Some(raw) => (
+                                self.finish_b2b_fold(
+                                    raw,
+                                    &bytes_representations,
+                                    from_idx,
+                                    &options,
+                                    ctx.resources(),
+                                )?,
+                                false,
+                            ),
+                        };
+                        let prepare =
+                            self.prepare_array_to_bytes(inner_source, &inner_shape, &options)?;
+                        Ok(self
+                            .wrap_prepare_a2a(prepare, array_representations, missing)
+                            .into_outcome())
+                    },
+                );
+                Ok(PrepareDecode::Plan(task))
+            }
+        }
+    }
+
+    fn supports_partial_decode(&self) -> bool {
+        self.bytes_to_bytes
+            .iter()
+            .all(|codec| !matches!(codec.source_step(), SourceStep::Materialize))
+            && self.array_to_bytes.supports_partial_decode()
+            && self
+                .array_to_array
+                .iter()
+                .all(|codec| codec.supports_partial_decode())
     }
 
     async fn async_partial_decoder(

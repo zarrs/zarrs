@@ -13,6 +13,24 @@ use crate::{
 /// A shared bytes-to-bytes codec.
 pub type BytesToBytesCodec = Arc<dyn BytesToBytesCodecTraits>;
 
+/// How a partial decode traverses a bytes-to-bytes codec (from outer encoded bytes to inner decoded bytes).
+#[non_exhaustive]
+#[derive(Clone, Debug, Default)]
+pub enum SourceStep {
+    /// Read the outer source whole and decode it into an in-memory [`ByteSource`](crate::plan::ByteSource).
+    #[default]
+    Materialize,
+    /// Strip fixed `prefix` and `suffix` framing bytes without reading or validating them (e.g. checksums).
+    Strip {
+        /// Number of leading bytes to exclude.
+        prefix: u64,
+        /// Number of trailing bytes to exclude.
+        suffix: u64,
+    },
+    /// Read the outer source whole and wrap it in a range-decoded [`ByteSource`](crate::plan::ByteSource).
+    RangeDecode(Arc<dyn crate::plan::RangeDecoder>),
+}
+
 /// Traits for bytes to bytes codecs.
 #[cfg_attr(feature = "async", maybe_send_sync::async_trait)]
 pub trait BytesToBytesCodecTraits: CodecTraits + core::fmt::Debug {
@@ -84,6 +102,12 @@ pub trait BytesToBytesCodecTraits: CodecTraits + core::fmt::Debug {
         None
     }
 
+    /// Describe how partial reads traverse this bytes-to-bytes codec.
+    ///
+    /// Defaults to [`SourceStep::Materialize`], which reads and decodes the entire input.
+    fn source_step(&self) -> SourceStep {
+        SourceStep::Materialize
+    }
     /// Initialises a partial decoder.
     ///
     /// The default implementation decodes the entire chunk.

@@ -387,6 +387,16 @@ impl<'a> Outcome<'a> {
     pub const fn done() -> Self {
         Self::Value(TaskValue::None)
     }
+    /// Continue with `f` once this outcome yields its terminal [`TaskValue`].
+    ///
+    /// `f` runs now on a value, and is attached to the eventual value of a deferred outcome.
+    pub(crate) fn and_then_outcome(
+        self,
+        f: impl FnOnce(TaskValue<'a>, &ComputeCtx) -> Result<Outcome<'a>, CodecError> + MaybeSend + 'a,
+        ctx: &ComputeCtx,
+    ) -> Result<Self, CodecError> {
+        apply_and_then_outcome(self, f, ctx)
+    }
 }
 
 fn compose_join_and_then<'a, F>(join: Option<Join<'a>>, f: F) -> Join<'a>
