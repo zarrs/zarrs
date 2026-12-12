@@ -1443,6 +1443,39 @@ mod tests {
                 &options,
                 &ComputeResources::default(),
             )?;
+            {
+                use zarrs_codec::plan::{
+                    ByteSource, DecodeRequest, PlanIndexer, TaskTarget, TaskValue,
+                };
+                let task = codec.clone().plan_decode(
+                    ByteSource::external(),
+                    &chunk_shape,
+                    DecodeRequest {
+                        indexer: PlanIndexer::Subset(subset.clone()),
+                        target: TaskTarget::Value,
+                    },
+                    &options,
+                )?;
+                let TaskValue::Array(value) = crate::array::codec::driver::drive(
+                    task,
+                    &encoded.clone().into_static(),
+                    &options,
+                    &Resources::default(),
+                )?
+                else {
+                    panic!("expected array")
+                };
+                let full = codec.decode(
+                    encoded.clone(),
+                    &chunk_shape,
+                    &options,
+                    &ComputeResources::default(),
+                )?;
+                assert_eq!(
+                    value,
+                    full.extract_array_subset(&subset, &[5, 7], &data_type)?
+                );
+            }
             assert_eq!(
                 converted.encode(
                     bytes.clone(),
