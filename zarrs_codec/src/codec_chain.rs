@@ -38,14 +38,18 @@ use crate::plan::{
     ByteSource, DecodeRequest, PrepareDecode, PreparedDecoder, Task, TaskValue, place_decoded,
 };
 
+/// How a read traverses each bytes-to-bytes codec of a [`CodecChainBound`], innermost first.
+type SourceSteps = smallvec::SmallVec<[SourceStep; 2]>;
+
 /// Result of folding the outer bytes-to-bytes codecs of a [`CodecChainBound`].
 enum FoldedB2B<'a> {
     /// All bytes-to-bytes codecs folded directly into the returned source without reading it.
     Direct(ByteSource<'a>),
-    /// Must read `source` whole and fold codecs `0..=from_idx`.
+    /// Must read `source` whole and fold codecs `0..=from_idx` with their `steps`.
     ReadAndFold {
         source: ByteSource<'a>,
         bytes_representations: BytesRepresentations,
+        steps: SourceSteps,
         from_idx: usize,
     },
 }
@@ -153,6 +157,50 @@ type BytesRepresentations = Vec<BytesRepresentation>;
 ///
 /// Its [`prepared_decoder`](PartialEncodeStateTraits::prepared_decoder) is wrapped in an
 /// [`UntrustedPreparedDecoder`].
+/// A prepared decoder of a codec chain that strips checksums without validating them.
+///
+/// Reads that validate checksums are planned from the chunk source with the codec chain instead.
+#[derive(Debug)]
+struct UnvalidatedPreparedDecoder {
+    chain: Arc<CodecChainBound>,
+    source: ByteSource<'static>,
+    shape: ChunkShape,
+    inner: Arc<dyn PreparedDecoder>,
+}
+
+impl PreparedDecoder for UnvalidatedPreparedDecoder {
+    fn plan_decode<'a>(
+        self: Arc<Self>,
+        request: DecodeRequest<'a>,
+        options: &CodecOptions,
+    ) -> Result<Task<'a>, CodecError> {
+        if self
+            .chain
+            .validates_checksums(options, request.indexer.is_whole(&self.shape))
+        {
+            Arc::clone(&self.chain).plan_decode(self.source.clone(), &self.shape, request, options)
+        } else {
+            Arc::clone(&self.inner).plan_decode(request, options)
+        }
+    }
+
+    fn exists(&self) -> Option<bool> {
+        self.inner.exists()
+    }
+
+    fn size_held(&self) -> usize {
+        self.inner.size_held()
+    }
+
+    fn needs_external_io(&self) -> bool {
+        self.inner.needs_external_io() || self.source.is_external()
+    }
+
+    fn local_subchunk_grids(&self) -> Result<Vec<Option<ChunkGrid>>, CodecError> {
+        self.inner.local_subchunk_grids()
+    }
+}
+
 #[derive(Debug)]
 struct UntrustedEncodeState(PartialEncodeState);
 
@@ -843,15 +891,56 @@ impl CodecChainBound {
         plan
     }
 
-    /// Returns `true` if a whole-chunk decode may bypass partial decoding of the bytes-to-bytes codecs.
+    /// Returns `true` if a whole-chunk decode with `options` may bypass partial decoding of the bytes-to-bytes codecs.
     ///
-    /// This is `false` if any bytes-to-bytes codec strips framing bytes on partial decode.
+    /// This is `false` if a bytes-to-bytes codec strips framing bytes that a whole-chunk read with `options` does not validate.
     #[must_use]
-    pub fn can_decode_whole_directly(&self) -> bool {
-        !self
-            .bytes_to_bytes
+    pub fn can_decode_whole_directly(&self, options: &CodecOptions) -> bool {
+        options.validate_checksums().validate_whole_chunk() || !self.strips_framing()
+    }
+
+    /// Returns `true` if a bytes-to-bytes codec strips framing bytes (e.g. checksums) on a partial read.
+    fn strips_framing(&self) -> bool {
+        self.bytes_to_bytes
             .iter()
             .any(|codec| matches!(codec.source_step(), SourceStep::Strip { .. }))
+    }
+
+    /// Returns `true` if a partial read of the chunk reads all of its encoded bytes anyway.
+    fn reads_whole_input(&self) -> bool {
+        self.bytes_to_bytes
+            .iter()
+            .any(|codec| !matches!(codec.source_step(), SourceStep::Strip { .. }))
+            || !self.array_to_bytes.supports_partial_decode()
+            || self
+                .array_to_array
+                .iter()
+                .any(|codec| !codec.supports_partial_decode())
+    }
+
+    /// Returns `true` if a read with `options` validates checksums, where `whole` is whether it reads the whole chunk.
+    ///
+    /// [`ValidateChecksums::WholeChunks`] also validates a partial read that reads all of the encoded bytes of the chunk.
+    fn validates_checksums(&self, options: &CodecOptions, whole: bool) -> bool {
+        match options.validate_checksums() {
+            ValidateChecksums::Always => true,
+            ValidateChecksums::WholeChunks => whole || self.reads_whole_input(),
+            ValidateChecksums::Never => false,
+        }
+    }
+
+    /// Return how a read with `options` traverses each bytes-to-bytes codec, where `whole` is whether it reads the whole chunk.
+    ///
+    /// A codec that strips framing bytes is materialized instead if the read validates checksums, so that its decode validates them.
+    fn source_steps(&self, options: &CodecOptions, whole: bool) -> SourceSteps {
+        let validate = !self.bytes_to_bytes.is_empty() && self.validates_checksums(options, whole);
+        self.bytes_to_bytes
+            .iter()
+            .map(|codec| match codec.source_step() {
+                SourceStep::Strip { .. } if validate => SourceStep::Materialize,
+                step => step,
+            })
+            .collect()
     }
 
     /// Fold outer bytes-to-bytes codecs that need no read from `source`, stopping at the outermost
@@ -860,17 +949,16 @@ impl CodecChainBound {
         &self,
         mut source: ByteSource<'a>,
         inner_shape: &[NonZeroU64],
+        steps: SourceSteps,
     ) -> Result<FoldedB2B<'a>, CodecError> {
-        if self.bytes_to_bytes.is_empty() {
-            return Ok(FoldedB2B::Direct(source));
-        }
-        for idx in (0..self.bytes_to_bytes.len()).rev() {
-            if let SourceStep::Strip { prefix, suffix } = self.bytes_to_bytes[idx].source_step() {
+        for idx in (0..steps.len()).rev() {
+            if let SourceStep::Strip { prefix, suffix } = steps[idx] {
                 source = source.strip(prefix, suffix)?;
             } else {
                 return Ok(FoldedB2B::ReadAndFold {
                     source,
                     bytes_representations: self.get_bytes_representations(inner_shape)?,
+                    steps,
                     from_idx: idx,
                 });
             }
@@ -884,13 +972,14 @@ impl CodecChainBound {
         &self,
         mut bytes: CowBytes<'a>,
         bytes_representations: &[BytesRepresentation],
+        steps: &[SourceStep],
         from_idx: usize,
         options: &CodecOptions,
         resources: &ComputeResources,
     ) -> Result<ByteSource<'a>, CodecError> {
-        let steps: smallvec::SmallVec<[SourceStep; 2]> = (0..=from_idx)
-            .map(|i| self.bytes_to_bytes[i].source_step())
-            .collect();
+        let steps = steps.get(..=from_idx).ok_or_else(|| {
+            CodecError::Other("bytes-to-bytes fold index out of bounds".to_string())
+        })?;
         let inner_materialize = steps.iter().position(|step| {
             !matches!(step, SourceStep::Strip { .. } | SourceStep::RangeDecode(_))
         });
@@ -919,8 +1008,8 @@ impl CodecChainBound {
         };
 
         let mut source = ByteSource::memory(bytes);
-        for (idx, step) in steps.into_iter().enumerate().take(rem_end).rev() {
-            if let SourceStep::Strip { prefix, suffix } = step {
+        for (idx, step) in steps.iter().enumerate().take(rem_end).rev() {
+            if let SourceStep::Strip { prefix, suffix } = *step {
                 source = source.strip(prefix, suffix)?;
             } else if let SourceStep::RangeDecode(decoder) = step {
                 let Some(encoded) = source
@@ -931,7 +1020,11 @@ impl CodecChainBound {
                         "expected in-memory bytes for range decoder".to_string(),
                     ));
                 };
-                source = ByteSource::range_decoded(encoded, decoder, bytes_representations[idx])?;
+                source = ByteSource::range_decoded(
+                    encoded,
+                    Arc::clone(decoder),
+                    bytes_representations[idx],
+                )?;
             }
         }
         Ok(source)
@@ -946,13 +1039,15 @@ impl CodecChainBound {
         request: DecodeRequest<'a>,
         options: &CodecOptions,
     ) -> Result<Task<'a>, CodecError> {
-        match self.fold_b2b_source(source, inner_shape)? {
+        let steps = self.source_steps(options, request.indexer.is_whole(inner_shape));
+        match self.fold_b2b_source(source, inner_shape, steps)? {
             FoldedB2B::Direct(inner_source) => {
                 self.plan_array_to_bytes(inner_source, inner_shape, request, options)
             }
             FoldedB2B::ReadAndFold {
                 source,
                 bytes_representations,
+                steps,
                 from_idx,
             } => {
                 request.indexer.validate(inner_shape)?;
@@ -977,6 +1072,7 @@ impl CodecChainBound {
                         let inner_source = self.finish_b2b_fold(
                             raw,
                             &bytes_representations,
+                            &steps,
                             from_idx,
                             &options,
                             ctx.resources(),
@@ -1677,6 +1773,153 @@ impl ArrayToBytesCodecSubchunkingTraits for CodecChainBound {
     }
 }
 
+impl CodecChainBound {
+    /// Prepare a decoder, folding the bytes-to-bytes codecs with the source steps of a partial read with `options`.
+    fn prepare_decode_folded(
+        self: Arc<Self>,
+        source: ByteSource<'static>,
+        shape: &[NonZeroU64],
+        options: &CodecOptions,
+    ) -> Result<PrepareDecode, CodecError> {
+        if self.array_to_array.is_empty() && self.bytes_to_bytes.is_empty() {
+            return self.prepare_array_to_bytes(source, shape, options);
+        }
+        if !self
+            .array_to_array
+            .iter()
+            .all(|codec| codec.supports_partial_decode())
+        {
+            let array_representations = self.get_array_representations(shape)?;
+            let inner_shape = array_representations[self.array_to_array.len()].0.clone();
+            let shape_owned: ChunkShape = shape.to_vec();
+            let options = *options;
+            let task = Task::read(
+                source,
+                [ByteRange::FromStart(0, None)],
+                move |reads, ctx| {
+                    let Some(raw) = reads.into_single()? else {
+                        let prepare = self.prepare_array_to_bytes(
+                            ByteSource::missing(),
+                            &inner_shape,
+                            &options,
+                        )?;
+                        return Ok(self
+                            .wrap_prepare_a2a(prepare, array_representations, true)
+                            .into_outcome());
+                    };
+                    let decoded = self
+                        .decode(raw, &shape_owned, &options, ctx.resources())?
+                        .into_owned();
+                    let mut decoder = crate::plan::DecodedDecoder::new(
+                        decoded,
+                        &shape_owned,
+                        self.data_type().clone(),
+                    );
+                    if self.array_to_bytes.as_subchunking().is_none() {
+                        let prepared: Arc<dyn PreparedDecoder> = Arc::new(decoder);
+                        return Ok(Outcome::Value(TaskValue::Prepared(prepared)));
+                    }
+                    let prepare =
+                        self.prepare_array_to_bytes(ByteSource::missing(), &inner_shape, &options)?;
+                    let mapped = prepare.map_prepared(move |inner| {
+                        let grids = inner.local_subchunk_grids().unwrap_or_default();
+                        let mut grids = grids;
+                        for (codec, (shape, _)) in std::iter::zip(
+                            self.array_to_array.iter().rev(),
+                            array_representations.iter().rev().skip(1),
+                        ) {
+                            match codec.decoded_local_subchunk_grids(shape, grids) {
+                                Ok(mapped) => grids = mapped,
+                                Err(_) => {
+                                    grids = Vec::new();
+                                    break;
+                                }
+                            }
+                        }
+                        decoder = decoder.with_local_subchunk_grids(grids);
+                        Arc::new(decoder)
+                    });
+                    Ok(mapped.into_outcome())
+                },
+            );
+            return Ok(PrepareDecode::Plan(task));
+        }
+        let array_representations = if self.array_to_array.is_empty() {
+            Vec::new()
+        } else {
+            self.get_array_representations(shape)?
+        };
+        let inner_shape: ChunkShape = if array_representations.is_empty() {
+            shape.to_vec()
+        } else {
+            array_representations[self.array_to_array.len()].0.clone()
+        };
+        match self.fold_b2b_source(source, &inner_shape, self.source_steps(options, false))? {
+            FoldedB2B::Direct(inner_source) => {
+                if !self.array_to_array.is_empty()
+                    && inner_source.is_external()
+                    && !a2a_preserves_fill_value(&self.array_to_array)
+                {
+                    let options = *options;
+                    let task = Task::exists(inner_source.clone(), move |reads, _ctx| {
+                        let missing = matches!(reads, Reads::Missing);
+                        let source_for_inner = if missing {
+                            ByteSource::missing()
+                        } else {
+                            inner_source
+                        };
+                        let prepare =
+                            self.prepare_array_to_bytes(source_for_inner, &inner_shape, &options)?;
+                        Ok(self
+                            .wrap_prepare_a2a(prepare, array_representations, missing)
+                            .into_outcome())
+                    });
+                    return Ok(PrepareDecode::Plan(task));
+                }
+                let missing = inner_source.kind() == ByteSourceKind::Missing;
+                let prepare = self.prepare_array_to_bytes(inner_source, &inner_shape, options)?;
+                Ok(self.wrap_prepare_a2a(prepare, array_representations, missing))
+            }
+            FoldedB2B::ReadAndFold {
+                source,
+                bytes_representations,
+                steps,
+                from_idx,
+            } => {
+                let options = *options;
+                let task = Task::read(
+                    source,
+                    [ByteRange::FromStart(0, None)],
+                    move |reads, ctx| {
+                        // Prepare the inner codec over a missing source for a missing chunk, so
+                        // that it can still supply subchunk grids derived from the chunk shape.
+                        let (inner_source, missing) = match reads.into_single()? {
+                            None => (ByteSource::missing(), true),
+                            Some(raw) => (
+                                self.finish_b2b_fold(
+                                    raw,
+                                    &bytes_representations,
+                                    &steps,
+                                    from_idx,
+                                    &options,
+                                    ctx.resources(),
+                                )?,
+                                false,
+                            ),
+                        };
+                        let prepare =
+                            self.prepare_array_to_bytes(inner_source, &inner_shape, &options)?;
+                        Ok(self
+                            .wrap_prepare_a2a(prepare, array_representations, missing)
+                            .into_outcome())
+                    },
+                );
+                Ok(PrepareDecode::Plan(task))
+            }
+        }
+    }
+}
+
 #[ambisync::paired(async(flavor = async_trait(path = maybe_send_sync::async_trait)))]
 impl ArrayToBytesCodecTraits for CodecChainBound {
     fn into_dyn(self: Arc<Self>) -> ArrayToBytesCodec {
@@ -1813,7 +2056,7 @@ impl ArrayToBytesCodecTraits for CodecChainBound {
         // and no outer checksum strip would be bypassed.
         if (!self.array_to_array.is_empty() || !self.bytes_to_bytes.is_empty())
             && request.indexer.is_whole(shape)
-            && self.can_decode_whole_directly()
+            && self.can_decode_whole_directly(options)
         {
             return plan_decode_whole(self, source, shape, request, options);
         }
@@ -1838,10 +2081,12 @@ impl ArrayToBytesCodecTraits for CodecChainBound {
                 .ok_or(CodecError::UndefinedFillValue)?
                 .clone();
             let options_val = *options;
-            match self.fold_b2b_source(source, inner_shape)? {
+            let steps = self.source_steps(options, request.indexer.is_whole(shape));
+            match self.fold_b2b_source(source, inner_shape, steps)? {
                 FoldedB2B::ReadAndFold {
                     source,
                     bytes_representations,
+                    steps,
                     from_idx,
                 } => {
                     return Ok(Task::read(
@@ -1858,6 +2103,7 @@ impl ArrayToBytesCodecTraits for CodecChainBound {
                             let inner_source = self.finish_b2b_fold(
                                 raw,
                                 &bytes_representations,
+                                &steps,
                                 from_idx,
                                 &options_val,
                                 ctx.resources(),
@@ -1947,140 +2193,24 @@ impl ArrayToBytesCodecTraits for CodecChainBound {
         shape: &[NonZeroU64],
         options: &CodecOptions,
     ) -> Result<PrepareDecode, CodecError> {
-        if self.array_to_array.is_empty() && self.bytes_to_bytes.is_empty() {
-            return self.prepare_array_to_bytes(source, shape, options);
+        if !self.strips_framing() || self.validates_checksums(options, false) {
+            return self.prepare_decode_folded(source, shape, options);
         }
-        if !self
-            .array_to_array
-            .iter()
-            .all(|codec| codec.supports_partial_decode())
-        {
-            let array_representations = self.get_array_representations(shape)?;
-            let inner_shape = array_representations[self.array_to_array.len()].0.clone();
-            let shape_owned: ChunkShape = shape.to_vec();
-            let options = *options;
-            let task = Task::read(
-                source,
-                [ByteRange::FromStart(0, None)],
-                move |reads, ctx| {
-                    let Some(raw) = reads.into_single()? else {
-                        let prepare = self.prepare_array_to_bytes(
-                            ByteSource::missing(),
-                            &inner_shape,
-                            &options,
-                        )?;
-                        return Ok(self
-                            .wrap_prepare_a2a(prepare, array_representations, true)
-                            .into_outcome());
-                    };
-                    let decoded = self
-                        .decode(raw, &shape_owned, &options, ctx.resources())?
-                        .into_owned();
-                    let mut decoder = crate::plan::DecodedDecoder::new(
-                        decoded,
-                        &shape_owned,
-                        self.data_type().clone(),
-                    );
-                    if self.array_to_bytes.as_subchunking().is_none() {
-                        let prepared: Arc<dyn PreparedDecoder> = Arc::new(decoder);
-                        return Ok(Outcome::Value(TaskValue::Prepared(prepared)));
-                    }
-                    let prepare =
-                        self.prepare_array_to_bytes(ByteSource::missing(), &inner_shape, &options)?;
-                    let mapped = prepare.map_prepared(move |inner| {
-                        let grids = inner.local_subchunk_grids().unwrap_or_default();
-                        let mut grids = grids;
-                        for (codec, (shape, _)) in std::iter::zip(
-                            self.array_to_array.iter().rev(),
-                            array_representations.iter().rev().skip(1),
-                        ) {
-                            match codec.decoded_local_subchunk_grids(shape, grids) {
-                                Ok(mapped) => grids = mapped,
-                                Err(_) => {
-                                    grids = Vec::new();
-                                    break;
-                                }
-                            }
-                        }
-                        decoder = decoder.with_local_subchunk_grids(grids);
-                        Arc::new(decoder)
-                    });
-                    Ok(mapped.into_outcome())
-                },
-            );
-            return Ok(PrepareDecode::Plan(task));
-        }
-        let array_representations = if self.array_to_array.is_empty() {
-            Vec::new()
-        } else {
-            self.get_array_representations(shape)?
-        };
-        let inner_shape: ChunkShape = if array_representations.is_empty() {
-            shape.to_vec()
-        } else {
-            array_representations[self.array_to_array.len()].0.clone()
-        };
-        match self.fold_b2b_source(source, &inner_shape)? {
-            FoldedB2B::Direct(inner_source) => {
-                if !self.array_to_array.is_empty()
-                    && inner_source.is_external()
-                    && !a2a_preserves_fill_value(&self.array_to_array)
-                {
-                    let options = *options;
-                    let task = Task::exists(inner_source.clone(), move |reads, _ctx| {
-                        let missing = matches!(reads, Reads::Missing);
-                        let source_for_inner = if missing {
-                            ByteSource::missing()
-                        } else {
-                            inner_source
-                        };
-                        let prepare =
-                            self.prepare_array_to_bytes(source_for_inner, &inner_shape, &options)?;
-                        Ok(self
-                            .wrap_prepare_a2a(prepare, array_representations, missing)
-                            .into_outcome())
-                    });
-                    return Ok(PrepareDecode::Plan(task));
-                }
-                let missing = inner_source.kind() == ByteSourceKind::Missing;
-                let prepare = self.prepare_array_to_bytes(inner_source, &inner_shape, options)?;
-                Ok(self.wrap_prepare_a2a(prepare, array_representations, missing))
-            }
-            FoldedB2B::ReadAndFold {
-                source,
-                bytes_representations,
-                from_idx,
-            } => {
-                let options = *options;
-                let task = Task::read(
-                    source,
-                    [ByteRange::FromStart(0, None)],
-                    move |reads, ctx| {
-                        // Prepare the inner codec over a missing source for a missing chunk, so
-                        // that it can still supply subchunk grids derived from the chunk shape.
-                        let (inner_source, missing) = match reads.into_single()? {
-                            None => (ByteSource::missing(), true),
-                            Some(raw) => (
-                                self.finish_b2b_fold(
-                                    raw,
-                                    &bytes_representations,
-                                    from_idx,
-                                    &options,
-                                    ctx.resources(),
-                                )?,
-                                false,
-                            ),
-                        };
-                        let prepare =
-                            self.prepare_array_to_bytes(inner_source, &inner_shape, &options)?;
-                        Ok(self
-                            .wrap_prepare_a2a(prepare, array_representations, missing)
-                            .into_outcome())
-                    },
-                );
-                Ok(PrepareDecode::Plan(task))
-            }
-        }
+        // The prepared decoder strips checksums without validating them, so later reads that
+        // validate checksums are planned from the chunk source instead.
+        let chain = Arc::clone(&self);
+        let validating_source = source.clone();
+        let shape_owned: ChunkShape = shape.to_vec();
+        Ok(self
+            .prepare_decode_folded(source, shape, options)?
+            .map_prepared(move |inner| {
+                Arc::new(UnvalidatedPreparedDecoder {
+                    chain,
+                    source: validating_source,
+                    shape: shape_owned,
+                    inner,
+                })
+            }))
     }
 
     fn plan_partial_encode<'a>(

@@ -175,6 +175,19 @@ impl BytesToBytesCodecTraits for Adler32Codec {
         }
     }
 
+    fn source_step(&self) -> zarrs_codec::SourceStep {
+        match self.location {
+            Adler32CodecConfigurationChecksumLocation::Start => zarrs_codec::SourceStep::Strip {
+                prefix: CHECKSUM_SIZE as u64,
+                suffix: 0,
+            },
+            Adler32CodecConfigurationChecksumLocation::End => zarrs_codec::SourceStep::Strip {
+                prefix: 0,
+                suffix: CHECKSUM_SIZE as u64,
+            },
+        }
+    }
+
     async fn async_partial_decoder(
         self: Arc<Self>,
         input_handle: Arc<dyn AsyncBytesPartialDecoderTraits>,

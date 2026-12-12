@@ -160,6 +160,19 @@ impl BytesToBytesCodecTraits for Crc32cCodec {
         }
     }
 
+    fn source_step(&self) -> zarrs_codec::SourceStep {
+        match self.0 {
+            Crc32cCodecConfigurationLocation::Start => zarrs_codec::SourceStep::Strip {
+                prefix: CHECKSUM_SIZE as u64,
+                suffix: 0,
+            },
+            Crc32cCodecConfigurationLocation::End => zarrs_codec::SourceStep::Strip {
+                prefix: 0,
+                suffix: CHECKSUM_SIZE as u64,
+            },
+        }
+    }
+
     async fn async_partial_decoder(
         self: Arc<Self>,
         input_handle: Arc<dyn AsyncBytesPartialDecoderTraits>,

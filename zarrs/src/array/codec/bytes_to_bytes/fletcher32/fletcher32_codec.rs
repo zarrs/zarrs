@@ -171,6 +171,13 @@ impl BytesToBytesCodecTraits for Fletcher32Codec {
         }
     }
 
+    fn source_step(&self) -> zarrs_codec::SourceStep {
+        zarrs_codec::SourceStep::Strip {
+            prefix: 0,
+            suffix: CHECKSUM_SIZE as u64,
+        }
+    }
+
     async fn async_partial_decoder(
         self: Arc<Self>,
         input_handle: Arc<dyn AsyncBytesPartialDecoderTraits>,
