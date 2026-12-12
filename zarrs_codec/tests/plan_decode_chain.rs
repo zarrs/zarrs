@@ -7,9 +7,9 @@ use unsafe_cell_slice::UnsafeCellSlice;
 use zarrs_chunk_grid::{ArraySubset, ChunkGrid, ChunkGridCreateError};
 use zarrs_codec::plan::{
     ArrayToArrayDecodePlan, ByteSource, Children, ComputeCtx, DecodeRequest, DecodedDecoder, Join,
-    Outcome, PlanIndexer, PrepareDecode, PreparedDecoder, RangeDecoder, ReadIntent, Reads,
-    SourceDecoder, Task, TaskStep, TaskTarget, TaskValue, decode_whole, place_decoded,
-    plan_decode_whole,
+    Outcome, PartialEncodeRequest, PartialEncodeState, PartialEncodeStateTraits, PartialWriteMode,
+    PlanIndexer, PrepareDecode, PreparedDecoder, RangeDecoder, ReadIntent, Reads, SourceDecoder,
+    Task, TaskStep, TaskTarget, TaskValue, decode_whole, place_decoded, plan_decode_whole,
 };
 use zarrs_codec::{
     ArrayBytes, ArrayBytesFixedDisjointView, ArrayBytesTarget, ArrayCodecTraits, ArrayToArrayCodec,
@@ -322,6 +322,22 @@ impl ArrayToArrayCodecTraits for IdentityCodec {
         Ok(ArrayToArrayDecodePlan::mapped(
             indexer,
             move |bytes, _, _| op.apply(bytes, target),
+        ))
+    }
+
+    fn as_partial_encoder(&self) -> Option<&dyn zarrs_codec::ArrayToArrayCodecPartialEncodeTraits> {
+        Some(self)
+    }
+}
+
+impl zarrs_codec::ArrayToArrayCodecPartialEncodeTraits for IdentityCodec {
+    fn plan_partial_encode_request<'a>(
+        &self,
+        _: &[NonZeroU64],
+        indexer: PlanIndexer<'a>,
+    ) -> Result<zarrs_codec::plan::ArrayToArrayEncodePlan<'a>, CodecError> {
+        Ok(zarrs_codec::plan::ArrayToArrayEncodePlan::PassThrough(
+            indexer,
         ))
     }
 }
@@ -926,7 +942,38 @@ impl ArrayToBytesCodecTraits for LyingRawCodec {
             self, source, shape,
         ))))
     }
+
+    fn plan_partial_encode<'a>(
+        self: Arc<Self>,
+        _: ByteSource<'a>,
+        _: &[NonZeroU64],
+        request: PartialEncodeRequest<'a>,
+        _: &CodecOptions,
+    ) -> Result<Task<'a>, CodecError> {
+        // A state from an earlier partial encode is handed back unwrapped.
+        if let Some(state) = request.state {
+            assert!(state.is::<LyingEncodeState>());
+        }
+        Ok(Task::value(TaskValue::EncodeState(
+            PartialEncodeState::new(LyingEncodeState(self)),
+        )))
+    }
 }
+
+/// An encode state of [`LyingRawCodec`], whose prepared decoder decodes [`chunk`] with it.
+#[derive(Debug)]
+struct LyingEncodeState(Arc<LyingRawCodec>);
+
+impl PartialEncodeStateTraits for LyingEncodeState {
+    fn prepared_decoder(&self) -> Option<Arc<dyn PreparedDecoder>> {
+        Some(Arc::new(SourceDecoder::new(
+            Arc::clone(&self.0) as Arc<dyn ArrayToBytesCodecTraits>,
+            ByteSource::memory(CowBytes::from(chunk())),
+            &shape(),
+        )))
+    }
+}
+
 /// An untrusted array-to-array codec adding 1 to each uint16 element on decode, whose mapped plan claims to write a target without writing it.
 #[derive(Debug)]
 struct LyingAddCodec<const CHECKED: bool>;
@@ -1196,6 +1243,39 @@ fn untrusted_array_to_bytes_plans_decode_values_into_targets() {
             prepared.plan_decode(request, &CodecOptions::default())
         });
         assert_eq!(prepared, want);
+    }
+}
+
+#[test]
+fn untrusted_array_to_bytes_encode_states_decode_values_into_targets() {
+    let lying = Arc::new(LyingRawCodec(raw(uint16()), false));
+    for array_to_array in [vec![], vec![identity(uint16()) as ArrayToArrayCodec]] {
+        let chain = Arc::new(bind(array_to_array, lying.clone(), vec![]).unwrap());
+        let mut state = None;
+        for _ in 0..2 {
+            let task = Arc::clone(&chain)
+                .plan_partial_encode(
+                    ByteSource::memory(CowBytes::from(chunk())),
+                    &shape(),
+                    PartialEncodeRequest {
+                        indexer: PlanIndexer::Subset(subset()),
+                        bytes: ArrayBytes::new_flen(vec![0u8; subset().num_elements_usize() * 2]),
+                        state: state.take(),
+                        mode: PartialWriteMode::PartialAllowed,
+                    },
+                    &CodecOptions::default(),
+                )
+                .unwrap();
+            let TaskValue::EncodeState(new_state) = drive(task, &ctx()).unwrap() else {
+                panic!("expected an encode state");
+            };
+            state = Some(new_state);
+        }
+        let prepared = state.unwrap().prepared_decoder().unwrap();
+        let decoded = plan_into_sentinel(subset(), |request| {
+            prepared.plan_decode(request, &CodecOptions::default())
+        });
+        assert_eq!(decoded, subset_values());
     }
 }
 

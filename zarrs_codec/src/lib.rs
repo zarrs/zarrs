@@ -39,8 +39,8 @@ pub use codec_traits::array_partial_sync::{
 pub use codec_traits::array_to_array::{
     ArrayToArrayCodec, ArrayToArrayCodecDecodeIntoExt, ArrayToArrayCodecDirectDecodeTraits,
     ArrayToArrayCodecGeometryIdentityTraits, ArrayToArrayCodecGeometryTraits,
-    ArrayToArrayCodecTraits, UnboundArrayToArrayCodec, UnboundArrayToArrayCodecTraits,
-    validate_chunk_element_indices, validate_chunk_subset,
+    ArrayToArrayCodecPartialEncodeTraits, ArrayToArrayCodecTraits, UnboundArrayToArrayCodec,
+    UnboundArrayToArrayCodecTraits, validate_chunk_element_indices, validate_chunk_subset,
 };
 pub use codec_traits::array_to_bytes::{
     ArrayToBytesCodec, ArrayToBytesCodecDecodeIntoExt, ArrayToBytesCodecDirectDecodeTraits,

@@ -6,6 +6,7 @@ use maybe_send_sync::{MaybeSend, MaybeSync};
 use smallvec::SmallVec;
 use zarrs_byte_range::ByteRange;
 
+use super::encode::{PartialEncodeState, WriteOp};
 use super::prepare::PreparedDecoder;
 use super::source::ByteSource;
 use crate::stream::BytePayload;
@@ -142,6 +143,8 @@ pub enum TaskValue<'a> {
     Payload(BytePayload<'a>),
     /// A reusable prepared partial decoder.
     Prepared(Arc<dyn PreparedDecoder>),
+    /// Codec-private state persisted across sequential partial encodes.
+    EncodeState(PartialEncodeState),
 }
 
 /// I/O and scheduling description for one child of an [`IndexedTasks`] implementation.
@@ -379,6 +382,16 @@ pub enum Outcome<'a> {
         /// Optional barrier or reduction run after all children complete.
         join: Option<Join<'a>>,
     },
+    /// Ordered storage mutations applied by a write driver, then yielding `then` (or
+    /// [`TaskValue::None`] when `then` is [`None`]).
+    Write {
+        /// Ordered write operations to apply to storage.
+        ops: SmallVec<[WriteOp<'a>; 1]>,
+        /// Optional terminal value returned by the write driver once all operations succeed.
+        ///
+        /// [`None`] yields [`TaskValue::None`] with zero heap allocation.
+        then: Option<Box<TaskValue<'a>>>,
+    },
 }
 
 impl<'a> Outcome<'a> {
@@ -387,6 +400,20 @@ impl<'a> Outcome<'a> {
     pub const fn done() -> Self {
         Self::Value(TaskValue::None)
     }
+
+    /// Construct [`Outcome::Write`] with `ops` and terminal value `then`.
+    #[must_use]
+    pub fn write(ops: impl Into<SmallVec<[WriteOp<'a>; 1]>>, then: TaskValue<'a>) -> Self {
+        let then = match then {
+            TaskValue::None => None,
+            other => Some(Box::new(other)),
+        };
+        Self::Write {
+            ops: ops.into(),
+            then,
+        }
+    }
+
     /// Continue with `f` once this outcome yields its terminal [`TaskValue`].
     ///
     /// `f` runs now on a value, and is attached to the eventual value of a deferred outcome.
@@ -396,6 +423,15 @@ impl<'a> Outcome<'a> {
         ctx: &ComputeCtx,
     ) -> Result<Self, CodecError> {
         apply_and_then_outcome(self, f, ctx)
+    }
+
+    /// Construct [`Outcome::Write`] for a single [`WriteOp`] yielding [`TaskValue::None`].
+    #[must_use]
+    pub fn write_op(op: WriteOp<'a>) -> Self {
+        Self::Write {
+            ops: SmallVec::from_buf([op]),
+            then: None,
+        }
     }
 }
 
@@ -427,6 +463,25 @@ where
             children,
             join: Some(compose_join_and_then(join, f)),
         }),
+        Outcome::Write { ops, then } => and_then_after_write(ops, then, f, ctx),
+    }
+}
+
+/// Apply `f` to the value following write `ops`, which must complete with a value.
+fn and_then_after_write<'a, F>(
+    ops: SmallVec<[WriteOp<'a>; 1]>,
+    then: Option<Box<TaskValue<'a>>>,
+    f: F,
+    ctx: &ComputeCtx,
+) -> Result<Outcome<'a>, CodecError>
+where
+    F: FnOnce(TaskValue<'a>, &ComputeCtx) -> Result<Outcome<'a>, CodecError> + MaybeSend + 'a,
+{
+    match f(then.map_or(TaskValue::None, |b| *b), ctx)? {
+        Outcome::Value(value) => Ok(Outcome::write(ops, value)),
+        outcome => Err(CodecError::Other(format!(
+            "a continuation of a write outcome must complete with a value, got {outcome:?}"
+        ))),
     }
 }
 
@@ -650,11 +705,14 @@ impl<'a> Task<'a> {
     /// Transform the terminal [`TaskValue`] produced by this task.
     ///
     /// Runs inline with zero heap allocation when this task is already [`Ready`](TaskStep::Ready)
-    /// with [`Outcome::Value`].
+    /// with [`Outcome::Value`] or [`Outcome::Write`].
     #[must_use]
     pub fn map(self, f: impl FnOnce(TaskValue<'a>) -> TaskValue<'a> + MaybeSend + 'a) -> Self {
         match self.0 {
             TaskStep::Ready(Outcome::Value(value)) => Self::value(f(value)),
+            TaskStep::Ready(Outcome::Write { ops, then }) => {
+                Self::ready(Outcome::write(ops, f(then.map_or(TaskValue::None, |b| *b))))
+            }
             other => Self(other)
                 .and_then_impl(move |value, _ctx: &ComputeCtx| Ok(Outcome::Value(f(value)))),
         }
@@ -704,6 +762,9 @@ impl<'a> Task<'a> {
                 children,
                 join: Some(compose_join_and_then(join, f)),
             }),
+            TaskStep::Ready(Outcome::Write { ops, then }) => {
+                Self::compute(move |ctx| and_then_after_write(ops, then, f, ctx))
+            }
             TaskStep::Deferred(step) => {
                 let DeferredStep {
                     source,
@@ -764,6 +825,11 @@ mod tests {
             size_of::<Reads<'_>>() <= 64,
             "Reads size {}",
             size_of::<Reads<'_>>()
+        );
+        assert!(
+            size_of::<WriteOp<'_>>() <= 48,
+            "WriteOp size {}",
+            size_of::<WriteOp<'_>>()
         );
         assert!(
             size_of::<TaskValue<'_>>() <= 96,
@@ -867,7 +933,7 @@ mod tests {
             match outcome {
                 Outcome::Value(v) => break v,
                 Outcome::Next(next) => task = *next,
-                Outcome::Fork { .. } => panic!("unexpected outcome"),
+                Outcome::Fork { .. } | Outcome::Write { .. } => panic!("unexpected outcome"),
             }
         };
         let TaskValue::Payload(BytePayload::Single(b)) = result else {

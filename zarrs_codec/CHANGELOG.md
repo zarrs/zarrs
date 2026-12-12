@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Add `stream::BytePayload`, a single or vectored encoded byte payload
 - Add `plan` module (`Task`, `TaskStep`, `DeferredStep`, `Outcome`, `Reads`, `ReadIntent`, `ComputeCtx`, `TaskValue`, `ByteSource`, `ByteSourceKind`, `ResolvedRange`, `DecodeRequest`, `PlanIndexer`, `TaskTarget`, `plan_decode_whole`) and `ArrayToBytesCodecTraits::{plan_decode, prepare_decode}`
 - Add `CodecChainBound::can_decode_whole_directly`, `SourceStep`, and array-to-array request mapping and fill-preservation hooks for planned decoding
+- Add `PartialEncodeState`, `PartialEncodeRequest`, and ordered write operations for whole-chunk and mapped partial updates
 - Add reusable prepared decoders, indexed forks, resolved byte sources, and owned and subdivided decode targets
 - Add `read_decoded_bytes_into` for exact-length streaming decoding, stopping after the first extra decoded byte
 - Add the `unsafe` `BytesToBytesCodecDirectDecodeTraits` trait, `BytesToBytesCodecTraits::as_direct_decoder`, `BytesDecodeSource::decode_into`, `copy_decoded_bytes_into`, and the `unsafe` `ArrayBytesFixedDisjointView::as_mut_slice` for exact-length decoding into (possibly uninitialised) output views

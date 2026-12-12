@@ -70,8 +70,8 @@ pub use bytes_to_bytes::zstd::*;
 pub mod driver;
 
 #[cfg(feature = "async")]
-pub use zarrs_codec::AsyncBytesPartialDecoderTraits;
-pub use zarrs_codec::SyncBytesPartialDecoderTraits;
+pub use zarrs_codec::{AsyncBytesPartialDecoderTraits, AsyncBytesPartialEncoderTraits};
+pub use zarrs_codec::{SyncBytesPartialDecoderTraits, SyncBytesPartialEncoderTraits};
 
 /// Re-export the `zarrs_codec` API.
 ///

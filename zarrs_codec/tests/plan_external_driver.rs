@@ -14,8 +14,8 @@ use zarrs_byte_range::{ByteRange, InvalidByteRangeError};
 use zarrs_chunk_grid::{ArraySubset, Indexer};
 use zarrs_codec::plan::{
     ByteSource, ByteSourceKind, ChildStep, Children, ComputeCtx, DecodeRequest, IndexedTasks, Join,
-    Outcome, PlanIndexer, ReadIntent, Reads, ResolvedRange, SubdividedTarget, Task, TaskStep,
-    TaskTarget, TaskValue,
+    Outcome, PartialEncodeRequest, PartialWriteMode, PlanIndexer, ReadIntent, Reads, ResolvedRange,
+    SubdividedTarget, Task, TaskStep, TaskTarget, TaskValue, WriteOp,
 };
 use zarrs_codec::stream::BytePayload;
 use zarrs_codec::{
@@ -778,4 +778,142 @@ fn external_driver_resolves_existence_queries() {
         assert_eq!(b.as_ref(), &[u8::from(expected)]);
         assert_eq!(reads, expected_reads);
     }
+}
+
+/// Minimal external in-memory write driver exercising `Outcome::Write` and size intents.
+fn drive_write_in_memory<'a>(
+    mut task: Task<'a>,
+    object: &mut Option<Vec<u8>>,
+    ctx: &ComputeCtx,
+) -> Result<(TaskValue<'a>, usize), CodecError> {
+    let mut external_reads = 0usize;
+    loop {
+        let outcome = match task.into_step() {
+            TaskStep::Ready(outcome) => outcome,
+            TaskStep::Deferred(step) => {
+                let reads = match (step.source(), step.intent()) {
+                    (_, ReadIntent::None) => Reads::Missing,
+                    (Some(src), intent) => {
+                        read_in_memory(src, intent, object.as_deref(), &mut external_reads)?
+                    }
+                    (None, _) => {
+                        return Err(CodecError::Other("missing source".to_string()));
+                    }
+                };
+                step.run(reads, ctx)?
+            }
+        };
+        match outcome {
+            Outcome::Value(v) => return Ok((v, external_reads)),
+            Outcome::Next(next) => task = *next,
+            Outcome::Write { ops, then } => {
+                for op in ops {
+                    match op {
+                        WriteOp::Set(payload) => {
+                            *object = Some(payload.into_contiguous().into_vec());
+                        }
+                        WriteOp::SetPartial(parts) => {
+                            let buf = object.get_or_insert_with(Vec::new);
+                            for (offset, bytes) in parts {
+                                let off = usize::try_from(offset).unwrap();
+                                if buf.len() < off + bytes.len() {
+                                    buf.resize(off + bytes.len(), 0);
+                                }
+                                buf[off..off + bytes.len()].copy_from_slice(&bytes);
+                            }
+                        }
+                        WriteOp::Erase => {
+                            *object = None;
+                        }
+                        _ => return Err(CodecError::Other("unsupported write op".to_string())),
+                    }
+                }
+                return Ok((then.map_or(TaskValue::None, |b| *b), external_reads));
+            }
+            _ => return Err(CodecError::Other("unsupported outcome".to_string())),
+        }
+    }
+}
+
+#[test]
+fn default_plan_partial_encode_whole_works_through_external_driver() {
+    let codec = Arc::new(RawU16Codec {
+        data_type: DataType::Fixed(Arc::new(FixedTestDataType(2))),
+        fill_value: FillValue::from(5u16),
+    });
+    let shape = [NonZeroU64::new(4).unwrap()];
+    let ctx = ComputeCtx::new(ComputeResources::default());
+    let options = CodecOptions::default();
+
+    let mut object = Some(b"garbage".to_vec());
+
+    // Whole-chunk update skips reading the existing corrupt object.
+    let whole = ArraySubset::new_with_ranges(&[0..4]);
+    let data: Vec<u8> = [10u16, 20, 30, 40]
+        .into_iter()
+        .flat_map(u16::to_ne_bytes)
+        .collect();
+    let task = codec
+        .clone()
+        .plan_partial_encode(
+            ByteSource::external(),
+            &shape,
+            PartialEncodeRequest {
+                indexer: PlanIndexer::Subset(whole.clone()),
+                bytes: ArrayBytes::new_flen(data),
+                state: None,
+                mode: PartialWriteMode::FullOnly,
+            },
+            &options,
+        )
+        .unwrap();
+    let (val, reads) = drive_write_in_memory(task, &mut object, &ctx).unwrap();
+    assert!(matches!(val, TaskValue::None));
+    assert_eq!(reads, 0);
+    assert_eq!(
+        bytemuck::cast_slice::<u8, u16>(object.as_deref().unwrap()),
+        &[10u16, 20, 30, 40]
+    );
+
+    // Partial update reads once, modifies, and writes back.
+    let part: Vec<u8> = [99u16, 88].into_iter().flat_map(u16::to_ne_bytes).collect();
+    let task = codec
+        .clone()
+        .plan_partial_encode(
+            ByteSource::external(),
+            &shape,
+            PartialEncodeRequest {
+                indexer: PlanIndexer::Subset(ArraySubset::new_with_ranges(&[1..3])),
+                bytes: ArrayBytes::new_flen(part),
+                state: None,
+                mode: PartialWriteMode::FullOnly,
+            },
+            &options,
+        )
+        .unwrap();
+    let (_, reads) = drive_write_in_memory(task, &mut object, &ctx).unwrap();
+    assert_eq!(reads, 1);
+    assert_eq!(
+        bytemuck::cast_slice::<u8, u16>(object.as_deref().unwrap()),
+        &[10u16, 99, 88, 40]
+    );
+
+    // Replacing whole chunk with fill value erases without reading.
+    let fill: Vec<u8> = [5u16; 4].into_iter().flat_map(u16::to_ne_bytes).collect();
+    let task = codec
+        .plan_partial_encode(
+            ByteSource::external(),
+            &shape,
+            PartialEncodeRequest {
+                indexer: PlanIndexer::Subset(whole),
+                bytes: ArrayBytes::new_flen(fill),
+                state: None,
+                mode: PartialWriteMode::FullOnly,
+            },
+            &options,
+        )
+        .unwrap();
+    let (_, reads) = drive_write_in_memory(task, &mut object, &ctx).unwrap();
+    assert_eq!(reads, 0);
+    assert!(object.is_none());
 }

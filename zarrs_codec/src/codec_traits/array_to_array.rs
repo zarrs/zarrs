@@ -355,6 +355,13 @@ pub trait ArrayToArrayCodecTraits: ArrayToArrayCodecGeometryTraits + core::fmt::
         Ok(crate::plan::ArrayToArrayDecodePlan::Whole(request))
     }
 
+    /// Return the partial encoder of this codec if it maps partial encodes onto its encoded array.
+    ///
+    /// The default implementation returns [`None`], so a codec chain reads, updates and rewrites whole chunks.
+    /// Implement [`ArrayToArrayCodecPartialEncodeTraits`] and return `Some(self)` to encode chunks partially.
+    fn as_partial_encoder(&self) -> Option<&dyn ArrayToArrayCodecPartialEncodeTraits> {
+        None
+    }
     /// Initialise a partial decoder.
     ///
     /// # Errors
@@ -444,6 +451,23 @@ pub trait ArrayToArrayCodecTraits: ArrayToArrayCodecGeometryTraits + core::fmt::
             self.into_dyn(),
         )))
     }
+}
+
+/// Partial encoding of an array-to-array codec without reading and rewriting the entire chunk.
+///
+/// Return a codec from [`ArrayToArrayCodecTraits::as_partial_encoder`] to use it.
+pub trait ArrayToArrayCodecPartialEncodeTraits: ArrayToArrayCodecTraits {
+    /// Map a partial encode `indexer` for chunks of decoded `shape` onto the encoded array.
+    ///
+    /// Return [`ArrayToArrayEncodePlan::Unmapped`](crate::plan::ArrayToArrayEncodePlan::Unmapped) to read, update and rewrite the chunk from this codec inward.
+    ///
+    /// # Errors
+    /// Returns a [`CodecError`] if `indexer` is incompatible with `shape` or mapping fails.
+    fn plan_partial_encode_request<'a>(
+        &self,
+        shape: &[NonZeroU64],
+        indexer: crate::plan::PlanIndexer<'a>,
+    ) -> Result<crate::plan::ArrayToArrayEncodePlan<'a>, CodecError>;
 }
 
 /// Direct decoding of an array-to-array codec into a preallocated target.

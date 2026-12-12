@@ -275,6 +275,24 @@ pub trait ArrayToBytesCodecTraits: ArrayCodecTraits + core::fmt::Debug {
         crate::plan::prepare_decode_default(self.into_dyn(), source, shape, options)
     }
 
+    /// Plan a partial encode of `request` against `source` for a chunk of `shape`.
+    ///
+    /// The default implementation performs a whole-chunk read-modify-write via
+    /// [`plan_partial_encode_whole`](crate::plan::plan_partial_encode_whole), skipping the read
+    /// when `request.indexer` covers the entire chunk.
+    ///
+    /// # Errors
+    /// Returns a [`CodecError`] if `request` is incompatible with `shape` or planning fails.
+    fn plan_partial_encode<'a>(
+        self: Arc<Self>,
+        source: crate::plan::ByteSource<'a>,
+        shape: &[NonZeroU64],
+        request: crate::plan::PartialEncodeRequest<'a>,
+        options: &CodecOptions,
+    ) -> Result<crate::plan::Task<'a>, CodecError> {
+        crate::plan::plan_partial_encode_whole(self.into_dyn(), source, shape, request, options)
+    }
+
     /// Returns whether this codec can partially decode a chunk without reading and decoding the
     /// entire chunk.
     ///
@@ -283,6 +301,13 @@ pub trait ArrayToBytesCodecTraits: ArrayCodecTraits + core::fmt::Debug {
         false
     }
 
+    /// Returns whether this codec can partially encode a chunk without reading and rewriting the
+    /// entire chunk.
+    ///
+    /// Defaults to `false`.
+    fn supports_partial_encode(&self) -> bool {
+        false
+    }
     #[doc(hidden)]
     fn plans_partial_decode(&self) -> bool {
         false
@@ -388,7 +413,7 @@ pub trait ArrayToBytesCodecTraits: ArrayCodecTraits + core::fmt::Debug {
 /// Callers may assume that a target is initialised when any of the following succeed, so an implementation must:
 /// - never write uninitialised values to a target, and write only mask bytes with the representation defined by [`ArrayBytesMask`](crate::ArrayBytesMask);
 /// - initialise every element of `output_target` (the data and every optional mask) before [`decode_into_direct`](Self::decode_into_direct) returns `Ok`;
-/// - for a [`Task`](crate::plan::Task) from [`ArrayToBytesCodecTraits::plan_decode`], or from [`PreparedDecoder::plan_decode`](crate::plan::PreparedDecoder::plan_decode) of a decoder prepared by [`ArrayToBytesCodecTraits::prepare_decode`], with a [`TaskTarget::Into`](crate::plan::TaskTarget::Into) or [`TaskTarget::Owned`](crate::plan::TaskTarget::Owned) target:
+/// - for a [`Task`](crate::plan::Task) from [`ArrayToBytesCodecTraits::plan_decode`], or from [`PreparedDecoder::plan_decode`](crate::plan::PreparedDecoder::plan_decode) of a decoder prepared by [`ArrayToBytesCodecTraits::prepare_decode`] or returned by [`PartialEncodeState::prepared_decoder`](crate::plan::PartialEncodeState::prepared_decoder) of a state yielded by [`ArrayToBytesCodecTraits::plan_partial_encode`], with a [`TaskTarget::Into`](crate::plan::TaskTarget::Into) or [`TaskTarget::Owned`](crate::plan::TaskTarget::Owned) target:
 ///   initialise every element of that target before the task completes with `Ok`.
 pub unsafe trait ArrayToBytesCodecDirectDecodeTraits: ArrayToBytesCodecTraits {
     /// Decode into a preallocated target, which may be uninitialised.

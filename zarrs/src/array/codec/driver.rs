@@ -11,14 +11,14 @@ use rayon::prelude::*;
 use smallvec::SmallVec;
 use zarrs_codec::plan::{
     ByteSource, ChildStep, Children, ComputeCtx, DeferredStep, IndexedTasks, Join, Outcome,
-    PreparedDecoder, ReadIntent, Reads, ResolvedRange, Task, TaskStep, TaskValue,
+    PreparedDecoder, ReadIntent, Reads, ResolvedRange, Task, TaskStep, TaskValue, WriteOp,
 };
 use zarrs_codec::{CodecError, CodecOptions, CowBytes, RecommendedConcurrency};
 use zarrs_storage::byte_range::ByteRange;
 
 #[cfg(feature = "async")]
-use super::AsyncBytesPartialDecoderTraits;
-use super::SyncBytesPartialDecoderTraits;
+use super::{AsyncBytesPartialDecoderTraits, AsyncBytesPartialEncoderTraits};
+use super::{SyncBytesPartialDecoderTraits, SyncBytesPartialEncoderTraits};
 
 use crate::IntoConcurrentLimitIterator;
 use crate::array::concurrency::split_resources;
@@ -226,6 +226,71 @@ fn inferred_full_read_size(
         .map(|(_, bytes)| bytes.len() as u64)
 }
 
+/// Apply ordered [`WriteOp`]s synchronously against `handle`.
+fn sync_apply_write_ops<H: SyncBytesPartialEncoderTraits + ?Sized>(
+    ops: SmallVec<[WriteOp<'_>; 1]>,
+    handle: &H,
+    options: &CodecOptions,
+    resources: &Resources,
+) -> Result<(), CodecError> {
+    for op in ops {
+        match op {
+            WriteOp::Set(payload) => {
+                handle.encode(payload.into_contiguous(), options, resources)?
+            }
+            WriteOp::SetPartial(offset_values) => {
+                if !offset_values.is_empty() {
+                    handle.partial_encode_many(
+                        Box::new(offset_values.into_iter()),
+                        options,
+                        resources,
+                    )?;
+                }
+            }
+            WriteOp::Erase => handle.erase()?,
+            _ => {
+                return Err(CodecError::Other("unsupported write operation".to_string()));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Apply ordered [`WriteOp`]s asynchronously against `handle`.
+#[cfg(feature = "async")]
+async fn async_apply_write_ops<H: AsyncBytesPartialEncoderTraits + ?Sized>(
+    ops: SmallVec<[WriteOp<'_>; 1]>,
+    handle: &H,
+    options: &CodecOptions,
+    resources: &Resources,
+) -> Result<(), CodecError> {
+    for op in ops {
+        match op {
+            WriteOp::Set(payload) => {
+                handle
+                    .encode(payload.into_contiguous(), options, resources)
+                    .await?;
+            }
+            WriteOp::SetPartial(offset_values) => {
+                if !offset_values.is_empty() {
+                    handle
+                        .partial_encode_many(
+                            Box::new(offset_values.into_iter()),
+                            options,
+                            resources,
+                        )
+                        .await?;
+                }
+            }
+            WriteOp::Erase => handle.erase().await?,
+            _ => {
+                return Err(CodecError::Other("unsupported write operation".to_string()));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Split concurrency resources between a fork of `len` children and each child's inner compute.
 fn split_fork_resources(
     len: usize,
@@ -250,6 +315,10 @@ fn outcome_step<'a>(
         Outcome::Fork { children, join } => Ok(ControlFlow::Continue(Task::ready(Outcome::Fork {
             children,
             join,
+        }))),
+        Outcome::Write { ops, then } => Ok(ControlFlow::Continue(Task::ready(Outcome::Write {
+            ops,
+            then,
         }))),
         _ => Err(CodecError::Other("unsupported task outcome".to_string())),
     }
@@ -763,16 +832,36 @@ fn drive_fork_sync<'a, H: SyncBytesPartialDecoderTraits + ?Sized>(
     apply_join(join, values, ctx)
 }
 
-/// Drive a read task to completion.
-///
-/// # Errors
-/// Returns an error if reading or decoding fails.
-pub fn drive<'a, H: SyncBytesPartialDecoderTraits + ?Sized>(
+/// A task driven until it yields a value or a write.
+enum Driven<'a> {
+    /// The terminal value.
+    Value(TaskValue<'a>),
+    /// Write `ops`, then yield `then`.
+    Write {
+        ops: SmallVec<[WriteOp<'a>; 1]>,
+        then: Option<Box<TaskValue<'a>>>,
+    },
+}
+
+impl<'a> Driven<'a> {
+    /// Return the terminal value, or an error for a write.
+    fn into_read_value(self) -> Result<TaskValue<'a>, CodecError> {
+        match self {
+            Self::Value(value) => Ok(value),
+            Self::Write { .. } => Err(CodecError::Other(
+                "read driver encountered a write outcome".to_string(),
+            )),
+        }
+    }
+}
+
+/// Drive `task` against a synchronous byte partial decoder until it yields a value or a write.
+fn drive_until_write<'a, H: SyncBytesPartialDecoderTraits + ?Sized>(
     mut task: Task<'a>,
     input: &H,
     options: &CodecOptions,
     resources: &Resources,
-) -> Result<TaskValue<'a>, CodecError> {
+) -> Result<Driven<'a>, CodecError> {
     let ctx = ComputeCtx::new(resources.compute().clone());
     loop {
         let outcome = match task.into_step() {
@@ -783,16 +872,17 @@ pub fn drive<'a, H: SyncBytesPartialDecoderTraits + ?Sized>(
             }
         };
         match outcome {
-            Outcome::Value(value) => return Ok(value),
+            Outcome::Value(value) => return Ok(Driven::Value(value)),
             Outcome::Next(next) => task = *next,
             Outcome::Fork { children, join } => {
                 match outcome_step(drive_fork_sync(
                     children, join, input, options, resources, &ctx,
                 )?)? {
-                    ControlFlow::Break(value) => return Ok(value),
+                    ControlFlow::Break(value) => return Ok(Driven::Value(value)),
                     ControlFlow::Continue(next) => task = next,
                 }
             }
+            Outcome::Write { ops, then } => return Ok(Driven::Write { ops, then }),
             _ => return Err(CodecError::Other("unsupported task outcome".to_string())),
         }
     }
@@ -847,6 +937,40 @@ pub(super) fn drive_prepare_task<'a, H: SyncBytesPartialDecoderTraits + ?Sized>(
         drive(Task::ready(outcome), input, options, resources)?
     };
     expect_prepared_value(value)
+}
+
+/// Drive a sans-I/O read [`Task`] to completion against a synchronous byte partial decoder.
+///
+/// # Errors
+/// Returns [`CodecError`] if codec planning or compute fails, if `task` yields a write outcome,
+/// or if reading from `input` fails.
+pub fn drive<'a, H: SyncBytesPartialDecoderTraits + ?Sized>(
+    task: Task<'a>,
+    input: &H,
+    options: &CodecOptions,
+    resources: &Resources,
+) -> Result<TaskValue<'a>, CodecError> {
+    drive_until_write(task, input, options, resources)?.into_read_value()
+}
+
+/// Drive a sans-I/O write [`Task`] to completion against a synchronous byte partial encoder.
+///
+/// # Errors
+/// Returns [`CodecError`] if codec planning or compute fails, or if reading from or writing to
+/// `handle` fails.
+pub fn drive_write<'a, H: SyncBytesPartialEncoderTraits + ?Sized>(
+    task: Task<'a>,
+    handle: &H,
+    options: &CodecOptions,
+    resources: &Resources,
+) -> Result<TaskValue<'a>, CodecError> {
+    match drive_until_write(task, handle, options, resources)? {
+        Driven::Value(value) => Ok(value),
+        Driven::Write { ops, then } => {
+            sync_apply_write_ops(ops, handle, options, resources)?;
+            Ok(then.map_or(TaskValue::None, |b| *b))
+        }
+    }
 }
 
 #[cfg(feature = "async")]
@@ -1192,27 +1316,24 @@ where
     }
 }
 
-/// Drive a read task to completion asynchronously.
-///
-/// # Errors
-/// Returns an error if reading or decoding fails.
+/// Drive `task` against an asynchronous byte partial decoder until it yields a value or a write.
 #[cfg(feature = "async")]
-pub async fn async_drive<'a, H: AsyncBytesPartialDecoderTraits + ?Sized>(
+async fn async_drive_until_write<'a, H: AsyncBytesPartialDecoderTraits + ?Sized>(
     mut task: Task<'a>,
     input: &H,
     options: &CodecOptions,
     resources: &Resources,
-) -> Result<TaskValue<'a>, CodecError> {
+) -> Result<Driven<'a>, CodecError> {
     let ctx = ComputeCtx::new(resources.compute().clone());
     // Set once a single-child fork without a join is collapsed into its child, whose value the
     // fork discards.
     let mut discard_value = false;
     let finish = |value: TaskValue<'a>, discard_value: bool| {
-        if discard_value {
+        Driven::Value(if discard_value {
             TaskValue::None
         } else {
             value
-        }
+        })
     };
     loop {
         let outcome = match task.into_step() {
@@ -1240,7 +1361,7 @@ pub async fn async_drive<'a, H: AsyncBytesPartialDecoderTraits + ?Sized>(
                     match children {
                         Children::Tasks(mut tasks) => {
                             let Some(child) = tasks.pop() else {
-                                return Ok(TaskValue::None);
+                                return Ok(Driven::Value(TaskValue::None));
                             };
                             task = child;
                             continue;
@@ -1248,7 +1369,7 @@ pub async fn async_drive<'a, H: AsyncBytesPartialDecoderTraits + ?Sized>(
                         Children::Indexed(indexed) => match indexed.step(0)? {
                             ChildStep::Skip => {
                                 drop(indexed);
-                                return Ok(TaskValue::None);
+                                return Ok(Driven::Value(TaskValue::None));
                             }
                             ChildStep::Compute => {
                                 let out = indexed.compute(0, Reads::Missing, &ctx)?;
@@ -1269,7 +1390,53 @@ pub async fn async_drive<'a, H: AsyncBytesPartialDecoderTraits + ?Sized>(
                     ControlFlow::Continue(next) => task = next,
                 }
             }
+            Outcome::Write { ops, then } => {
+                if discard_value {
+                    return Err(CodecError::Other(
+                        "read driver encountered a write outcome".to_string(),
+                    ));
+                }
+                return Ok(Driven::Write { ops, then });
+            }
             _ => return Err(CodecError::Other("unsupported task outcome".to_string())),
+        }
+    }
+}
+
+/// Drive a sans-I/O read [`Task`] to completion against an asynchronous byte partial decoder.
+///
+/// # Errors
+/// Returns [`CodecError`] if codec planning or compute fails, if `task` yields a write outcome,
+/// or if reading from `input` fails.
+#[cfg(feature = "async")]
+pub async fn async_drive<'a, H: AsyncBytesPartialDecoderTraits + ?Sized>(
+    task: Task<'a>,
+    input: &H,
+    options: &CodecOptions,
+    resources: &Resources,
+) -> Result<TaskValue<'a>, CodecError> {
+    async_drive_until_write(task, input, options, resources)
+        .await?
+        .into_read_value()
+}
+
+/// Drive a sans-I/O write [`Task`] to completion against an asynchronous byte partial encoder.
+///
+/// # Errors
+/// Returns [`CodecError`] if codec planning or compute fails, or if reading from or writing to
+/// `handle` fails.
+#[cfg(feature = "async")]
+pub async fn async_drive_write<'a, H: AsyncBytesPartialEncoderTraits + ?Sized>(
+    task: Task<'a>,
+    handle: &H,
+    options: &CodecOptions,
+    resources: &Resources,
+) -> Result<TaskValue<'a>, CodecError> {
+    match async_drive_until_write(task, handle, options, resources).await? {
+        Driven::Value(value) => Ok(value),
+        Driven::Write { ops, then } => {
+            async_apply_write_ops(ops, handle, options, resources).await?;
+            Ok(then.map_or(TaskValue::None, |b| *b))
         }
     }
 }
@@ -1296,8 +1463,8 @@ mod tests {
     use zarrs_storage::{StoreKey, SyncWritableStorageTraits};
 
     #[cfg(feature = "async")]
-    use super::async_drive;
-    use super::{drive, drive_prepare_task};
+    use super::{async_drive, async_drive_write};
+    use super::{drive, drive_prepare_task, drive_write};
 
     fn synthetic_present_task() -> Task<'static> {
         Task::read(
@@ -1444,6 +1611,63 @@ mod tests {
     }
 
     /// Children that query existence of an external, a missing and an in-memory source.
+    struct IndexedExistsTasks;
+
+    impl IndexedTasks<'static> for IndexedExistsTasks {
+        fn len(&self) -> usize {
+            3
+        }
+
+        fn step(&self, index: usize) -> Result<ChildStep<'static>, CodecError> {
+            let source = match index {
+                0 => ByteSource::external(),
+                1 => ByteSource::missing(),
+                _ => ByteSource::memory(CowBytes::from(vec![1u8])),
+            };
+            Ok(ChildStep::Read {
+                source,
+                intent: ReadIntent::Exists,
+            })
+        }
+
+        fn compute(
+            &self,
+            _index: usize,
+            reads: Reads<'static>,
+            _ctx: &ComputeCtx,
+        ) -> Result<Outcome<'static>, CodecError> {
+            let present = match reads {
+                Reads::Missing => 0,
+                Reads::Present { slices, total_size } => {
+                    assert!(slices.is_empty());
+                    assert_eq!(total_size, None);
+                    1
+                }
+            };
+            Ok(Outcome::Value(TaskValue::Payload(BytePayload::Single(
+                CowBytes::from(vec![present]),
+            ))))
+        }
+    }
+
+    fn indexed_exists_task() -> Task<'static> {
+        Task::ready(Outcome::Fork {
+            children: Children::Indexed(Arc::new(IndexedExistsTasks)),
+            join: Some(Join::collect(|vals, _| {
+                let mut out = Vec::new();
+                for v in vals {
+                    let TaskValue::Payload(BytePayload::Single(b)) = v else {
+                        panic!("expected Bytes");
+                    };
+                    out.extend_from_slice(&b);
+                }
+                Ok(Outcome::Value(TaskValue::Payload(BytePayload::Single(
+                    CowBytes::from(out),
+                ))))
+            })),
+        })
+    }
+
     fn fork_owned_output_task() -> Task<'static> {
         let subsets = |i: usize| {
             Some(ArraySubset::new_with_ranges(&[
@@ -1948,6 +2172,315 @@ mod tests {
             .unwrap_err();
             assert!(err.to_string().contains("async-boom"));
         }
+    }
+
+    #[test]
+    fn sync_drive_size_intents_and_write_ops() {
+        use zarrs_codec::plan::WriteOp;
+
+        use zarrs_storage::byte_range::ByteRangeIterator;
+        use zarrs_storage::{StorageError, SyncReadableStorageTraits};
+
+        /// Handle that counts `size()` calls to exercise the single `size()` fallback.
+        struct NoMetaSizeHandle {
+            data: Option<Vec<u8>>,
+            size_calls: AtomicUsize,
+        }
+
+        impl crate::array::codec::SyncBytesPartialDecoderTraits for NoMetaSizeHandle {
+            fn exists(&self) -> Result<bool, StorageError> {
+                Ok(self.data.is_some())
+            }
+
+            fn size(&self) -> Result<Option<u64>, StorageError> {
+                self.size_calls.fetch_add(1, Ordering::Relaxed);
+                Ok(self.data.as_ref().map(|d| d.len() as u64))
+            }
+
+            fn size_held(&self) -> usize {
+                self.data.as_ref().map_or(0, Vec::len)
+            }
+
+            fn partial_decode_many(
+                &self,
+                decoded_regions: ByteRangeIterator,
+                _options: &CodecOptions,
+                _resources: &Resources,
+            ) -> Result<Option<Vec<CowBytes<'_>>>, CodecError> {
+                let Some(data) = &self.data else {
+                    return Ok(None);
+                };
+                Ok(Some(
+                    zarrs_storage::byte_range::extract_byte_ranges(data, decoded_regions)?
+                        .into_iter()
+                        .map(CowBytes::from)
+                        .collect(),
+                ))
+            }
+
+            fn supports_partial_decode(&self) -> bool {
+                true
+            }
+        }
+
+        let options = CodecOptions::default();
+        let resources = Resources::default();
+
+        // 1. A suffix read with a size intent issues a single size_key call.
+        let store = Arc::new(
+            zarrs_storage::storage_adapter::performance_metrics::PerformanceMetricsStorageAdapter::new(
+                Arc::new(MemoryStore::new()),
+            ),
+        );
+        let key = StoreKey::new("size-test").unwrap();
+        store
+            .set(&key, CowBytes::from((0u8..12).collect::<Vec<_>>()))
+            .unwrap();
+        let handle = (store.clone(), key.clone());
+        store.reset();
+
+        let task = Task::read_with_size(
+            ByteSource::external().strip(1, 2).unwrap(),
+            [ByteRange::Suffix(3)],
+            |reads, _| {
+                let Reads::Present { slices, total_size } = reads else {
+                    panic!("expected present");
+                };
+                assert_eq!(total_size, Some(9));
+                assert_eq!(slices[0].as_ref(), &[7, 8, 9]);
+                Ok(Outcome::done())
+            },
+        );
+        drive(task, &handle, &options, &resources).unwrap();
+        assert_eq!(store.reads(), 1);
+        assert_eq!(store.size_queries(), 1);
+
+        // 2. A custom handle also gets a single size() call.
+        let no_meta = NoMetaSizeHandle {
+            data: Some((0u8..12).collect()),
+            size_calls: AtomicUsize::new(0),
+        };
+        let task = Task::read_with_size(
+            ByteSource::external(),
+            [ByteRange::Suffix(3)],
+            |reads, _| {
+                let Reads::Present { slices, total_size } = reads else {
+                    panic!("expected present");
+                };
+                assert_eq!(total_size, Some(12));
+                assert_eq!(slices[0].as_ref(), &[9, 10, 11]);
+                Ok(Outcome::done())
+            },
+        );
+        drive(task, &no_meta, &options, &resources).unwrap();
+        assert_eq!(no_meta.size_calls.load(Ordering::Relaxed), 1);
+
+        // 3. SizeOnly on present and missing objects.
+        let task = Task::size(ByteSource::external(), |reads, _| {
+            let Reads::Present { slices, total_size } = reads else {
+                panic!("expected present");
+            };
+            assert!(slices.is_empty());
+            assert_eq!(total_size, Some(12));
+            Ok(Outcome::done())
+        });
+        drive(task, &handle, &options, &resources).unwrap();
+
+        let missing_handle = (store.clone(), StoreKey::new("missing").unwrap());
+        let task = Task::size(ByteSource::external(), |reads, _| {
+            assert!(matches!(reads, Reads::Missing));
+            Ok(Outcome::done())
+        });
+        drive(task, &missing_handle, &options, &resources).unwrap();
+
+        // Exists on present and missing objects, with external, missing and in-memory children.
+        for (handle, expected) in [(&handle, [1, 0, 1]), (&missing_handle, [0, 0, 1])] {
+            let TaskValue::Payload(BytePayload::Single(present)) =
+                drive(indexed_exists_task(), handle, &options, &resources).unwrap()
+            else {
+                panic!("expected Bytes");
+            };
+            assert_eq!(present.as_ref(), &expected);
+        }
+
+        // 4. Read driver rejects Outcome::Write.
+        let err = drive(
+            Task::ready(Outcome::write_op(WriteOp::Erase)),
+            &handle,
+            &options,
+            &resources,
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("write outcome"));
+
+        // 5. drive_write handles Set, SetPartial, Fork -> Write, and Erase.
+        let write_val = drive_write(
+            Task::ready(Outcome::write(
+                [WriteOp::Set(BytePayload::from(vec![1u8, 2, 3, 4, 5]))],
+                TaskValue::Payload(BytePayload::Single(CowBytes::from(vec![42u8]))),
+            )),
+            &handle,
+            &options,
+            &resources,
+        )
+        .unwrap();
+        let TaskValue::Payload(BytePayload::Single(marker)) = write_val else {
+            panic!("expected Bytes");
+        };
+        assert_eq!(marker.as_ref(), &[42u8]);
+        assert_eq!(store.get(&key).unwrap().unwrap().as_ref(), &[1, 2, 3, 4, 5]);
+
+        // Fork -> Join::Collect -> Outcome::Write(SetPartial)
+        let fork_write = Task::ready(Outcome::Fork {
+            children: Children::Tasks(vec![
+                Task::value(TaskValue::Payload(BytePayload::Single(CowBytes::from(
+                    vec![9u8],
+                )))),
+                Task::value(TaskValue::Payload(BytePayload::Single(CowBytes::from(
+                    vec![8u8],
+                )))),
+            ]),
+            join: Some(Join::collect(|mut vals, _| {
+                let TaskValue::Payload(BytePayload::Single(b1)) = vals.pop().unwrap() else {
+                    panic!("expected Bytes");
+                };
+                let TaskValue::Payload(BytePayload::Single(b0)) = vals.pop().unwrap() else {
+                    panic!("expected Bytes");
+                };
+                Ok(Outcome::write_op(WriteOp::SetPartial(vec![
+                    (1, b0),
+                    (3, b1),
+                ])))
+            })),
+        });
+        drive_write(fork_write, &handle, &options, &resources).unwrap();
+        assert_eq!(store.get(&key).unwrap().unwrap().as_ref(), &[1, 9, 3, 8, 5]);
+
+        // Erase
+        drive_write(
+            Task::ready(Outcome::write_op(WriteOp::Erase)),
+            &handle,
+            &options,
+            &resources,
+        )
+        .unwrap();
+        assert!(store.get(&key).unwrap().is_none());
+    }
+
+    #[cfg(feature = "async")]
+    #[tokio::test]
+    async fn async_drive_size_intents_and_write_ops() {
+        use zarrs_codec::plan::WriteOp;
+
+        use zarrs_storage::{AsyncReadableStorageTraits, AsyncWritableStorageTraits};
+
+        let options = CodecOptions::default();
+        let resources = Resources::default();
+        let store = Arc::new(
+            zarrs_storage::storage_adapter::performance_metrics::PerformanceMetricsStorageAdapter::new(
+                Arc::new(MemoryStore::new()),
+            ),
+        );
+        let key = StoreKey::new("async-size-write").unwrap();
+        AsyncWritableStorageTraits::set(
+            &store,
+            &key,
+            CowBytes::from((0u8..10).collect::<Vec<_>>()),
+        )
+        .await
+        .unwrap();
+        let handle = (store.clone(), key.clone());
+        store.reset();
+
+        // RangesWithSize on a suffix read issues a single size query.
+        let task = Task::read_with_size(
+            ByteSource::external(),
+            [ByteRange::Suffix(2)],
+            |reads, _| {
+                let Reads::Present { slices, total_size } = reads else {
+                    panic!("expected present");
+                };
+                assert_eq!(total_size, Some(10));
+                assert_eq!(slices[0].as_ref(), &[8, 9]);
+                Ok(Outcome::done())
+            },
+        );
+        async_drive(task, &handle, &options, &resources)
+            .await
+            .unwrap();
+        assert_eq!(store.reads(), 1);
+        assert_eq!(store.size_queries(), 1);
+
+        // Exists on present and missing objects issues one existence query per external child.
+        let missing_handle = (store.clone(), StoreKey::new("missing").unwrap());
+        for (handle, expected) in [(&handle, [1, 0, 1]), (&missing_handle, [0, 0, 1])] {
+            store.reset();
+            let TaskValue::Payload(BytePayload::Single(present)) =
+                async_drive(indexed_exists_task(), handle, &options, &resources)
+                    .await
+                    .unwrap()
+            else {
+                panic!("expected Bytes");
+            };
+            assert_eq!(present.as_ref(), &expected);
+            assert_eq!(store.reads(), 0);
+            assert_eq!(store.size_queries(), 1);
+        }
+
+        // async_drive_write Set -> SetPartial -> Erase
+        async_drive_write(
+            Task::ready(Outcome::write_op(WriteOp::Set(BytePayload::from(vec![
+                10u8, 20, 30,
+            ])))),
+            &handle,
+            &options,
+            &resources,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            AsyncReadableStorageTraits::get(&store, &key)
+                .await
+                .unwrap()
+                .unwrap()
+                .as_ref(),
+            &[10, 20, 30]
+        );
+
+        async_drive_write(
+            Task::ready(Outcome::write_op(WriteOp::SetPartial(vec![(
+                1,
+                CowBytes::from(vec![99u8]),
+            )]))),
+            &handle,
+            &options,
+            &resources,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            AsyncReadableStorageTraits::get(&store, &key)
+                .await
+                .unwrap()
+                .unwrap()
+                .as_ref(),
+            &[10, 99, 30]
+        );
+
+        async_drive_write(
+            Task::ready(Outcome::write_op(WriteOp::Erase)),
+            &handle,
+            &options,
+            &resources,
+        )
+        .await
+        .unwrap();
+        assert!(
+            AsyncReadableStorageTraits::get(&store, &key)
+                .await
+                .unwrap()
+                .is_none()
+        );
     }
 
     /// Children of every kind: a skip, a compute, three interval reads, an existence query and a sized read.
