@@ -1,15 +1,13 @@
 use std::sync::Arc;
 
+#[ambisync]
+use crate::array::codec::{
+    AsyncArrayPartialDecoderDirectDecodeTraits, AsyncArrayPartialDecoderSubchunkingTraits,
+    AsyncArrayPartialDecoderTraits, AsyncArrayPartialEncoder, AsyncArrayPartialEncoderTraits,
+};
 use ambisync::ambisync;
 use inherent::inherent;
-#[ambisync]
-use zarrs_codec::AsyncArrayPartialDecoderDirectDecodeTraits;
 use zarrs_codec::CodecError;
-#[ambisync]
-use zarrs_codec::{
-    AsyncArrayPartialDecoderSubchunkingTraits, AsyncArrayPartialDecoderTraits,
-    AsyncArrayPartialEncoder, AsyncArrayPartialEncoderTraits,
-};
 use zarrs_storage::StorageError;
 
 #[cfg(feature = "async")]

@@ -11,7 +11,7 @@ use zarrs::metadata::Configuration;
 use zarrs::storage::store::MemoryStore;
 use zarrs_codec::{
     BytesToBytesCodecTraits, CodecCreateError, CodecError, CodecMetadataOptions, CodecOptions,
-    CodecTraits, PartialDecoderCapability, PartialEncoderCapability, RecommendedConcurrency,
+    CodecTraits, RecommendedConcurrency,
 };
 use zarrs_plugin::ZarrVersion;
 
@@ -25,23 +25,28 @@ struct RecordingCodec {
 zarrs_plugin::impl_extension_aliases!(RecordingCodec, v3: "test.concurrency");
 
 impl CodecTraits for RecordingCodec {
+    fn partial_decoder_capability(
+        &self,
+        _options: &CodecOptions,
+    ) -> zarrs_codec::PartialDecoderCapability {
+        zarrs_codec::PartialDecoderCapability {
+            partial_read: false,
+            partial_decode: false,
+        }
+    }
+
+    fn partial_encoder_capability(&self) -> zarrs_codec::PartialEncoderCapability {
+        zarrs_codec::PartialEncoderCapability {
+            partial_encode: false,
+        }
+    }
+
     fn configuration(
         &self,
         _version: ZarrVersion,
         _options: &CodecMetadataOptions,
     ) -> Result<Option<Configuration>, CodecCreateError> {
         Ok(Some(Configuration::default()))
-    }
-    fn partial_decoder_capability(&self, _options: &CodecOptions) -> PartialDecoderCapability {
-        PartialDecoderCapability {
-            partial_read: false,
-            partial_decode: false,
-        }
-    }
-    fn partial_encoder_capability(&self) -> PartialEncoderCapability {
-        PartialEncoderCapability {
-            partial_encode: false,
-        }
     }
 }
 impl RecordingCodec {

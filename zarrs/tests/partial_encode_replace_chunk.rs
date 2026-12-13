@@ -8,7 +8,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use zarrs::array::{
     ArrayBytes, ArraySubset, CodecChain, CodecChainBound, ComputeResources, DataType, FillValue,
-    Resources, data_type,
+    PlannedArrayPartialDecoder, Resources, SyncArrayPartialDecoderTraits,
+    SyncArrayPartialEncoderTraits, SyncPlannedArrayPartialEncoder, data_type,
 };
 use zarrs::metadata::v3::MetadataV3;
 use zarrs::storage::byte_range::ByteRangeIterator;
@@ -102,10 +103,7 @@ fn partial_encode_compressed_chunk_shrinks() {
         let handle = Arc::new((store.clone(), key.clone()));
         let (subset, update) = compressible_update();
         let reads_before = store.reads();
-        codec
-            .clone()
-            .partial_encoder(handle.clone(), &shape(), &options, &Resources::default())
-            .unwrap()
+        SyncPlannedArrayPartialEncoder::new(codec.clone(), handle.clone(), &shape())
             .partial_encode(
                 &subset,
                 &ArrayBytes::from(update.clone()),
@@ -117,17 +115,21 @@ fn partial_encode_compressed_chunk_shrinks() {
 
         let len_after = store.get(&key).unwrap().unwrap().len();
         assert!(len_after < len_before / 2, "{codecs:?}: {len_after}");
-        let decoded = codec
-            .clone()
-            .partial_decoder(handle, &shape(), &options, &Resources::default())
-            .unwrap()
-            .partial_decode(
-                &ArraySubset::new_with_ranges(&[0..NUM_ELEMENTS]),
-                &options,
-                &Resources::default(),
-            )
-            .unwrap()
-            .into_owned();
+        let decoded = PlannedArrayPartialDecoder::prepare_sync(
+            codec.clone(),
+            handle,
+            &shape(),
+            &options,
+            &Resources::default(),
+        )
+        .unwrap()
+        .partial_decode(
+            &ArraySubset::new_with_ranges(&[0..NUM_ELEMENTS]),
+            &options,
+            &Resources::default(),
+        )
+        .unwrap()
+        .into_owned();
         assert_eq!(
             decoded,
             ArrayBytes::from(updated(elements, &update)),
@@ -154,10 +156,7 @@ fn partial_encode_whole_chunk_replaces_undecodable_chunk() {
 
         let handle = Arc::new((store.clone(), key.clone()));
         let elements = incompressible();
-        codec
-            .clone()
-            .partial_encoder(handle.clone(), &shape(), &options, &Resources::default())
-            .unwrap()
+        SyncPlannedArrayPartialEncoder::new(codec.clone(), handle.clone(), &shape())
             .partial_encode(
                 &ArraySubset::new_with_ranges(&[0..NUM_ELEMENTS]),
                 &ArrayBytes::from(elements.clone()),
@@ -368,19 +367,20 @@ fn failed_partial_encode_keeps_existing_chunk() {
         let handle = Arc::new((store.clone(), key));
 
         let decode = || {
-            case.codec
-                .clone()
-                .partial_decoder(handle.clone(), &case.shape, &options, &Resources::default())
-                .unwrap()
-                .partial_decode(&case.whole(), &options, &Resources::default())
-                .unwrap()
-                .into_owned()
+            PlannedArrayPartialDecoder::prepare_sync(
+                case.codec.clone(),
+                handle.clone(),
+                &case.shape,
+                &options,
+                &Resources::default(),
+            )
+            .unwrap()
+            .partial_decode(&case.whole(), &options, &Resources::default())
+            .unwrap()
+            .into_owned()
         };
-        let encoder = case
-            .codec
-            .clone()
-            .partial_encoder(handle.clone(), &case.shape, &options, &Resources::default())
-            .unwrap();
+        let encoder =
+            SyncPlannedArrayPartialEncoder::new(case.codec.clone(), handle.clone(), &case.shape);
 
         store.fail_writes(true);
         let result =
@@ -400,6 +400,10 @@ fn failed_partial_encode_keeps_existing_chunk() {
 #[cfg(feature = "async")]
 mod r#async {
     use super::*;
+    use zarrs::array::{
+        AsyncArrayPartialDecoderTraits, AsyncArrayPartialEncoderTraits,
+        AsyncPlannedArrayPartialEncoder,
+    };
     #[cfg(all(feature = "zstd", feature = "crc32c"))]
     use zarrs::storage::AsyncReadableStorageTraits;
     use zarrs::storage::AsyncWritableStorageTraits;
@@ -445,11 +449,7 @@ mod r#async {
             let handle = Arc::new((store.clone(), key.clone()));
             let (subset, update) = compressible_update();
             let reads_before = store.reads();
-            codec
-                .clone()
-                .async_partial_encoder(handle.clone(), &shape(), &options, &Resources::default())
-                .await
-                .unwrap()
+            AsyncPlannedArrayPartialEncoder::new(codec.clone(), handle.clone(), &shape())
                 .partial_encode(
                     &subset,
                     &ArrayBytes::from(update.clone()),
@@ -462,19 +462,23 @@ mod r#async {
 
             let len_after = store.get(&key).await.unwrap().unwrap().len();
             assert!(len_after < len_before / 2, "{codecs:?}: {len_after}");
-            let decoded = codec
-                .clone()
-                .async_partial_decoder(handle, &shape(), &options, &Resources::default())
-                .await
-                .unwrap()
-                .partial_decode(
-                    &ArraySubset::new_with_ranges(&[0..NUM_ELEMENTS]),
-                    &options,
-                    &Resources::default(),
-                )
-                .await
-                .unwrap()
-                .into_owned();
+            let decoded = PlannedArrayPartialDecoder::prepare_async(
+                codec.clone(),
+                handle,
+                &shape(),
+                &options,
+                &Resources::default(),
+            )
+            .await
+            .unwrap()
+            .partial_decode(
+                &ArraySubset::new_with_ranges(&[0..NUM_ELEMENTS]),
+                &options,
+                &Resources::default(),
+            )
+            .await
+            .unwrap()
+            .into_owned();
             assert_eq!(
                 decoded,
                 ArrayBytes::from(updated(elements, &update)),
@@ -503,11 +507,7 @@ mod r#async {
 
             let handle = Arc::new((store.clone(), key.clone()));
             let elements = incompressible();
-            codec
-                .clone()
-                .async_partial_encoder(handle.clone(), &shape(), &options, &Resources::default())
-                .await
-                .unwrap()
+            AsyncPlannedArrayPartialEncoder::new(codec.clone(), handle.clone(), &shape())
                 .partial_encode(
                     &ArraySubset::new_with_ranges(&[0..NUM_ELEMENTS]),
                     &ArrayBytes::from(elements.clone()),
@@ -557,27 +557,25 @@ mod r#async {
             let handle = Arc::new((store.clone(), key));
 
             let decode = async || {
-                case.codec
-                    .clone()
-                    .async_partial_decoder(
-                        handle.clone(),
-                        &case.shape,
-                        &options,
-                        &Resources::default(),
-                    )
-                    .await
-                    .unwrap()
-                    .partial_decode(&case.whole(), &options, &Resources::default())
-                    .await
-                    .unwrap()
-                    .into_owned()
-            };
-            let encoder = case
-                .codec
-                .clone()
-                .async_partial_encoder(handle.clone(), &case.shape, &options, &Resources::default())
+                PlannedArrayPartialDecoder::prepare_async(
+                    case.codec.clone(),
+                    handle.clone(),
+                    &case.shape,
+                    &options,
+                    &Resources::default(),
+                )
                 .await
-                .unwrap();
+                .unwrap()
+                .partial_decode(&case.whole(), &options, &Resources::default())
+                .await
+                .unwrap()
+                .into_owned()
+            };
+            let encoder = AsyncPlannedArrayPartialEncoder::new(
+                case.codec.clone(),
+                handle.clone(),
+                &case.shape,
+            );
 
             failing.fail_writes(true);
             let result = encoder

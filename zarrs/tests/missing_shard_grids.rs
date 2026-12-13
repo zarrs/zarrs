@@ -5,8 +5,15 @@
 use std::num::NonZeroU64;
 use std::sync::{Arc, Mutex};
 
-use zarrs::array::codec::{CodecChain, ShardingCodecBuilder, TransposeCodec, TransposeOrder};
-use zarrs::array::{FillValue, Resources, data_type};
+use zarrs::array::codec::{
+    CodecChain, ShardingCodecBuilder, SyncPlannedArrayPartialEncoder, TransposeCodec,
+    TransposeOrder,
+};
+use zarrs::array::{
+    ArraySubset, FillValue, PlannedArrayPartialDecoder, Resources,
+    SyncArrayPartialDecoderSubchunkingTraits, SyncArrayPartialDecoderTraits,
+    SyncArrayPartialEncoderTraits, data_type,
+};
 use zarrs_chunk_grid::ChunkGrid;
 use zarrs_codec::{ArrayBytes, ArrayToBytesCodecTraits, BytesToBytesCodec, CodecOptions};
 
@@ -60,22 +67,19 @@ fn prepared_grids(
     codec: &Arc<dyn ArrayToBytesCodecTraits>,
     handle: &Arc<Mutex<Option<Vec<u8>>>>,
 ) -> Geometry {
-    use zarrs_codec::plan::{ByteSource, Task, TaskValue};
-    let options = CodecOptions::default();
-    let prepared = codec
-        .clone()
-        .prepare_decode(ByteSource::external(), &shape(), &options)
-        .unwrap();
-    let TaskValue::Prepared(decoder) = zarrs::array::codec::driver::drive(
-        Task::ready(prepared.into_outcome()),
-        &**handle,
-        &options,
+    let decoder = PlannedArrayPartialDecoder::prepare_sync(
+        codec.clone(),
+        handle.clone(),
+        &shape(),
+        &CodecOptions::default(),
         &Resources::default(),
     )
-    .unwrap() else {
-        panic!("expected prepared decoder")
-    };
-    geometry(&decoder.local_subchunk_grids().unwrap())
+    .unwrap();
+    geometry(
+        &decoder
+            .local_subchunk_grids(&CodecOptions::default(), &Resources::default())
+            .unwrap(),
+    )
 }
 
 fn uint16_bytes(elements: &[u16]) -> ArrayBytes<'static> {
@@ -107,16 +111,39 @@ fn missing_shard_grids_match_written_shard_grids() {
     // Ordinary preparation of a missing shard.
     assert_eq!(prepared_grids(&codec, &handle), expected());
 
-    let elements: Vec<u16> = (0..24).collect();
-    let encoded = codec
-        .encode(
-            uint16_bytes(&elements),
-            &shape(),
+    // The cached encode state of a shard that is written with only the fill value, so it is missing.
+    let encoder = SyncPlannedArrayPartialEncoder::new(codec.clone(), handle.clone(), &shape());
+    let subset = ArraySubset::new_with_ranges(&[1..4, 0..3]);
+    encoder
+        .partial_encode(&subset, &uint16_bytes(&[0; 9]), &options, &resources)
+        .unwrap();
+    assert!(handle.lock().unwrap().is_none());
+    assert_eq!(
+        geometry(&encoder.local_subchunk_grids(&options, &resources).unwrap()),
+        expected()
+    );
+    // The missing shard decodes to the fill value.
+    assert_eq!(
+        encoder
+            .partial_decode(&subset, &options, &resources)
+            .unwrap(),
+        uint16_bytes(&[0; 9])
+    );
+
+    // The cached encode state and ordinary preparation of a written shard.
+    encoder
+        .partial_encode(
+            &subset,
+            &uint16_bytes(&[1, 2, 3, 4, 5, 6, 7, 8, 9]),
             &options,
-            resources.compute(),
+            &resources,
         )
         .unwrap();
-    *handle.lock().unwrap() = Some(encoded.into_vec());
+    assert!(handle.lock().unwrap().is_some());
+    assert_eq!(
+        geometry(&encoder.local_subchunk_grids(&options, &resources).unwrap()),
+        expected()
+    );
     assert_eq!(prepared_grids(&codec, &handle), expected());
 }
 

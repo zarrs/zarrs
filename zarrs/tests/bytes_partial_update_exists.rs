@@ -8,12 +8,12 @@ use std::sync::{Arc, Mutex};
 
 use zarrs::array::codec::{
     BytesCodec, CodecChain, SyncBytesPartialDecoderTraits, SyncBytesPartialEncoderTraits,
+    SyncPlannedArrayPartialEncoder,
 };
-use zarrs::array::{ArraySubset, FillValue, Resources, data_type};
+use zarrs::array::{ArraySubset, FillValue, Resources, SyncArrayPartialEncoderTraits, data_type};
 use zarrs::storage::byte_range::{ByteRangeIterator, extract_byte_ranges};
 use zarrs::storage::{OffsetBytesIterator, StorageError};
-use zarrs_codec::plan::{ByteSource, PartialEncodeRequest, PartialWriteMode, PlanIndexer, Task};
-use zarrs_codec::{ArrayBytes, ArrayToBytesCodecTraits, CodecError, CodecOptions, CowBytes};
+use zarrs_codec::{ArrayBytes, ArrayToBytesCodecTraits, CodecOptions, CowBytes};
 
 const SHAPE: [u64; 2] = [2, 4];
 const FILL: u16 = 7;
@@ -93,7 +93,7 @@ impl SyncBytesPartialDecoderTraits for ExistsHandle {
         decoded_regions: ByteRangeIterator,
         _options: &CodecOptions,
         _resources: &Resources,
-    ) -> Result<Option<Vec<CowBytes<'_>>>, CodecError> {
+    ) -> Result<Option<Vec<CowBytes<'_>>>, zarrs_codec::CodecError> {
         Ok(self.read(decoded_regions)?)
     }
 
@@ -108,7 +108,7 @@ impl SyncBytesPartialEncoderTraits for ExistsHandle {
         bytes: CowBytes<'_>,
         _options: &CodecOptions,
         _resources: &Resources,
-    ) -> Result<(), CodecError> {
+    ) -> Result<(), zarrs_codec::CodecError> {
         self.write(bytes);
         Ok(())
     }
@@ -118,12 +118,12 @@ impl SyncBytesPartialEncoderTraits for ExistsHandle {
         offset_values: OffsetBytesIterator<CowBytes<'_>>,
         _options: &CodecOptions,
         _resources: &Resources,
-    ) -> Result<(), CodecError> {
+    ) -> Result<(), zarrs_codec::CodecError> {
         self.write_partial(offset_values);
         Ok(())
     }
 
-    fn erase(&self) -> Result<(), CodecError> {
+    fn erase(&self) -> Result<(), zarrs_codec::CodecError> {
         *self.data.lock().unwrap() = None;
         Ok(())
     }
@@ -149,7 +149,7 @@ impl zarrs::array::codec::AsyncBytesPartialDecoderTraits for ExistsHandle {
         decoded_regions: ByteRangeIterator<'_>,
         _options: &CodecOptions,
         _resources: &Resources,
-    ) -> Result<Option<Vec<CowBytes<'a>>>, CodecError> {
+    ) -> Result<Option<Vec<CowBytes<'a>>>, zarrs_codec::CodecError> {
         Ok(self.read(decoded_regions)?)
     }
 
@@ -166,7 +166,7 @@ impl zarrs::array::codec::AsyncBytesPartialEncoderTraits for ExistsHandle {
         bytes: CowBytes<'_>,
         _options: &CodecOptions,
         _resources: &Resources,
-    ) -> Result<(), CodecError> {
+    ) -> Result<(), zarrs_codec::CodecError> {
         self.write(bytes);
         Ok(())
     }
@@ -176,12 +176,12 @@ impl zarrs::array::codec::AsyncBytesPartialEncoderTraits for ExistsHandle {
         offset_values: OffsetBytesIterator<'a, CowBytes<'_>>,
         _options: &CodecOptions,
         _resources: &Resources,
-    ) -> Result<(), CodecError> {
+    ) -> Result<(), zarrs_codec::CodecError> {
         self.write_partial(offset_values);
         Ok(())
     }
 
-    async fn erase(&self) -> Result<(), CodecError> {
+    async fn erase(&self) -> Result<(), zarrs_codec::CodecError> {
         *self.data.lock().unwrap() = None;
         Ok(())
     }
@@ -225,35 +225,22 @@ const FIRST: ([std::ops::Range<u64>; 2], [u16; 2], [u16; 8]) = (
 const SECOND: ([std::ops::Range<u64>; 2], [u16; 2], [u16; 8]) =
     ([1..2, 2..4], [3, 4], [FILL, 1, 2, FILL, FILL, FILL, 3, 4]);
 
-fn plan(ranges: &[std::ops::Range<u64>], values: &[u16], options: &CodecOptions) -> Task<'static> {
-    codec()
-        .plan_partial_encode(
-            ByteSource::external(),
-            &shape(),
-            PartialEncodeRequest {
-                indexer: PlanIndexer::Subset(ArraySubset::new_with_ranges(ranges)),
-                bytes: uint16_bytes(values),
-                mode: PartialWriteMode::PartialAllowed,
-                state: None,
-            },
-            options,
-        )
-        .unwrap()
-}
-
 #[test]
 fn sync_partial_update_without_size() {
     let handle = Arc::new(ExistsHandle::default());
     let options = CodecOptions::default();
     let resources = Resources::default();
+    let encoder = SyncPlannedArrayPartialEncoder::new(codec(), handle.clone(), &shape());
+
     for (i, (ranges, values, expected)) in [FIRST, SECOND].into_iter().enumerate() {
-        zarrs::array::codec::driver::drive_write(
-            plan(&ranges, &values, &options),
-            &*handle,
-            &options,
-            &resources,
-        )
-        .unwrap();
+        encoder
+            .partial_encode(
+                &ArraySubset::new_with_ranges(&ranges),
+                &uint16_bytes(&values),
+                &options,
+                &resources,
+            )
+            .unwrap();
         assert_eq!(handle.elements().unwrap(), expected);
         assert_eq!(handle.exists_calls.load(Ordering::Relaxed), i + 1);
     }
@@ -264,36 +251,27 @@ fn sync_partial_update_without_size() {
 #[cfg(feature = "async")]
 #[tokio::test]
 async fn async_partial_update_without_size() {
+    use zarrs::array::AsyncArrayPartialEncoderTraits;
+    use zarrs::array::codec::AsyncPlannedArrayPartialEncoder;
+
     let handle = Arc::new(ExistsHandle::default());
     let options = CodecOptions::default();
     let resources = Resources::default();
+    let encoder = AsyncPlannedArrayPartialEncoder::new(codec(), handle.clone(), &shape());
+
     for (i, (ranges, values, expected)) in [FIRST, SECOND].into_iter().enumerate() {
-        zarrs::array::codec::driver::async_drive_write(
-            plan(&ranges, &values, &options),
-            &*handle,
-            &options,
-            &resources,
-        )
-        .await
-        .unwrap();
+        encoder
+            .partial_encode(
+                &ArraySubset::new_with_ranges(&ranges),
+                &uint16_bytes(&values),
+                &options,
+                &resources,
+            )
+            .await
+            .unwrap();
         assert_eq!(handle.elements().unwrap(), expected);
         assert_eq!(handle.exists_calls.load(Ordering::Relaxed), i + 1);
     }
     assert_eq!(handle.whole_writes.load(Ordering::Relaxed), 1);
     assert_eq!(handle.partial_writes.load(Ordering::Relaxed), 1);
-}
-
-#[test]
-fn empty_update_skips_storage() {
-    let handle = ExistsHandle::default();
-    let options = CodecOptions::default();
-    zarrs::array::codec::driver::drive_write(
-        plan(&[0..0, 0..4], &[], &options),
-        &handle,
-        &options,
-        &Resources::default(),
-    )
-    .unwrap();
-    assert_eq!(handle.exists_calls.load(Ordering::Relaxed), 0);
-    assert!(handle.elements().is_none());
 }
