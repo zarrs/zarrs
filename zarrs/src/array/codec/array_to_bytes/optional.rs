@@ -92,6 +92,7 @@
 //! ```
 
 mod optional_codec;
+mod optional_planner;
 
 use std::sync::Arc;
 

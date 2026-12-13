@@ -59,6 +59,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Building an array or its metadata returns a chunk key encoding creation error if the encoding has no Zarr V3 name.
 - **Breaking**: Pass `Resources` per array and chunk-cache operation instead of setting the compute target in `CodecOptions` or `Config`
   - `chunk_concurrent_minimum` is private array state initialized from `Config`; `concurrency_chunks_and_codec` takes the minimum directly instead of `CodecOptions`
+- Implement partial decoding and prepared decoding (`plan_decode`, `prepare_decode`) for `OptionalCodec`, decoding the validity mask first, skipping data I/O completely when all requested elements are null, and fetching only the sparse data indices needed otherwise
 - **Breaking**: Add operation traits decoupling array methods from the `Array` type: `ArrayOps`, `ArrayMutOps`, `{Sync,Async}ArrayReadOps`, `{Sync,Async}ArrayWriteOps`, and `{Sync,Async}ArrayUpdateOps`
   - These are implemented as inherent traits on `Array` and `ArrayCached`
   - Array getter methods provided by these traits are no longer `const`

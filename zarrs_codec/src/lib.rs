@@ -98,6 +98,7 @@ pub use map_byte_ranges::map_byte_ranges;
 use derive_more::derive::Display;
 pub use options::{CodecMetadataOptions, CodecOptions, ValidateChecksums};
 use thiserror::Error;
+pub use zarrs_byte_range as byte_range;
 use zarrs_byte_range::InvalidByteRangeError;
 use zarrs_metadata::{ArrayShape, ChunkShape, Configuration};
 use zarrs_storage::StorageError;

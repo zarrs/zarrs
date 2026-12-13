@@ -4,6 +4,9 @@
 use std::mem::size_of;
 use std::num::NonZeroU64;
 use std::sync::Arc;
+use zarrs_codec::{
+    ArrayToBytesCodec, ArrayToBytesCodecDirectDecodeTraits, ArrayToBytesCodecDirectDecoder,
+};
 
 use zarrs_data_type::FillValue;
 use zarrs_plugin::ZarrVersion;
@@ -17,8 +20,8 @@ use crate::array::{
 use zarrs_codec::{
     ArrayBytesMask, ArrayCodecTraits, ArrayToBytesCodecTraits, CodecCreateError, CodecError,
     CodecMetadataOptions, CodecOptions, CodecSpecificOptions, CodecTraits, ComputeResources,
-    InvalidBytesLengthError, PartialDecoderCapability, PartialEncoderCapability,
-    RecommendedConcurrency, UnboundArrayToBytesCodecTraits,
+    PartialDecoderCapability, PartialEncoderCapability, RecommendedConcurrency,
+    UnboundArrayToBytesCodecTraits,
 };
 use zarrs_metadata::Configuration;
 
@@ -31,11 +34,11 @@ pub struct OptionalCodec {
 
 /// An `optional` codec implementation bound to a data type and fill value.
 #[derive(Debug, Clone)]
-struct OptionalCodecBound {
-    mask_codecs: Arc<CodecChainBound>,
-    data_codecs: Arc<CodecChainBound>,
-    data_type: DataType,
-    fill_value: Option<FillValue>,
+pub(super) struct OptionalCodecBound {
+    pub(super) mask_codecs: Arc<CodecChainBound>,
+    pub(super) data_codecs: Arc<CodecChainBound>,
+    pub(super) data_type: DataType,
+    pub(super) fill_value: Option<FillValue>,
 }
 
 impl OptionalCodec {
@@ -138,7 +141,7 @@ impl OptionalCodecBound {
 
     /// Recursively expand sparse data to dense format based on a validity mask.
     /// This supports arbitrarily nested optional types and is the inverse of `extract_sparse_data`.
-    fn expand_to_dense(
+    pub(super) fn expand_to_dense(
         sparse_data: ArrayBytes<'_>,
         mask: &[u8],
         inner_type: &DataType,
@@ -228,7 +231,7 @@ impl OptionalCodecBound {
     }
 
     /// Create dense placeholders for an all-null chunk.
-    fn create_null_dense_data(
+    pub(super) fn create_null_dense_data(
         num_elements: usize,
         inner_type: &DataType,
     ) -> Result<ArrayBytes<'static>, CodecError> {
@@ -373,8 +376,7 @@ impl ArrayToBytesCodecTraits for OptionalCodecBound {
         &self,
         shape: &[NonZeroU64],
     ) -> Result<BytesRepresentation, CodecError> {
-        // Header: mask_len (u64) + data_len (u64) = 16 bytes
-        const HEADER_SIZE: u64 = 16;
+        let header_size = super::optional_planner::HEADER_SIZE;
 
         // Compute mask representation: bool array with same shape
         let mask_bytes_repr = self.mask_codecs.clone().encoded_representation(shape)?;
@@ -386,7 +388,7 @@ impl ArrayToBytesCodecTraits for OptionalCodecBound {
         match (mask_bytes_repr.size(), data_bytes_repr.size()) {
             (Some(mask_size), Some(data_size)) => {
                 // Use checked arithmetic to avoid overflow
-                HEADER_SIZE
+                header_size
                     .checked_add(mask_size)
                     .and_then(|s| s.checked_add(data_size))
                     .map_or(Ok(BytesRepresentation::UnboundedSize), |total| {
@@ -451,20 +453,12 @@ impl ArrayToBytesCodecTraits for OptionalCodecBound {
         options: &CodecOptions,
         resources: &ComputeResources,
     ) -> Result<ArrayBytes<'a>, CodecError> {
-        // Extract mask length and data length from header
-        if bytes.len() < 2 * size_of::<u64>() {
-            return Err(InvalidBytesLengthError::new(bytes.len(), 2 * size_of::<u64>()).into());
-        }
-
-        let mask_len = u64::from_le_bytes(bytes[0..8].try_into().unwrap()) as usize;
-        let data_len = u64::from_le_bytes(bytes[8..16].try_into().unwrap()) as usize;
-
-        if bytes.len() != 16 + mask_len + data_len {
-            return Err(InvalidBytesLengthError::new(bytes.len(), 16 + mask_len + data_len).into());
-        }
-
-        let encoded_mask = &bytes[16..16 + mask_len];
-        let encoded_data = &bytes[16 + mask_len..];
+        let (mask_len, _data_len) =
+            super::optional_planner::parse_header(&bytes, Some(bytes.len() as u64))?;
+        let header_len = super::optional_planner::HEADER_SIZE as usize;
+        let mask_end = header_len + usize::try_from(mask_len).unwrap();
+        let encoded_mask = &bytes[header_len..mask_end];
+        let encoded_data = &bytes[mask_end..];
 
         // Decode mask
         let decoded_mask =
@@ -497,6 +491,53 @@ impl ArrayToBytesCodecTraits for OptionalCodecBound {
 
         // Return ArrayBytes with mask and dense data
         Ok(dense_data.with_optional_mask(mask))
+    }
+
+    fn as_direct_decoder(&self) -> Option<&dyn ArrayToBytesCodecDirectDecodeTraits> {
+        Some(self)
+    }
+
+    fn try_into_direct_decoder(
+        self: Arc<Self>,
+    ) -> Result<ArrayToBytesCodecDirectDecoder, ArrayToBytesCodec> {
+        Ok(self)
+    }
+
+    fn plan_decode<'a>(
+        self: Arc<Self>,
+        source: zarrs_codec::plan::ByteSource<'a>,
+        shape: &[NonZeroU64],
+        request: zarrs_codec::plan::DecodeRequest<'a>,
+        options: &CodecOptions,
+    ) -> Result<zarrs_codec::plan::Task<'a>, CodecError> {
+        self.plan_decode_optional(source, shape, request, options)
+    }
+
+    fn prepare_decode(
+        self: Arc<Self>,
+        source: zarrs_codec::plan::ByteSource<'static>,
+        shape: &[NonZeroU64],
+        options: &CodecOptions,
+    ) -> Result<zarrs_codec::plan::PrepareDecode, CodecError> {
+        self.prepare_decode_optional(source, shape, options)
+    }
+
+    fn supports_partial_decode(&self) -> bool {
+        self.data_codecs.supports_partial_decode()
+    }
+}
+unsafe impl ArrayToBytesCodecDirectDecodeTraits for OptionalCodecBound {
+    fn decode_into_direct(
+        &self,
+        input: zarrs_codec::BytesDecodeInput<'_>,
+        shape: &[NonZeroU64],
+        output_target: &mut zarrs_codec::ArrayBytesTarget<'_>,
+        options: &CodecOptions,
+        resources: &ComputeResources,
+    ) -> Result<(), CodecError> {
+        let bytes = input.into_bytes(options, resources)?;
+        let decoded = self.decode(bytes, shape, options, resources)?;
+        zarrs_codec::decode_into_array_bytes_target(self.data_type(), &decoded, output_target)
     }
 }
 
