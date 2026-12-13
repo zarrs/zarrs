@@ -12,7 +12,10 @@ use zarrs::array::codec::plan::{
     ByteSource, DecodeRequest, PlanIndexer, RangeDecoder, TaskTarget, TaskValue,
 };
 use zarrs::array::codec::{BytesCodec, CodecChain, PackBitsCodec, SyncBytesPartialDecoderTraits};
-use zarrs::array::{ArraySubset, FillValue, Resources, data_type};
+use zarrs::array::{
+    ArraySubset, FillValue, PlannedArrayPartialDecoder, Resources, SyncArrayPartialDecoderTraits,
+    data_type,
+};
 use zarrs::storage::StorageError;
 use zarrs::storage::byte_range::{ByteRange, ByteRangeIterator, extract_byte_ranges};
 use zarrs_codec::{
@@ -254,33 +257,16 @@ fn empty_selection_of_prepared_chunk_needs_no_extra_io() {
         let defined = fill_value.is_some();
         for present in [true, false] {
             let handle = Arc::new(CountingHandle::new(present.then(encoded)));
-            let prepare = codec(fill_value.clone())
-                .prepare_decode(ByteSource::external(), &shape(), &options)
-                .unwrap();
-            let TaskValue::Prepared(decoder) = drive(
-                zarrs_codec::plan::Task::ready(prepare.into_outcome()),
-                &*handle,
+            let decoder = PlannedArrayPartialDecoder::prepare_sync(
+                codec(fill_value.clone()),
+                handle.clone(),
+                &shape(),
                 &options,
                 &resources,
             )
-            .unwrap() else {
-                panic!("expected a prepared decoder")
-            };
+            .unwrap();
             let prepared = handle.calls();
-            let result = decoder
-                .plan_decode(
-                    DecodeRequest {
-                        indexer: PlanIndexer::Subset(empty_subset()),
-                        target: TaskTarget::Value,
-                    },
-                    &options,
-                )
-                .and_then(
-                    |task| match drive(task, &*handle, &options, &resources).unwrap() {
-                        TaskValue::Array(bytes) => Ok(bytes),
-                        _ => panic!("expected an array"),
-                    },
-                );
+            let result = decoder.partial_decode(&empty_subset(), &options, &resources);
             if defined || present {
                 assert_eq!(result.unwrap(), empty_result());
             } else {

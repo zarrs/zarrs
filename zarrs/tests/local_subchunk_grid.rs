@@ -12,21 +12,21 @@ use zarrs::array::{
     Array, ArrayBuilder, ArrayBytes, ArrayToBytesCodecTraits, BytesRepresentation, ChunkGrid,
     ChunkShape, ChunkShapeTraits, Codec, CodecChain, CodecChainBound, CodecCreateError, CodecError,
     CodecMetadataOptions, CodecOptions, CodecTraits, ComputeResources, CowBytes, DataType,
-    FillValue, RecommendedConcurrency, Resources, SyncArrayPartialDecoderTraits,
-    SyncBytesPartialDecoderTraits, UnboundArrayToBytesCodecTraits, data_type,
+    FillValue, RecommendedConcurrency, Resources, UnboundArrayToBytesCodecTraits, data_type,
 };
 use zarrs::metadata::Configuration;
 use zarrs::metadata::v3::MetadataV3;
-use zarrs::storage::StorageError;
 use zarrs::storage::byte_range::ByteRange;
 use zarrs::storage::store::MemoryStore;
 use zarrs_chunk_grid::ChunkGridCreateError;
+use zarrs_codec::plan::{
+    ByteSource, DecodeRequest, Outcome, PrepareDecode, PreparedDecoder, Reads, Task, TaskValue,
+    place_decoded,
+};
 use zarrs_codec::{
     ArrayCodecTraits, ArrayToArrayCodecTraits, ArrayToBytesCodecSubchunkingTraits,
     ChunkGridDecoded, ChunkGridDecodedRef, ChunkGridEncoded, ChunkGridEncodedRef,
-    CodecSpecificOptions, PartialDecoderCapability, PartialEncoderCapability,
-    SyncArrayPartialDecoderSubchunkingTraits, UnboundArrayToArrayCodecTraits, register_codec_v3,
-    unregister_codec_v3,
+    CodecSpecificOptions, UnboundArrayToArrayCodecTraits, register_codec_v3, unregister_codec_v3,
 };
 use zarrs_plugin::{ExtensionName, RuntimePlugin, ZarrVersion};
 
@@ -39,10 +39,10 @@ struct DynamicLocalSubchunkCodecBound {
     fill_value: Option<FillValue>,
 }
 
-struct DynamicLocalSubchunkPartialDecoder {
-    input_handle: Arc<dyn SyncBytesPartialDecoderTraits>,
-    shape: ChunkShape,
+#[derive(Debug)]
+struct DynamicLocalSubchunkPrepared {
     data_type: DataType,
+    local_grid: Option<ChunkGrid>,
 }
 
 static NEXT_SHAPE: AtomicU64 = AtomicU64::new(0);
@@ -111,25 +111,28 @@ fn zero_bytes(data_type: &DataType, num_elements: u64) -> Result<ArrayBytes<'sta
 }
 
 impl CodecTraits for DynamicLocalSubchunkCodec {
+    fn partial_decoder_capability(
+        &self,
+        _options: &CodecOptions,
+    ) -> zarrs_codec::PartialDecoderCapability {
+        zarrs_codec::PartialDecoderCapability {
+            partial_read: true,
+            partial_decode: true,
+        }
+    }
+
+    fn partial_encoder_capability(&self) -> zarrs_codec::PartialEncoderCapability {
+        zarrs_codec::PartialEncoderCapability {
+            partial_encode: false,
+        }
+    }
+
     fn configuration(
         &self,
         _version: ZarrVersion,
         _options: &CodecMetadataOptions,
     ) -> Result<Option<Configuration>, CodecCreateError> {
         Ok(Some(Configuration::default()))
-    }
-
-    fn partial_decoder_capability(&self, _options: &CodecOptions) -> PartialDecoderCapability {
-        PartialDecoderCapability {
-            partial_read: true,
-            partial_decode: true,
-        }
-    }
-
-    fn partial_encoder_capability(&self) -> PartialEncoderCapability {
-        PartialEncoderCapability {
-            partial_encode: false,
-        }
     }
 }
 
@@ -240,68 +243,68 @@ impl ArrayToBytesCodecTraits for DynamicLocalSubchunkCodecBound {
         Some(self)
     }
 
-    fn partial_decoder(
+    fn prepare_decode(
         self: Arc<Self>,
-        input_handle: Arc<dyn SyncBytesPartialDecoderTraits>,
+        source: ByteSource<'static>,
         shape: &[NonZeroU64],
         _options: &CodecOptions,
-        _resources: &Resources,
-    ) -> Result<Arc<dyn SyncArrayPartialDecoderTraits>, CodecError> {
-        Ok(Arc::new(DynamicLocalSubchunkPartialDecoder {
-            input_handle,
-            shape: shape.to_vec(),
-            data_type: self.data_type.clone(),
-        }))
+    ) -> Result<PrepareDecode, CodecError> {
+        let shape = shape.to_vec();
+        let data_type = self.data_type.clone();
+        let header_size = header_len(shape.len());
+        let task = Task::read(
+            source,
+            [ByteRange::FromStart(0, Some(header_size))],
+            move |reads, _ctx| {
+                let local_grid: Option<ChunkGrid> = match reads {
+                    Reads::Missing => None,
+                    Reads::Present { mut slices, .. } => {
+                        let header = slices
+                            .pop()
+                            .ok_or_else(|| CodecError::Other("missing header slice".to_string()))?;
+                        let subchunk_shape = decode_shape_header(&header, shape.len())?;
+                        let chunk_shape = bytemuck::must_cast_slice(&shape).to_vec();
+                        Some(Arc::new(
+                            RegularChunkGrid::new(chunk_shape, subchunk_shape)
+                                .map_err(|err| CodecError::Other(err.to_string()))?,
+                        ))
+                    }
+                };
+                let prepared: Arc<dyn PreparedDecoder> = Arc::new(DynamicLocalSubchunkPrepared {
+                    data_type,
+                    local_grid,
+                });
+                Ok(Outcome::Value(TaskValue::Prepared(prepared)))
+            },
+        );
+        Ok(PrepareDecode::Plan(task))
     }
 }
 
-impl SyncArrayPartialDecoderSubchunkingTraits for DynamicLocalSubchunkPartialDecoder {
-    fn local_subchunk_grids(
-        &self,
-        options: &CodecOptions,
-        resources: &Resources,
-    ) -> Result<Vec<Option<ChunkGrid>>, CodecError> {
-        let Some(header) = self.input_handle.partial_decode(
-            ByteRange::FromStart(0, Some(header_len(self.shape.len()))),
-            options,
-            resources,
-        )?
-        else {
-            return Ok(vec![None]);
-        };
-        let subchunk_shape = decode_shape_header(&header, self.shape.len())?;
-        let chunk_shape = bytemuck::must_cast_slice(&self.shape).to_vec();
-        Ok(vec![Some(Arc::new(
-            RegularChunkGrid::new(chunk_shape, subchunk_shape)
-                .map_err(|err| CodecError::Other(err.to_string()))?,
-        ))])
-    }
-}
-
-impl SyncArrayPartialDecoderTraits for DynamicLocalSubchunkPartialDecoder {
-    fn data_type(&self) -> &DataType {
-        &self.data_type
+impl PreparedDecoder for DynamicLocalSubchunkPrepared {
+    fn plan_decode<'a>(
+        self: Arc<Self>,
+        request: DecodeRequest<'a>,
+        _options: &CodecOptions,
+    ) -> Result<Task<'a>, CodecError> {
+        let bytes = zero_bytes(&self.data_type, request.indexer.len())?;
+        Ok(Task::ready(place_decoded(bytes, request.target)?))
     }
 
-    fn exists(&self) -> Result<bool, StorageError> {
-        self.input_handle.exists()
+    fn exists(&self) -> Option<bool> {
+        Some(self.local_grid.is_some())
     }
 
     fn size_held(&self) -> usize {
-        self.input_handle.size_held()
+        0
     }
 
-    fn partial_decode(
-        &self,
-        indexer: &dyn zarrs::array::Indexer,
-        _options: &CodecOptions,
-        _resources: &Resources,
-    ) -> Result<ArrayBytes<'_>, CodecError> {
-        zero_bytes(&self.data_type, indexer.len())
+    fn needs_external_io(&self) -> bool {
+        false
     }
 
-    fn supports_partial_decode(&self) -> bool {
-        true
+    fn local_subchunk_grids(&self) -> Result<Vec<Option<ChunkGrid>>, CodecError> {
+        Ok(vec![self.local_grid.clone()])
     }
 }
 
@@ -411,25 +414,28 @@ impl ExtensionName for LocalOnlyReshapeGridCodec {
 }
 
 impl CodecTraits for LocalOnlyReshapeGridCodec {
+    fn partial_decoder_capability(
+        &self,
+        _options: &CodecOptions,
+    ) -> zarrs_codec::PartialDecoderCapability {
+        zarrs_codec::PartialDecoderCapability {
+            partial_read: true,
+            partial_decode: true,
+        }
+    }
+
+    fn partial_encoder_capability(&self) -> zarrs_codec::PartialEncoderCapability {
+        zarrs_codec::PartialEncoderCapability {
+            partial_encode: true,
+        }
+    }
+
     fn configuration(
         &self,
         _version: ZarrVersion,
         _options: &CodecMetadataOptions,
     ) -> Result<Option<Configuration>, CodecCreateError> {
         Ok(None)
-    }
-
-    fn partial_decoder_capability(&self, _options: &CodecOptions) -> PartialDecoderCapability {
-        PartialDecoderCapability {
-            partial_read: true,
-            partial_decode: true,
-        }
-    }
-
-    fn partial_encoder_capability(&self) -> PartialEncoderCapability {
-        PartialEncoderCapability {
-            partial_encode: true,
-        }
     }
 }
 
@@ -580,25 +586,28 @@ impl ExtensionName for TestSubchunkingCodec {
 }
 
 impl CodecTraits for TestSubchunkingCodec {
+    fn partial_decoder_capability(
+        &self,
+        _options: &CodecOptions,
+    ) -> zarrs_codec::PartialDecoderCapability {
+        zarrs_codec::PartialDecoderCapability {
+            partial_read: true,
+            partial_decode: true,
+        }
+    }
+
+    fn partial_encoder_capability(&self) -> zarrs_codec::PartialEncoderCapability {
+        zarrs_codec::PartialEncoderCapability {
+            partial_encode: true,
+        }
+    }
+
     fn configuration(
         &self,
         _version: ZarrVersion,
         _options: &CodecMetadataOptions,
     ) -> Result<Option<Configuration>, CodecCreateError> {
         Ok(None)
-    }
-
-    fn partial_decoder_capability(&self, _options: &CodecOptions) -> PartialDecoderCapability {
-        PartialDecoderCapability {
-            partial_read: true,
-            partial_decode: true,
-        }
-    }
-
-    fn partial_encoder_capability(&self) -> PartialEncoderCapability {
-        PartialEncoderCapability {
-            partial_encode: true,
-        }
     }
 }
 

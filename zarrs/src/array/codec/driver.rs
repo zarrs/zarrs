@@ -939,6 +939,20 @@ pub(super) fn drive_prepare_task<'a, H: SyncBytesPartialDecoderTraits + ?Sized>(
     expect_prepared_value(value)
 }
 
+/// Drive a sans-I/O read [`Task`] that requires no external I/O to completion.
+pub(crate) fn drive_in_memory<'a>(
+    task: Task<'a>,
+    options: &CodecOptions,
+    resources: &Resources,
+) -> Result<TaskValue<'a>, CodecError> {
+    drive(
+        task,
+        &super::planned_partial_decoder::NoExternalHandle,
+        options,
+        resources,
+    )
+}
+
 /// Drive a sans-I/O read [`Task`] to completion against a synchronous byte partial decoder.
 ///
 /// # Errors

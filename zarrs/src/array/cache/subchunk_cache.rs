@@ -9,10 +9,11 @@ use super::CachedArrayMeta;
 use super::array_cache::array_cache_sealed::AsyncArrayCacheOps;
 #[ambisync]
 use super::{AsyncCachedArray, AsyncChunkCacheTraits};
-use crate::array::{ArrayBytes, ArrayError, ArraySubset, ArraySubsetTraits, CodecOptions, Indexer};
 #[ambisync]
-use zarrs_codec::AsyncArrayPartialDecoderTraits;
-use zarrs_codec::Resources;
+use crate::array::codec::AsyncArrayPartialDecoderTraits;
+use crate::array::{
+    ArrayBytes, ArrayError, ArraySubset, ArraySubsetTraits, CodecOptions, Indexer, Resources,
+};
 
 mod decoded;
 

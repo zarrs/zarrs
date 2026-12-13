@@ -7,9 +7,7 @@ use std::sync::Arc;
 use zarrs::array::Resources;
 
 use zarrs::array::cache::{AsyncChunkCacheDecoded, AsyncChunkCachePartialDecoder, SubchunkCache};
-use zarrs::array::codec::array_to_bytes::sharding::{
-    ShardingCodecBound, ShardingCodecBuilder, ShardingPartialDecoder,
-};
+use zarrs::array::codec::array_to_bytes::sharding::ShardingCodecBuilder;
 use zarrs::array::{
     Array, ArrayBuilder, ArrayBytes, ArrayBytesFixedDisjointView, ArrayBytesTarget, ArrayCached,
     ArrayMetadataOptions, ArraySubset, AsyncArrayReadOps, AsyncArrayUpdateOps, CodecOptions,
@@ -262,18 +260,12 @@ async fn exercise_async_read_ops<A: AsyncArrayUpdateOps>(array: &A) -> TestResul
     Ok(())
 }
 
-async fn sharding_partial_decoder<A: AsyncArrayReadOps>(
+async fn codec_chain_async_partial_decoder<A: AsyncArrayReadOps>(
     array: &A,
-) -> Result<ShardingPartialDecoder<dyn zarrs::array::AsyncBytesPartialDecoderTraits>, Box<dyn Error>>
+) -> Result<Arc<dyn zarrs::array::AsyncArrayPartialDecoderTraits>, Box<dyn Error>>
 where
     A::Storage: AsyncReadableStorageTraits + 'static,
 {
-    let codecs_bound = array.codecs_bound();
-    let sharding_codec = codecs_bound
-        .array_to_bytes_codec()
-        .as_any()
-        .downcast_ref::<ShardingCodecBound>()
-        .ok_or("array-to-bytes codec is not sharding")?;
     let storage_handle = Arc::new(StorageHandle::new(array.storage()));
     let storage_transformer = array
         .storage_transformers()
@@ -282,37 +274,42 @@ where
     let input_handle: Arc<dyn zarrs::array::AsyncBytesPartialDecoderTraits> =
         Arc::new((storage_transformer, array.chunk_key(&[0, 0]).unwrap()));
 
-    Ok(ShardingPartialDecoder::async_new(
-        input_handle,
-        &array.chunk_shape(&[0, 0])?,
-        sharding_codec.subchunk_shape().clone(),
-        sharding_codec.inner_codecs().clone(),
-        sharding_codec.index_codecs(),
-        sharding_codec.index_location(),
-        array.codec_options(),
-        &Resources::default(),
-        sharding_codec.options().clone(),
-    )
-    .await?)
+    Ok(Arc::new(
+        zarrs::array::PlannedArrayPartialDecoder::prepare_async(
+            array.codecs_bound().clone(),
+            input_handle,
+            &array.chunk_shape(&[0, 0])?,
+            array.codec_options(),
+            &Resources::default(),
+        )
+        .await?,
+    ))
 }
 
 #[tokio::test]
 #[cfg_attr(miri, ignore)]
-async fn sharding_partial_decoder_retrieve_subchunk_encoded() -> TestResult {
+async fn sharding_codec_chain_async_partial_decoder() -> TestResult {
     let array = fixed_fixture();
     populate(&array).await?;
 
-    let decoder = sharding_partial_decoder(&array).await?;
-
+    let decoder = codec_chain_async_partial_decoder(&array).await?;
+    assert!(decoder.exists().await?);
+    let subchunk = decoder
+        .partial_decode(
+            &ArraySubset::new_with_ranges(&[1..2, 1..2]),
+            array.codec_options(),
+            &Resources::default(),
+        )
+        .await?
+        .into_fixed()?;
+    assert_eq!(subchunk.as_ref(), &[7]);
     assert!(
         decoder
-            .async_retrieve_subchunk_encoded(&[1, 1], array.codec_options(), &Resources::default())
-            .await?
-            .is_some()
-    );
-    assert!(
-        decoder
-            .async_retrieve_subchunk_encoded(&[3, 3], array.codec_options(), &Resources::default())
+            .partial_decode(
+                &ArraySubset::new_with_ranges(&[3..4, 3..4]),
+                array.codec_options(),
+                &Resources::default(),
+            )
             .await
             .is_err()
     );
@@ -321,16 +318,20 @@ async fn sharding_partial_decoder_retrieve_subchunk_encoded() -> TestResult {
 
 #[tokio::test]
 #[cfg_attr(miri, ignore)]
-async fn sharding_partial_decoder_retrieve_subchunk_encoded_missing() -> TestResult {
+async fn sharding_codec_chain_async_partial_decoder_missing() -> TestResult {
     let array = fixed_fixture();
 
-    let decoder = sharding_partial_decoder(&array).await?;
-    assert_eq!(
-        decoder
-            .async_retrieve_subchunk_encoded(&[0, 0], array.codec_options(), &Resources::default())
-            .await?,
-        None
-    );
+    let decoder = codec_chain_async_partial_decoder(&array).await?;
+    assert!(!decoder.exists().await?);
+    let subchunk = decoder
+        .partial_decode(
+            &ArraySubset::new_with_ranges(&[0..1, 0..1]),
+            array.codec_options(),
+            &Resources::default(),
+        )
+        .await?
+        .into_fixed()?;
+    assert_eq!(subchunk.as_ref(), &[0]);
 
     array
         .async_store_chunk(
@@ -339,13 +340,17 @@ async fn sharding_partial_decoder_retrieve_subchunk_encoded_missing() -> TestRes
             &Resources::default(),
         )
         .await?;
-    let decoder = sharding_partial_decoder(&array).await?;
-    assert_eq!(
-        decoder
-            .async_retrieve_subchunk_encoded(&[0, 1], array.codec_options(), &Resources::default())
-            .await?,
-        None
-    );
+    let decoder = codec_chain_async_partial_decoder(&array).await?;
+    assert!(decoder.exists().await?);
+    let subchunk = decoder
+        .partial_decode(
+            &ArraySubset::new_with_ranges(&[0..1, 1..2]),
+            array.codec_options(),
+            &Resources::default(),
+        )
+        .await?
+        .into_fixed()?;
+    assert_eq!(subchunk.as_ref(), &[0]);
     Ok(())
 }
 

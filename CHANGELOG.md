@@ -197,6 +197,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Avoid allocating codec representation vectors during whole-chunk decoding when the corresponding codec stages are absent
 - Avoid allocating unused codec representation vectors when computing recommended concurrency
 - Add aliases for shared codec and partial codec handles, re-exported from `zarrs::array` and available through `zarrs::array::codec::api`
+- Expose `PlannedArrayPartialDecoder::{prepare_sync, prepare_async, from_prepared}` for reusable planned reads
 - **Breaking**: `ArrayBytes` and `ArrayBytesTarget` are non-exhaustive, so downstream matches require a wildcard arm
 - The direct decoder safety contract also covers planned and prepared target writes.
 - Planned partial decoders dispatch through the decoder returned by `try_into_direct_decoder` and reuse the returned codec for checked placement on fallback.
@@ -248,6 +249,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - **Breaking**: Remove `SubchunkWriteOrder::Random`; use `SubchunkWriteOrder::Unordered` for the same behaviour
 - Expose `ShardingCodecBound` and the generic `ShardingPartialDecoder<T>` API (supporting both sync and async) for low-level encoded subchunk access (see `sharding` module docs)
   - **Breaking**: `ShardingCodec::{compact,decode_into}` move to `ShardingCodecBound`, and `ShardingCodec::decode_index` is removed
+  - Prepare synchronous shard decoders without entering the task loop for a single index read
 - Read the whole subchunks of a partial shard decode with one `partial_decode_many` request per worker, rather than a request per subchunk
 - Support efficient asynchronous partial encoding, and partial encoding with generic indexers
 - Limit partial-encode subchunk concurrency and split the concurrent target between subchunks and their inner codecs, including async partial encoding

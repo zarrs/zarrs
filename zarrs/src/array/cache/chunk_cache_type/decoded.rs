@@ -10,15 +10,17 @@ use crate::array::cache::SealedAsync;
 #[ambisync::ambisync]
 use crate::array::cache::{AsyncCachedArray, AsyncChunkCacheTraits};
 use crate::array::cache::{CachedArrayMeta, ChunkCacheType, ChunkCacheTypeDecoded, SealedSync};
+use crate::array::codec::ArrayPartialDecoderNoSubchunkingTraits;
+#[ambisync::ambisync]
+use crate::array::codec::{
+    AsyncArrayPartialDecoderDirectDecodeTraits, AsyncArrayPartialDecoderTraits,
+};
 use crate::array::{
     ArrayBytes, ArrayError, ChunkShape, ChunkShapeTraits, CodecOptions, DataType, FillValue,
     Indexer, Resources,
 };
-#[ambisync::ambisync]
-use zarrs_codec::AsyncArrayPartialDecoderTraits;
 use zarrs_codec::{
-    ArrayBytesTarget, ArrayPartialDecoderNoSubchunkingTraits, CodecError, copy_fill_value_into,
-    decode_into_array_bytes_target,
+    ArrayBytesTarget, CodecError, copy_fill_value_into, decode_into_array_bytes_target,
 };
 use zarrs_storage::StorageError;
 
@@ -67,9 +69,7 @@ impl SyncArrayPartialDecoderTraits for CachedArrayBytesPartialDecoder {
         }
     }
 
-    fn as_direct_decoder(
-        &self,
-    ) -> Option<&dyn zarrs_codec::SyncArrayPartialDecoderDirectDecodeTraits> {
+    fn as_direct_decoder(&self) -> Option<&dyn SyncArrayPartialDecoderDirectDecodeTraits> {
         Some(self)
     }
 
@@ -78,10 +78,8 @@ impl SyncArrayPartialDecoderTraits for CachedArrayBytesPartialDecoder {
     }
 }
 
-// SAFETY: The cache copies the complete selection or fill; delegated reads use checked decoder dispatch.
-unsafe impl zarrs_codec::SyncArrayPartialDecoderDirectDecodeTraits
-    for CachedArrayBytesPartialDecoder
-{
+// SAFETY: `decoded_chunk_subset_into` writes the target only with zarrs_codec helpers, which initialise every element of the target on success.
+unsafe impl SyncArrayPartialDecoderDirectDecodeTraits for CachedArrayBytesPartialDecoder {
     fn partial_decode_into_direct(
         &self,
         indexer: &dyn Indexer,
@@ -127,9 +125,7 @@ impl AsyncArrayPartialDecoderTraits for CachedArrayBytesPartialDecoder {
         SyncArrayPartialDecoderTraits::partial_decode(self, indexer, options, resources)
     }
 
-    fn as_direct_decoder(
-        &self,
-    ) -> Option<&dyn zarrs_codec::AsyncArrayPartialDecoderDirectDecodeTraits> {
+    fn as_direct_decoder(&self) -> Option<&dyn AsyncArrayPartialDecoderDirectDecodeTraits> {
         Some(self)
     }
 
@@ -138,12 +134,10 @@ impl AsyncArrayPartialDecoderTraits for CachedArrayBytesPartialDecoder {
     }
 }
 
-// SAFETY: The cache copies the complete selection or fill; delegated reads use checked decoder dispatch.
 #[cfg(feature = "async")]
 #[maybe_send_sync::async_trait]
-unsafe impl zarrs_codec::AsyncArrayPartialDecoderDirectDecodeTraits
-    for CachedArrayBytesPartialDecoder
-{
+// SAFETY: delegates to the `SyncArrayPartialDecoderDirectDecodeTraits` implementation.
+unsafe impl AsyncArrayPartialDecoderDirectDecodeTraits for CachedArrayBytesPartialDecoder {
     async fn partial_decode_into_direct(
         &self,
         indexer: &dyn Indexer,
@@ -151,7 +145,7 @@ unsafe impl zarrs_codec::AsyncArrayPartialDecoderDirectDecodeTraits
         options: &CodecOptions,
         resources: &Resources,
     ) -> Result<(), CodecError> {
-        zarrs_codec::SyncArrayPartialDecoderDirectDecodeTraits::partial_decode_into_direct(
+        SyncArrayPartialDecoderDirectDecodeTraits::partial_decode_into_direct(
             self,
             indexer,
             output_target,

@@ -1,10 +1,10 @@
 use std::sync::Arc;
 
+#[ambisync]
+use crate::array::codec::AsyncArrayPartialDecoder;
 use ambisync::ambisync;
 use inherent::inherent;
 use zarrs_codec::ArrayBytesTarget;
-#[ambisync]
-use zarrs_codec::AsyncArrayPartialDecoder;
 use zarrs_storage::Bytes;
 
 #[ambisync]
@@ -193,7 +193,7 @@ where
         },
     )
     .await?;
-    // SAFETY: the chunk overlaps cover the subset, and checked decoder dispatch or a complete copy initialises each target.
+    // SAFETY: the chunks cover the array subset, and each is decoded by `CodecChainBound`, which implements `ArrayToBytesCodecDirectDecodeTraits`, by a partial decoder through `{Sync,Async}ArrayPartialDecoderDecodeIntoExt::partial_decode_into`, or placed by zarrs_codec helpers.
     Ok(unsafe { buffers.into_array_bytes() }.into())
 }
 

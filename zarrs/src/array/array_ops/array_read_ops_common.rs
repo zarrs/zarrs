@@ -186,7 +186,7 @@ where
                 )
                 .await?;
                 drop(buffers_target);
-                // SAFETY: the chunk overlaps cover the subset, and checked decoder dispatch or a complete copy initialises each target.
+                // SAFETY: the chunks cover the array subset, and each is decoded by `CodecChainBound`, which implements `ArrayToBytesCodecDirectDecodeTraits`, by a partial decoder through `{Sync,Async}ArrayPartialDecoderDecodeIntoExt::partial_decode_into`, or placed by zarrs_codec helpers.
                 let bytes = unsafe { buffers.into_array_bytes() };
                 decode_into_array_bytes_target(array.data_type(), &bytes, output_target)?;
                 Ok(())

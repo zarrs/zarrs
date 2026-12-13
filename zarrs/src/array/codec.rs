@@ -67,6 +67,20 @@ pub use bytes_to_bytes::zlib::*;
 #[cfg(feature = "zstd")]
 pub use bytes_to_bytes::zstd::*;
 
+pub(crate) mod planned_partial_decoder;
+pub use planned_partial_decoder::PlannedArrayPartialDecoder;
+pub use zarrs_codec::{
+    ArrayPartialDecoderNoSubchunkingTraits, SyncArrayPartialDecoder,
+    SyncArrayPartialDecoderDecodeIntoExt, SyncArrayPartialDecoderDirectDecodeTraits,
+    SyncArrayPartialDecoderSubchunkingTraits, SyncArrayPartialDecoderTraits,
+    SyncArrayPartialEncoder, SyncArrayPartialEncoderTraits,
+};
+#[cfg(feature = "async")]
+pub use zarrs_codec::{
+    AsyncArrayPartialDecoder, AsyncArrayPartialDecoderDecodeIntoExt,
+    AsyncArrayPartialDecoderDirectDecodeTraits, AsyncArrayPartialDecoderSubchunkingTraits,
+    AsyncArrayPartialDecoderTraits, AsyncArrayPartialEncoder, AsyncArrayPartialEncoderTraits,
+};
 pub mod driver;
 
 #[cfg(feature = "async")]

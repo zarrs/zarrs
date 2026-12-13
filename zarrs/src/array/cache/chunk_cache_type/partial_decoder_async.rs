@@ -8,17 +8,18 @@ use crate::array::cache::{
     AsyncCachedArray, AsyncChunkCacheTraits, AsyncChunkCacheTypePartialDecoder, ChunkCacheType,
     SealedAsync,
 };
+use crate::array::codec::{
+    AsyncArrayPartialDecoderDecodeIntoExt as _, AsyncArrayPartialDecoderTraits,
+};
 use crate::array::{
     ArrayBytes, ArrayError, ArraySubset, ChunkShapeTraits, CodecOptions, Indexer, Resources,
     chunk_shape_to_array_shape,
 };
-use zarrs_codec::{
-    ArrayBytesTarget, AsyncArrayPartialDecoderDecodeIntoExt as _, AsyncArrayPartialDecoderTraits,
-};
+use zarrs_codec::ArrayBytesTarget;
 
 impl ChunkCacheType for AsyncChunkCacheTypePartialDecoder {
     fn size(&self) -> usize {
-        self.as_ref().size_held()
+        self.size_held()
     }
 }
 

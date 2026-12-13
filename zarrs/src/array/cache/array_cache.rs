@@ -16,13 +16,13 @@ use super::SealedAsync;
 use super::SealedSync;
 use super::chunk_cache_type::validate_chunk_indices;
 use crate::array::array_ops::{fill_value_bytes, subchunk_grid_at_level};
+#[ambisync::ambisync]
+use crate::array::codec::AsyncArrayPartialDecoderTraits;
 use crate::array::{
     Array, ArrayBytes, ArrayError, ArraySubset, ArraySubsetTraits, ChunkGrid, ChunkShape,
-    ChunkShapeTraits, CodecChainBound, CodecOptions, DataType, FillValue, Indexer,
+    ChunkShapeTraits, CodecChainBound, CodecOptions, DataType, FillValue, Indexer, Resources,
 };
-#[ambisync::ambisync]
-use zarrs_codec::AsyncArrayPartialDecoderTraits;
-use zarrs_codec::{ArrayBytesTarget, Resources, decode_into_array_bytes_target};
+use zarrs_codec::{ArrayBytesTarget, decode_into_array_bytes_target};
 #[ambisync::ambisync]
 use zarrs_storage::AsyncReadableStorageTraits;
 use zarrs_storage::{Bytes, MaybeSend, MaybeSync};

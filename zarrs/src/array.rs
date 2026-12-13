@@ -38,6 +38,7 @@ pub mod cache;
 pub mod chunk_grid;
 pub mod chunk_key_encoding;
 pub mod codec;
+pub use codec::PlannedArrayPartialDecoder;
 pub mod concurrency;
 pub mod data_type;
 pub mod storage_transformer;

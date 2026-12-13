@@ -1,6 +1,4 @@
 use std::sync::Arc;
-#[cfg(feature = "async")]
-use zarrs_codec::SyncArrayPartialDecoderDecodeIntoExt as _;
 
 use super::CachedArrayMeta;
 #[ambisync::ambisync]
@@ -208,75 +206,5 @@ where
                 resources,
             )
             .await
-    }
-}
-
-/// Expose an in-memory synchronous partial decoder as an asynchronous partial decoder.
-///
-/// The wrapped decoder must not perform storage operations (i.e. it must be backed by
-/// in-memory chunk data), since its methods are called directly from an asynchronous context.
-#[cfg(feature = "async")]
-pub(super) struct SyncPartialDecoderAsAsync(Arc<dyn zarrs_codec::SyncArrayPartialDecoderTraits>);
-
-#[cfg(feature = "async")]
-#[maybe_send_sync::async_trait]
-impl zarrs_codec::AsyncArrayPartialDecoderSubchunkingTraits for SyncPartialDecoderAsAsync {
-    async fn local_subchunk_grids(
-        &self,
-        options: &CodecOptions,
-        resources: &Resources,
-    ) -> Result<Vec<Option<zarrs_chunk_grid::ChunkGrid>>, CodecError> {
-        self.0.local_subchunk_grids(options, resources)
-    }
-}
-
-#[cfg(feature = "async")]
-#[maybe_send_sync::async_trait]
-impl zarrs_codec::AsyncArrayPartialDecoderTraits for SyncPartialDecoderAsAsync {
-    fn data_type(&self) -> &zarrs_data_type::DataType {
-        self.0.data_type()
-    }
-
-    async fn exists(&self) -> Result<bool, StorageError> {
-        self.0.exists()
-    }
-
-    fn size_held(&self) -> usize {
-        self.0.size_held()
-    }
-
-    async fn partial_decode<'a>(
-        &'a self,
-        indexer: &dyn crate::array::Indexer,
-        options: &CodecOptions,
-        resources: &Resources,
-    ) -> Result<ArrayBytes<'a>, CodecError> {
-        self.0.partial_decode(indexer, options, resources)
-    }
-
-    fn as_direct_decoder(
-        &self,
-    ) -> Option<&dyn zarrs_codec::AsyncArrayPartialDecoderDirectDecodeTraits> {
-        Some(self)
-    }
-
-    fn supports_partial_decode(&self) -> bool {
-        self.0.supports_partial_decode()
-    }
-}
-
-// SAFETY: The synchronous decoder fills the complete target through checked dispatch.
-#[cfg(feature = "async")]
-#[maybe_send_sync::async_trait]
-unsafe impl zarrs_codec::AsyncArrayPartialDecoderDirectDecodeTraits for SyncPartialDecoderAsAsync {
-    async fn partial_decode_into_direct(
-        &self,
-        indexer: &dyn crate::array::Indexer,
-        output_target: &mut zarrs_codec::ArrayBytesTarget<'_>,
-        options: &CodecOptions,
-        resources: &Resources,
-    ) -> Result<(), CodecError> {
-        self.0
-            .partial_decode_into(indexer, output_target, options, resources)
     }
 }

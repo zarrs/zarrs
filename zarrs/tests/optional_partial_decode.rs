@@ -2,9 +2,11 @@
 
 use std::sync::{Arc, Mutex};
 
+#[cfg(feature = "zstd")]
+use zarrs::array::codec::ZstdCodec;
 use zarrs::array::codec::array_to_bytes::optional::OptionalCodec;
-use zarrs::array::codec::{BytesCodec, CodecChain, PackBitsCodec};
-use zarrs::array::{ArrayBuilder, ArraySubset, FillValue, Resources, data_type};
+use zarrs::array::codec::{BytesCodec, CodecChain, PackBitsCodec, ShardingCodecBuilder};
+use zarrs::array::{ArrayBuilder, ArraySubset, CodecOptions, FillValue, Resources, data_type};
 use zarrs::storage::byte_range::{ByteRange, ByteRangeIterator};
 use zarrs::storage::store::MemoryStore;
 #[cfg(feature = "async")]
@@ -218,37 +220,12 @@ fn all_null_subset_skips_data_io_and_sparse_subset_reads_only_needed_bytes() {
     let mask_len = u64::from_le_bytes(stored[0..8].try_into().unwrap());
     let data_offset = 16 + mask_len;
 
-    let planned = |indexer: &dyn zarrs_chunk_grid::Indexer| -> Vec<Option<u32>> {
-        use zarrs::array::ElementOwned;
-        use zarrs_codec::ArrayToBytesCodecTraits;
-        use zarrs_codec::plan::{ByteSource, DecodeRequest, PlanIndexer, TaskTarget, TaskValue};
-        let task = array
-            .codecs_bound()
-            .plan_decode(
-                ByteSource::external(),
-                &[std::num::NonZeroU64::new(16).unwrap(); 2],
-                DecodeRequest {
-                    indexer: PlanIndexer::Borrowed(indexer),
-                    target: TaskTarget::Value,
-                },
-                array.codec_options(),
-            )
-            .unwrap();
-        let TaskValue::Array(bytes) = zarrs::array::codec::driver::drive(
-            task,
-            &(store.clone(), key.clone()),
-            array.codec_options(),
-            &resources,
-        )
-        .unwrap() else {
-            panic!("expected decoded array")
-        };
-        Option::<u32>::from_array_bytes(&data_type::uint32().to_optional(), bytes).unwrap()
-    };
     // 1. All-null subset: single request reading only [0..16 + mask_len], zero data I/O.
     store.clear_reads();
     let null_subset = ArraySubset::new_with_ranges(&[0..8, 0..16]);
-    let decoded_null: Vec<Option<u32>> = planned(&null_subset);
+    let decoded_null: Vec<Option<u32>> = array
+        .retrieve_array_subset(&null_subset, &resources)
+        .unwrap();
     assert_eq!(decoded_null, vec![None; 128]);
     let reads = store.take_reads();
     assert_eq!(reads.len(), 1, "expected 1 header+mask read, got {reads:?}");
@@ -260,7 +237,9 @@ fn all_null_subset_skips_data_io_and_sparse_subset_reads_only_needed_bytes() {
     // 2. Partial valid subset: reads header+mask plus ONLY the sparse bytes for the requested rows.
     store.clear_reads();
     let sparse_subset = ArraySubset::new_with_ranges(&[12..14, 4..8]);
-    let decoded_sparse: Vec<Option<u32>> = planned(&sparse_subset);
+    let decoded_sparse: Vec<Option<u32>> = array
+        .retrieve_array_subset(&sparse_subset, &resources)
+        .unwrap();
     let mut expected_sparse = Vec::new();
     for r in 12..14 {
         for c in 4..8 {
@@ -288,12 +267,341 @@ fn all_null_subset_skips_data_io_and_sparse_subset_reads_only_needed_bytes() {
         vec![12, 6],
         vec![8, 2],
     ];
-    let decoded_coords: Vec<Option<u32>> = planned(&coords);
+    let decoded_coords: Vec<Option<u32>> = array
+        .retrieve_partial_chunk(&[0, 0], &coords, &resources)
+        .unwrap();
     let expected_coords: Vec<Option<u32>> = coords
         .iter()
         .map(|xy| data[(xy[0] * 16 + xy[1]) as usize])
         .collect();
     assert_eq!(decoded_coords, expected_coords);
+}
+
+#[cfg(feature = "zstd")]
+#[test]
+fn compressed_mask_reads_header_then_mask_and_skips_data_when_null() {
+    let store = Arc::new(RecordingStore::new());
+    let mask_codecs = Arc::new(CodecChain::new(
+        vec![],
+        Arc::new(PackBitsCodec::default()),
+        vec![Arc::new(ZstdCodec::new(0, false))],
+    ));
+    let data_codecs = Arc::new(CodecChain::new(
+        vec![],
+        Arc::new(BytesCodec::little()),
+        vec![],
+    ));
+    let array = ArrayBuilder::new(
+        vec![16, 16],
+        vec![16, 16],
+        data_type::uint32().to_optional(),
+        FillValue::new_optional_null(),
+    )
+    .array_to_bytes_codec(Arc::new(OptionalCodec::new(mask_codecs, data_codecs)))
+    .build(store.clone(), "/")
+    .unwrap();
+
+    let mut data: Vec<Option<u32>> = vec![None; 256];
+    for (i, slot) in data.iter_mut().enumerate().skip(128) {
+        *slot = Some(i as u32 + 10);
+    }
+    let resources = Resources::default();
+    array.store_chunk(&[0, 0], &data, &resources).unwrap();
+
+    let key = array.chunk_key(&[0, 0]).unwrap();
+    let stored = SyncReadableStorageTraits::get(store.inner.as_ref(), &key)
+        .unwrap()
+        .unwrap();
+    let total_len = stored.len() as u64;
+    let mask_len = u64::from_le_bytes(stored[0..8].try_into().unwrap());
+    let data_offset = 16 + mask_len;
+
+    // All-null subset: 2 reads (16B header + mask_len), zero data I/O.
+    store.clear_reads();
+    let null_subset = ArraySubset::new_with_ranges(&[0..8, 0..16]);
+    let decoded: Vec<Option<u32>> = array
+        .retrieve_array_subset(&null_subset, &resources)
+        .unwrap();
+    assert_eq!(decoded, vec![None; 128]);
+    let reads = store.take_reads();
+    assert_eq!(reads.len(), 2, "expected header + mask reads: {reads:?}");
+    assert!(max_range_end(&reads, total_len) <= data_offset);
+
+    // Valid subset: 3 reads (16B header + mask_len + sparse range).
+    store.clear_reads();
+    let valid_subset = ArraySubset::new_with_ranges(&[10..11, 2..6]);
+    let decoded: Vec<Option<u32>> = array
+        .retrieve_array_subset(&valid_subset, &resources)
+        .unwrap();
+    let expected: Vec<Option<u32>> = (2..6).map(|c| data[10 * 16 + c]).collect();
+    assert_eq!(decoded, expected);
+    let reads = store.take_reads();
+    assert_eq!(
+        reads.len(),
+        3,
+        "expected header + mask + data reads: {reads:?}"
+    );
+    assert_eq!(total_range_bytes(&reads, total_len), data_offset + 16);
+}
+
+#[test]
+fn prepared_partial_decoder_caches_mask_and_skips_data_io_on_null_queries() {
+    let store = Arc::new(RecordingStore::new());
+    let mask_codecs = Arc::new(CodecChain::new(
+        vec![],
+        Arc::new(PackBitsCodec::default()),
+        vec![],
+    ));
+    let data_codecs = Arc::new(CodecChain::new(
+        vec![],
+        Arc::new(BytesCodec::little()),
+        vec![],
+    ));
+    let array = ArrayBuilder::new(
+        vec![16, 16],
+        vec![16, 16],
+        data_type::uint32().to_optional(),
+        FillValue::new_optional_null(),
+    )
+    .array_to_bytes_codec(Arc::new(OptionalCodec::new(mask_codecs, data_codecs)))
+    .build(store.clone(), "/")
+    .unwrap();
+
+    let mut data: Vec<Option<u32>> = vec![None; 256];
+    for r in 8..16 {
+        for c in 0..16 {
+            data[r * 16 + c] = Some((r * 16 + c) as u32);
+        }
+    }
+    let resources = Resources::default();
+    array.store_chunk(&[0, 0], &data, &resources).unwrap();
+
+    let key = array.chunk_key(&[0, 0]).unwrap();
+    let stored = SyncReadableStorageTraits::get(store.inner.as_ref(), &key)
+        .unwrap()
+        .unwrap();
+    let total_len = stored.len() as u64;
+    let mask_len = u64::from_le_bytes(stored[0..8].try_into().unwrap());
+    let data_offset = 16 + mask_len;
+
+    // Opening the partial decoder reads ONLY header + mask once (0 data bytes).
+    store.clear_reads();
+    let decoder = array.partial_decoder(&[0, 0], &resources).unwrap();
+    assert!(decoder.exists().unwrap());
+    // 256-byte mask + 4 cached 64-byte block prefix u64 entries.
+    assert_eq!(decoder.size_held(), 256 + (256 / 64) * size_of::<u64>());
+    let prep_reads = store.take_reads();
+    assert_eq!(prep_reads.len(), 1);
+    assert!(max_range_end(&prep_reads, total_len) <= data_offset);
+
+    // Null query issues ZERO storage reads!
+    let null_bytes = decoder
+        .partial_decode(
+            &ArraySubset::new_with_ranges(&[0..4, 0..8]),
+            &CodecOptions::default(),
+            &resources,
+        )
+        .unwrap();
+    let null_opt = null_bytes.into_optional().unwrap();
+    assert!(null_opt.mask().iter().all(|&m| m == 0));
+    assert!(store.take_reads().is_empty());
+
+    // Valid query reads ONLY the 4 requested u32 values (16 bytes) without re-reading header/mask!
+    let valid_bytes = decoder
+        .partial_decode(
+            &ArraySubset::new_with_ranges(&[10..11, 0..4]),
+            &CodecOptions::default(),
+            &resources,
+        )
+        .unwrap();
+    let reads = store.take_reads();
+    assert_eq!(reads.len(), 1);
+    assert_eq!(total_range_bytes(&reads, total_len), 16);
+    let (inner_data, inner_mask) = valid_bytes.into_optional().unwrap().into_parts();
+    assert_eq!(inner_mask.as_ref(), &[1, 1, 1, 1]);
+    let fixed = inner_data.into_fixed().unwrap();
+    let values: &[u32] = bytemuck::cast_slice(&fixed);
+    assert_eq!(values, &[160, 161, 162, 163]);
+}
+
+#[test]
+fn nested_optional_and_sharded_optional_partial_decode() {
+    let resources = Resources::default();
+
+    // 1. Nested optional<optional<u32>>: outer null, inner null, and present values.
+    let store = Arc::new(RecordingStore::new());
+    let array = ArrayBuilder::new(
+        vec![8, 8],
+        vec![8, 8],
+        data_type::uint32().to_optional().to_optional(),
+        FillValue::new_optional_null(),
+    )
+    .build(store.clone(), "/")
+    .unwrap();
+
+    let data: Vec<Option<Option<u32>>> = (0..64)
+        .map(|i| match i % 4 {
+            0 => None,
+            1 => Some(None),
+            _ => Some(Some(i as u32 * 5)),
+        })
+        .collect();
+    array.store_chunk(&[0, 0], &data, &resources).unwrap();
+
+    let subset = ArraySubset::new_with_ranges(&[2..6, 1..5]);
+    let decoded: Vec<Option<Option<u32>>> =
+        array.retrieve_array_subset(&subset, &resources).unwrap();
+    let mut expected = Vec::new();
+    for r in 2..6 {
+        for c in 1..5 {
+            expected.push(data[r * 8 + c]);
+        }
+    }
+    assert_eq!(decoded, expected);
+
+    // 2. Sharded optional<u32>: partial read straddling subchunks.
+    let shard_store = Arc::new(RecordingStore::new());
+    let opt_dt = data_type::uint32().to_optional();
+    let sharding = ShardingCodecBuilder::new(
+        vec![
+            std::num::NonZeroU64::new(4).unwrap(),
+            std::num::NonZeroU64::new(4).unwrap(),
+        ],
+        &opt_dt,
+    );
+    let sharded = ArrayBuilder::new(
+        vec![8, 8],
+        vec![8, 8],
+        opt_dt,
+        FillValue::new_optional_null(),
+    )
+    .array_to_bytes_codec(Arc::new(sharding.build()))
+    .build(shard_store.clone(), "/")
+    .unwrap();
+
+    let sdata: Vec<Option<u32>> = (0..64)
+        .map(|i| if i < 32 { None } else { Some(i as u32 + 1) })
+        .collect();
+    sharded.store_chunk(&[0, 0], &sdata, &resources).unwrap();
+
+    let sub = ArraySubset::new_with_ranges(&[2..6, 2..6]);
+    let decoded: Vec<Option<u32>> = sharded.retrieve_array_subset(&sub, &resources).unwrap();
+    let mut expected = Vec::new();
+    for r in 2..6 {
+        for c in 2..6 {
+            expected.push(sdata[r * 8 + c]);
+        }
+    }
+    assert_eq!(decoded, expected);
+}
+
+#[cfg(feature = "async")]
+#[tokio::test]
+async fn async_optional_partial_decode_skips_data_io_on_null_subset() {
+    let store = Arc::new(RecordingStore::new());
+    let mask_codecs = Arc::new(CodecChain::new(
+        vec![],
+        Arc::new(PackBitsCodec::default()),
+        vec![],
+    ));
+    let data_codecs = Arc::new(CodecChain::new(
+        vec![],
+        Arc::new(BytesCodec::little()),
+        vec![],
+    ));
+    let array = ArrayBuilder::new(
+        vec![16, 16],
+        vec![16, 16],
+        data_type::uint32().to_optional(),
+        FillValue::new_optional_null(),
+    )
+    .array_to_bytes_codec(Arc::new(OptionalCodec::new(mask_codecs, data_codecs)))
+    .build(store.clone(), "/")
+    .unwrap();
+
+    let mut data: Vec<Option<u32>> = vec![None; 256];
+    for r in 8..16 {
+        for c in 0..16 {
+            data[r * 16 + c] = Some((r * 16 + c + 1) as u32);
+        }
+    }
+    let resources = Resources::default();
+    array
+        .async_store_chunk(&[0, 0], &data, &resources)
+        .await
+        .unwrap();
+
+    let key = array.chunk_key(&[0, 0]).unwrap();
+    let stored = SyncReadableStorageTraits::get(store.inner.as_ref(), &key)
+        .unwrap()
+        .unwrap();
+    let total_len = stored.len() as u64;
+    let mask_len = u64::from_le_bytes(stored[0..8].try_into().unwrap());
+    let data_offset = 16 + mask_len;
+
+    store.clear_reads();
+    let decoded_null: Vec<Option<u32>> = array
+        .async_retrieve_array_subset(&ArraySubset::new_with_ranges(&[0..8, 0..16]), &resources)
+        .await
+        .unwrap();
+    assert_eq!(decoded_null, vec![None; 128]);
+    let reads = store.take_reads();
+    assert_eq!(reads.len(), 1);
+    assert!(max_range_end(&reads, total_len) <= data_offset);
+
+    store.clear_reads();
+    let decoded_valid: Vec<Option<u32>> = array
+        .async_retrieve_array_subset(&ArraySubset::new_with_ranges(&[10..11, 4..8]), &resources)
+        .await
+        .unwrap();
+    let expected: Vec<Option<u32>> = (4..8).map(|c| data[10 * 16 + c]).collect();
+    assert_eq!(decoded_valid, expected);
+    let reads = store.take_reads();
+    assert_eq!(reads.len(), 2);
+    assert_eq!(total_range_bytes(&reads, total_len), data_offset + 16);
+}
+
+#[test]
+fn corrupt_optional_header_is_rejected_on_partial_decode() {
+    let store = Arc::new(RecordingStore::new());
+    let mask_codecs = Arc::new(CodecChain::new(
+        vec![],
+        Arc::new(PackBitsCodec::default()),
+        vec![],
+    ));
+    let data_codecs = Arc::new(CodecChain::new(
+        vec![],
+        Arc::new(BytesCodec::little()),
+        vec![],
+    ));
+    let array = ArrayBuilder::new(
+        vec![8, 8],
+        vec![8, 8],
+        data_type::uint32().to_optional(),
+        FillValue::new_optional_null(),
+    )
+    .array_to_bytes_codec(Arc::new(OptionalCodec::new(mask_codecs, data_codecs)))
+    .build(store.clone(), "/")
+    .unwrap();
+
+    let data: Vec<Option<u32>> = (0..64).map(|i| Some(i as u32)).collect();
+    let resources = Resources::default();
+    array.store_chunk(&[0, 0], &data, &resources).unwrap();
+
+    // Corrupt `data_len` in the header so 16 + mask_len + data_len != total_len.
+    let key = array.chunk_key(&[0, 0]).unwrap();
+    let mut raw = SyncReadableStorageTraits::get(store.inner.as_ref(), &key)
+        .unwrap()
+        .unwrap()
+        .to_vec();
+    raw[8..16].copy_from_slice(&999_999u64.to_le_bytes());
+    SyncWritableStorageTraits::set(store.inner.as_ref(), &key, raw.into()).unwrap();
+
+    let err = array.retrieve_array_subset::<Vec<Option<u32>>>(
+        &ArraySubset::new_with_ranges(&[0..2, 0..2]),
+        &resources,
+    );
+    assert!(err.is_err());
 }
 
 #[test]
