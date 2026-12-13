@@ -198,6 +198,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Avoid allocating unused codec representation vectors when computing recommended concurrency
 - Add aliases for shared codec and partial codec handles, re-exported from `zarrs::array` and available through `zarrs::array::codec::api`
 - Add `CodecChainBound::new`, and expose `PlannedArrayPartialDecoder::{prepare_sync, prepare_async, from_prepared}`, `SyncPlannedArrayPartialEncoder::new`, and `AsyncPlannedArrayPartialEncoder::new`
+- **Breaking**: Decouple `zarrs_codec` from `zarrs_storage`, `async`/`futures`, and direct `rayon` dependencies (`zarrs_codec` now depends directly on `zarrs_byte_range`, `cowbytes`, and `maybe_send_sync`, drops its `async` feature, and re-exports `zarrs_codec::byte_range`)
+- **Breaking**: Move `Resources` from `zarrs_codec` into `zarrs` (exported at `zarrs::Resources` and `zarrs::array::Resources`, defaulting to Rayon's thread count or `1` on `wasm32`) and default `zarrs_codec::ComputeResources` to `std::thread::available_parallelism()`
 - **Breaking**: Separate storage errors from codec errors and expose the sans-I/O task drivers
   - Add `CodecIoError` (re-exported from `zarrs::array` and `zarrs::array::codec`, convertible into `ArrayError`) and remove `CodecError::StorageError`
   - `{Sync,Async}BytesPartial{Decoder,Encoder}Traits` return `StorageError` directly; `{Sync,Async}ArrayPartial{Decoder,Encoder}Traits`, `{Sync,Async}ArrayPartialDecoderSubchunkingTraits`, and `PlannedArrayPartialDecoder` / `{Sync,Async}PlannedArrayPartialEncoder` return `CodecIoError`

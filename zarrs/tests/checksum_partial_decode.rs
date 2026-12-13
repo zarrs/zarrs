@@ -18,7 +18,7 @@ use zarrs::array::codec::bytes_to_bytes::fletcher32::Fletcher32Codec;
 use zarrs::array::codec::{BytesCodec, CodecIoError};
 use zarrs::array::{
     Array, ArrayBuilder, ArrayBytesFixedDisjointView, ArrayBytesTarget, ArrayCached, ArrayError,
-    ArraySubset, BytesToBytesCodec, CodecChain, FillValue, PlannedArrayPartialDecoder,
+    ArraySubset, BytesToBytesCodec, CodecChain, FillValue, PlannedArrayPartialDecoder, Resources,
     UnboundArrayToArrayCodec, UnboundArrayToBytesCodec, data_type,
 };
 #[ambisync]
@@ -26,7 +26,7 @@ use zarrs::array::{AsyncArrayPartialDecoder, AsyncArrayPartialDecoderDecodeIntoE
 use zarrs_codec::plan::ByteSource;
 use zarrs_codec::{
     BytesToBytesCodecTraits, CodecError, CodecOptions, CodecSpecificOptions, ComputeResources,
-    CowBytes, Resources, SourceStep, ValidateChecksums,
+    CowBytes, SourceStep, ValidateChecksums,
 };
 use zarrs_metadata_ext::codec::packbits::PackBitsPaddingEncoding;
 use zarrs_storage::byte_range::ByteRange;

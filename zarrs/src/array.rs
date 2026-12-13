@@ -31,6 +31,7 @@ mod element_layout;
 mod element_order;
 mod from_array_bytes;
 mod into_array_bytes;
+mod resources;
 mod tensor;
 
 pub mod builder;
@@ -124,11 +125,11 @@ pub use self::element::{Element, ElementError, ElementOwned};
 pub use self::element_order::ElementOrder;
 pub use self::from_array_bytes::FromArrayBytes;
 pub use self::into_array_bytes::IntoArrayBytes;
+pub use self::resources::Resources;
 pub use self::storage_transformer::{
     StorageTransformerChain, StorageTransformerCreateError, StorageTransformerTraits,
 };
 pub use self::tensor::{Tensor, TensorError};
-pub use zarrs_codec::Resources;
 
 /// Convert a [`ChunkShape`] reference to an [`ArrayShape`].
 #[must_use]
