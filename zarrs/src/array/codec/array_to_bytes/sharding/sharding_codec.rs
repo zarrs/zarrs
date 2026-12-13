@@ -14,7 +14,7 @@ use zarrs_chunk_grid::{ChunkGridCreateError, ChunkGridTraits};
 
 use super::sharding_partial_decoder_sync::ShardingPartialDecoder;
 use super::{
-    CodecChain, RequireDivisibleSubchunks, ShardingCodecConfiguration,
+    CodecChain, RequireDivisibleSubchunks, ShardIndexLayout, ShardingCodecConfiguration,
     ShardingCodecConfigurationV1, ShardingCodecOptions, ShardingIndexLocation, SubchunkWriteOrder,
     calculate_chunks_per_shard, compute_index_encoded_size, decode_shard_index,
     sharding_index_shape, sharding_partial_encoder, subchunk_grid,
@@ -31,13 +31,14 @@ use crate::array::{
     CodecChainBound, CowBytes, DataType, FillValue, transmute_to_bytes_vec, unravel_index,
 };
 use zarrs_codec::{
-    ArrayBytesTarget, ArrayCodecTraits, ArrayToBytesCodecDecodeIntoExt as _,
-    ArrayToBytesCodecSubchunkingTraits, ArrayToBytesCodecTraits, BytesDecodeInput,
-    ChunkGridDecoded, ChunkGridDecodedRef, CodecCreateError, CodecError, CodecMetadataOptions,
-    CodecOptions, CodecSpecificOptions, CodecTraits, ComputeResources, PartialDecoderCapability,
-    PartialEncoderCapability, RecommendedConcurrency, Resources, SyncArrayPartialDecoderTraits,
-    SyncArrayPartialEncoderTraits, SyncBytesPartialDecoderTraits, SyncBytesPartialEncoderTraits,
-    UnboundArrayToBytesCodecTraits, copy_fill_value_into, decode_into_array_bytes_target,
+    ArrayBytesTarget, ArrayCodecTraits, ArrayToBytesCodec, ArrayToBytesCodecDecodeIntoExt as _,
+    ArrayToBytesCodecDirectDecoder, ArrayToBytesCodecSubchunkingTraits, ArrayToBytesCodecTraits,
+    BytesDecodeInput, ChunkGridDecoded, ChunkGridDecodedRef, CodecCreateError, CodecError,
+    CodecMetadataOptions, CodecOptions, CodecSpecificOptions, CodecTraits, ComputeResources,
+    PartialDecoderCapability, PartialEncoderCapability, RecommendedConcurrency, Resources,
+    SyncArrayPartialDecoderTraits, SyncArrayPartialEncoderTraits, SyncBytesPartialDecoderTraits,
+    SyncBytesPartialEncoderTraits, UnboundArrayToBytesCodecTraits, copy_fill_value_into,
+    decode_into_array_bytes_target,
 };
 #[cfg(feature = "async")]
 use zarrs_codec::{
@@ -526,7 +527,7 @@ impl ArrayToBytesCodecTraits for ShardingCodecBound {
 
         let shard_index = self.decode_index(
             &encoded_shard,
-            chunks_per_shard.as_slice(),
+            &self.index_layout_from_chunks(&chunks_per_shard)?,
             options,
             resources,
         )?;
@@ -579,8 +580,12 @@ impl ArrayToBytesCodecTraits for ShardingCodecBound {
         let chunks_per_shard = calculate_chunks_per_shard(shape, self.subchunk_shape.as_slice())?;
 
         // Decode the shard index
-        let shard_index =
-            self.decode_index(&bytes, chunks_per_shard.as_slice(), options, resources)?;
+        let shard_index = self.decode_index(
+            &bytes,
+            &self.index_layout_from_chunks(&chunks_per_shard)?,
+            options,
+            resources,
+        )?;
 
         // Sum the sizes of the encoded subchunks
         let mut data_size = 0usize;
@@ -631,8 +636,37 @@ impl ArrayToBytesCodecTraits for ShardingCodecBound {
         Some(self)
     }
 
+    fn try_into_direct_decoder(
+        self: Arc<Self>,
+    ) -> Result<ArrayToBytesCodecDirectDecoder, ArrayToBytesCodec> {
+        Ok(self)
+    }
+
     fn as_subchunking(&self) -> Option<&dyn ArrayToBytesCodecSubchunkingTraits> {
         Some(self)
+    }
+
+    fn plan_decode<'a>(
+        self: Arc<Self>,
+        source: zarrs_codec::plan::ByteSource<'a>,
+        shape: &[NonZeroU64],
+        request: zarrs_codec::plan::DecodeRequest<'a>,
+        options: &CodecOptions,
+    ) -> Result<zarrs_codec::plan::Task<'a>, CodecError> {
+        self.plan_decode_shard(source, shape, request, options)
+    }
+
+    fn prepare_decode(
+        self: Arc<Self>,
+        source: zarrs_codec::plan::ByteSource<'static>,
+        shape: &[NonZeroU64],
+        options: &CodecOptions,
+    ) -> Result<zarrs_codec::plan::PrepareDecode, CodecError> {
+        self.prepare_decode_shard(source, shape, options)
+    }
+
+    fn supports_partial_decode(&self) -> bool {
+        true
     }
 
     fn partial_decoder(
@@ -754,7 +788,7 @@ unsafe impl zarrs_codec::ArrayToBytesCodecDirectDecodeTraits for ShardingCodecBo
 
             let shard_index = codec.decode_index(
                 encoded_shard,
-                chunks_per_shard.as_slice(),
+                &codec.index_layout_from_chunks(&chunks_per_shard)?,
                 &options,
                 resources,
             )?;
@@ -1272,17 +1306,15 @@ impl ShardingCodecBound {
     ///
     /// # Panics
     /// Panics if the encoded index size or the encoded shard minus its index length exceeds [`usize::MAX`].
-    pub(crate) fn decode_index(
+    pub(super) fn decode_index(
         &self,
         encoded_shard: &[u8],
-        chunks_per_shard: &[NonZeroU64],
+        layout: &ShardIndexLayout,
         options: &CodecOptions,
         resources: &ComputeResources,
     ) -> Result<super::ShardIndex, CodecError> {
-        // Get index array representation and encoded size
-        let index_shape = sharding_index_shape(chunks_per_shard);
-        let index_encoded_size =
-            compute_index_encoded_size(self.index_codecs.as_ref(), &index_shape)?;
+        let index_shape = &layout.shape;
+        let index_encoded_size = layout.encoded_size;
 
         // Get encoded shard index
         if (encoded_shard.len() as u64) < index_encoded_size {
@@ -1306,7 +1338,7 @@ impl ShardingCodecBound {
         // Decode the shard index
         let entries = decode_shard_index(
             encoded_shard_index,
-            &index_shape,
+            index_shape,
             self.index_codecs.as_ref(),
             self.index_location,
             options,

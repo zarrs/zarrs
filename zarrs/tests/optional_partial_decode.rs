@@ -295,3 +295,50 @@ fn all_null_subset_skips_data_io_and_sparse_subset_reads_only_needed_bytes() {
         .collect();
     assert_eq!(decoded_coords, expected_coords);
 }
+
+#[test]
+fn whole_subchunks_share_a_storage_request() {
+    use zarrs_codec::ArrayToBytesCodecTraits;
+    use zarrs_codec::plan::{ByteSource, DecodeRequest, PlanIndexer, TaskTarget, TaskValue};
+    let store = Arc::new(RecordingStore::new());
+    let data_type = data_type::uint8();
+    let codec = zarrs::array::codec::ShardingCodecBuilder::new(
+        vec![std::num::NonZeroU64::new(2).unwrap()],
+        &data_type,
+    )
+    .build_arc();
+    let array = ArrayBuilder::new([8], [8], data_type, 0u8)
+        .array_to_bytes_codec(codec)
+        .bytes_to_bytes_codecs(vec![])
+        .build(store.clone(), "/")
+        .unwrap();
+    let resources = Resources::default().with_compute_target(1);
+    array
+        .store_chunk(&[0], &[1u8, 2, 3, 4, 5, 6, 7, 8], &resources)
+        .unwrap();
+    store.clear_reads();
+    let task = array
+        .codecs_bound()
+        .plan_decode(
+            ByteSource::external(),
+            &[std::num::NonZeroU64::new(8).unwrap()],
+            DecodeRequest {
+                indexer: PlanIndexer::Subset(ArraySubset::new_with_ranges(&[2..8])),
+                target: TaskTarget::Value,
+            },
+            array.codec_options(),
+        )
+        .unwrap();
+    let TaskValue::Array(bytes) = zarrs::array::codec::driver::drive(
+        task,
+        &(store.clone(), array.chunk_key(&[0]).unwrap()),
+        array.codec_options(),
+        &resources,
+    )
+    .unwrap() else {
+        panic!("expected decoded values")
+    };
+    assert_eq!(bytes.into_fixed().unwrap().as_ref(), &[3, 4, 5, 6, 7, 8]);
+    let reads = store.take_reads();
+    assert_eq!(reads.iter().map(Vec::len).collect::<Vec<_>>(), [1, 3]);
+}

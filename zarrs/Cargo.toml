@@ -266,6 +266,10 @@ name = "local_subchunk_grid"
 required-features = ["transpose"]
 
 [[test]]
+name = "missing_shard_grids"
+required-features = ["transpose"]
+
+[[test]]
 name = "optional_codec"
 required-features = ["ndarray"]
 
