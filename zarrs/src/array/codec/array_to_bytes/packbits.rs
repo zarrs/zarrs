@@ -39,7 +39,7 @@ use std::mem::MaybeUninit;
 use std::sync::Arc;
 
 pub use packbits_codec::PackBitsCodec;
-pub(crate) use packbits_codec::PackBitsCodecBound;
+pub(crate) use packbits_codec::{PackBitsCodecBound, PackedRanges};
 use zarrs_metadata::Endianness;
 use zarrs_metadata::v3::MetadataV3;
 
