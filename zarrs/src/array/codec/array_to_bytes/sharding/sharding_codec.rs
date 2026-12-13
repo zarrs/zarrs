@@ -1,3 +1,4 @@
+use crate::array::transmute_to_bytes;
 use std::num::NonZeroU64;
 use std::ops::IndexMut;
 use std::sync::Arc;
@@ -49,7 +50,7 @@ use zarrs_metadata::Configuration;
 use zarrs_plugin::{ExtensionAliasesV3, ZarrVersion};
 
 /// Return the linearised (lexicographic) subchunk indices in the requested write order.
-fn subchunk_order_iterator(
+pub(super) fn subchunk_order_iterator(
     subchunks_write_order: SubchunkWriteOrder,
     n_chunks: usize,
     subchunk_grid: &RegularBoundedChunkGrid,
@@ -79,7 +80,7 @@ fn subchunk_order_iterator(
 }
 
 /// Compare two indices in Morton (Z) order, first axis most significant: <https://en.wikipedia.org/wiki/Z-order_curve#Efficiently_building_quadtrees_and_octrees>
-fn morton_cmp(a: &[u64], b: &[u64]) -> std::cmp::Ordering {
+pub(super) fn morton_cmp(a: &[u64], b: &[u64]) -> std::cmp::Ordering {
     // `x < y && x < x ^ y` iff the highest set bit of `x` is below that of `y`.
     let less_msb = |x: u64, y: u64| x < y && x < (x ^ y);
     let mut dim = 0;
@@ -665,7 +666,20 @@ impl ArrayToBytesCodecTraits for ShardingCodecBound {
         self.prepare_decode_shard(source, shape, options)
     }
 
+    fn plan_partial_encode<'a>(
+        self: Arc<Self>,
+        source: zarrs_codec::plan::ByteSource<'a>,
+        shape: &[NonZeroU64],
+        request: zarrs_codec::plan::PartialEncodeRequest<'a>,
+        options: &CodecOptions,
+    ) -> Result<zarrs_codec::plan::Task<'a>, CodecError> {
+        self.plan_partial_encode_shard(source, shape, request, options)
+    }
     fn supports_partial_decode(&self) -> bool {
+        true
+    }
+
+    fn supports_partial_encode(&self) -> bool {
         true
     }
 
@@ -946,6 +960,21 @@ impl ShardingCodecBound {
             options,
             resources,
         )?;
+        Ok(encoded.into_static())
+    }
+
+    /// Encode a borrowed shard index slice into its byte representation.
+    pub(super) fn encode_shard_index_slice(
+        &self,
+        shard_index: &[u64],
+        index_shape: &[NonZeroU64],
+        options: &CodecOptions,
+        resources: &ComputeResources,
+    ) -> Result<CowBytes<'static>, CodecError> {
+        let shard_index_bytes: CowBytes = transmute_to_bytes(shard_index).into();
+        let encoded =
+            self.index_codecs
+                .encode(shard_index_bytes.into(), index_shape, options, resources)?;
         Ok(encoded.into_static())
     }
 

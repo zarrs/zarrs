@@ -361,6 +361,7 @@ impl SyncArrayPartialEncoderTraits for SyncShardingPartialEncoder {
             chunk_subset_indexer,
             chunk_subset_bytes,
             data_type,
+            1,
         )?;
 
         // Get the byte ranges of the subchunks that need to be retrieved

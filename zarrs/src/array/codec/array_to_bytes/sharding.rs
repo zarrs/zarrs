@@ -81,6 +81,7 @@ mod sharding_options;
 #[cfg(feature = "async")]
 mod sharding_partial_decoder_async;
 mod sharding_partial_decoder_sync;
+mod sharding_partial_encode_planner;
 mod sharding_partial_encoder;
 #[cfg(feature = "async")]
 mod sharding_partial_encoder_async;
@@ -88,6 +89,7 @@ mod sharding_planner;
 
 pub use sharding_partial_decoder_sync::ShardingPartialDecoder;
 
+use crate::IntoConcurrentLimitIterator;
 #[cfg(not(target_arch = "wasm32"))]
 use rayon::iter::{IntoParallelIterator, ParallelIterator};
 use smallvec::SmallVec;
@@ -824,6 +826,64 @@ struct SubchunkUpdate<'a> {
     fully_covered: bool,
 }
 
+/// Lightweight 1D [`Indexer`] over element positions, avoiding `Vec<ArrayIndices>` allocations.
+struct Positions1D<'a>(&'a [usize]);
+
+impl Indexer for Positions1D<'_> {
+    fn dimensionality(&self) -> usize {
+        1
+    }
+
+    fn len(&self) -> u64 {
+        self.0.len() as u64
+    }
+
+    fn output_shape(&self) -> Vec<u64> {
+        vec![self.len()]
+    }
+
+    fn validate(&self, array_shape: &[u64]) -> Result<(), IndexerError> {
+        if array_shape.len() != 1 {
+            return Err(IndexerError::new_incompatible_dimensionality(
+                1,
+                array_shape.len(),
+            ));
+        }
+        let len = array_shape[0];
+        for &pos in self.0 {
+            let pos_u64 = pos as u64;
+            if pos_u64 >= len {
+                return Err(IndexerError::new_oob(vec![pos_u64], array_shape.to_vec()));
+            }
+        }
+        Ok(())
+    }
+
+    fn iter_indices(&self) -> Box<dyn IndexerIterator<Item = ArrayIndices>> {
+        let positions: Vec<u64> = self.0.iter().map(|&p| p as u64).collect();
+        Box::new(positions.into_iter().map(|p| std::iter::once(p).collect()))
+    }
+
+    fn iter_linearised_indices(
+        &self,
+        array_shape: &[u64],
+    ) -> Result<Box<dyn IndexerIterator<Item = u64>>, IndexerError> {
+        self.validate(array_shape)?;
+        let positions: Vec<u64> = self.0.iter().map(|&p| p as u64).collect();
+        Ok(Box::new(positions.into_iter()))
+    }
+
+    fn iter_contiguous_linearised_indices(
+        &self,
+        array_shape: &[u64],
+    ) -> Result<Box<dyn IndexerIterator<Item = (u64, u64)>>, IndexerError> {
+        Ok(Box::new(
+            self.iter_linearised_indices(array_shape)?
+                .map(|index| (index, 1)),
+        ))
+    }
+}
+
 /// Split a shard-level partial encode into updates of each intersected subchunk.
 ///
 /// The `indexer` must be validated against the shard shape.
@@ -833,38 +893,24 @@ fn subchunk_updates<'a>(
     indexer: &dyn Indexer,
     bytes: &'a ArrayBytes<'_>,
     data_type: &DataType,
+    concurrent_limit: usize,
 ) -> Result<Vec<SubchunkUpdate<'a>>, CodecError> {
     if let Some(subset) = indexer.as_array_subset() {
         let subchunks = chunk_grid
             .chunks_in_array_subset(subset)?
             .expect("subchunks always within shard");
         let subset_start = subset.start();
-        let subset_end_exc = subset.end_exc();
         let subset_shape = subset.shape();
 
-        #[cfg(not(target_arch = "wasm32"))]
-        let iterator = subchunks.indices().into_par_iter();
-        #[cfg(target_arch = "wasm32")]
-        let iterator = subchunks.indices().into_iter();
-
-        iterator
-            .map(|subchunk_indices: ArrayIndices| {
+        let extract_one =
+            |subchunk_indices: ArrayIndices| -> Result<SubchunkUpdate<'a>, CodecError> {
                 let subchunk_index = ravel_indices(&subchunk_indices, chunk_grid.grid_shape())
                     .expect("inbounds chunk");
                 let subchunk_subset = chunk_grid
                     .subset(&subchunk_indices)
                     .expect("matching dimensionality")
                     .expect("subchunk always within shard");
-                let fully_covered = subchunk_subset
-                    .start()
-                    .iter()
-                    .zip(subset_start.iter())
-                    .all(|(a, b)| a >= b)
-                    && subchunk_subset
-                        .end_exc()
-                        .iter()
-                        .zip(subset_end_exc.iter())
-                        .all(|(a, b)| a <= b);
+                let fully_covered = subchunk_subset.inbounds(subset);
                 let overlap = subset.overlap(&subchunk_subset).unwrap();
                 let bytes = bytes.extract_array_subset(
                     &overlap.relative_to(&subset_start).unwrap(),
@@ -878,24 +924,33 @@ fn subchunk_updates<'a>(
                     bytes,
                     fully_covered,
                 })
-            })
-            .collect()
+            };
+
+        if concurrent_limit <= 1 || subchunks.num_elements() <= 1 {
+            subchunks.indices().into_iter().map(extract_one).collect()
+        } else {
+            subchunks
+                .indices()
+                .concurrent_limit(concurrent_limit)
+                .map(extract_one)
+                .collect()
+        }
     } else {
         let groups = group_indices_by_subchunk(chunk_grid, subchunk_shape, indexer)?;
         let bytes_shape = [indexer.len()];
         groups
             .into_iter()
             .map(|(subchunk_index, group)| {
-                let positions: Vec<ArrayIndices> = group
-                    .positions
-                    .iter()
-                    .map(|&position| std::iter::once(position as u64).collect())
-                    .collect();
+                let extracted = bytes.extract_array_subset(
+                    &Positions1D(&group.positions),
+                    &bytes_shape,
+                    data_type,
+                )?;
                 Ok(SubchunkUpdate {
                     subchunk_index,
                     subchunk_shape: group.subchunk_shape.clone(),
                     indexer: Box::new(group),
-                    bytes: bytes.extract_array_subset(&positions, &bytes_shape, data_type)?,
+                    bytes: extracted,
                     // Duplicate indices are permitted, so coverage is not tracked
                     fully_covered: false,
                 })
@@ -904,7 +959,6 @@ fn subchunk_updates<'a>(
     }
 }
 
-/// Return the indices and byte ranges of the stored subchunks of a shard that are not in `updated_subchunks`.
 fn retained_subchunks<T>(
     shard_index: &[u64],
     updated_subchunks: &[(u64, T)],
