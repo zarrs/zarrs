@@ -29,7 +29,7 @@ use zarrs_codec::{
     decode_into_array_bytes_target, decode_into_array_bytes_target_elements,
 };
 use zarrs_storage::StorageError;
-use zarrs_storage::byte_range::{ByteLength, ByteOffset};
+use zarrs_storage::byte_range::{ByteLength, ByteOffset, ByteRange};
 
 impl<T: AsyncBytesPartialDecoderTraits + ?Sized> ShardingPartialDecoder<T> {
     /// Asynchronously create a new partial decoder for the sharding codec.
@@ -334,13 +334,24 @@ async fn get_subchunk_partial_decoder<T: AsyncBytesPartialDecoderTraits + ?Sized
             resources,
         )
         .await
-        .map_err(|err| {
-            if let CodecError::InvalidByteRangeError(_) = err {
-                super::shard_index_out_of_bounds()
-            } else {
-                err
-            }
-        })
+        .map_err(super::subchunk_range_error)
+}
+
+/// Read the encoded bytes of a whole subchunk at `offset` of `size` bytes.
+async fn retrieve_whole_subchunk<'a, T: AsyncBytesPartialDecoderTraits + ?Sized>(
+    input_handle: &'a Arc<T>,
+    subchunk_shape: &[NonZeroU64],
+    inner_codecs: &CodecChainBound,
+    options: &CodecOptions,
+    resources: &Resources,
+    offset: ByteOffset,
+    size: ByteLength,
+) -> Result<Option<CowBytes<'a>>, CodecError> {
+    super::validate_subchunk_encoded_size(inner_codecs, subchunk_shape, size)?;
+    input_handle
+        .partial_decode(ByteRange::FromStart(offset, Some(size)), options, resources)
+        .await
+        .map_err(super::subchunk_range_error)
 }
 
 #[expect(clippy::too_many_arguments)]
@@ -412,7 +423,32 @@ async fn partial_decode_fixed_array_subset_into<
                 |(offset_size, chunk_subset, chunk_subset_overlap, output_subset)| {
                     let options = &options;
                     async move {
-                        if let Some((offset, size)) = offset_size {
+                        if let Some((offset, size)) = offset_size
+                            && chunk_subset_overlap == chunk_subset
+                        {
+                            // Decode the whole subchunk without partial decoders
+                            let subchunk_shape =
+                                chunk_subset.chunk_shape().expect("nonempty subchunk");
+                            let bytes = retrieve_whole_subchunk(
+                                input_handle,
+                                &subchunk_shape,
+                                inner_codecs,
+                                options,
+                                resources,
+                                offset,
+                                size,
+                            )
+                            .await?;
+                            let decoded = super::decode_whole_subchunk(
+                                inner_codecs,
+                                &subchunk_shape,
+                                chunk_subset.num_elements(),
+                                bytes,
+                                options,
+                                resources,
+                            )?;
+                            Ok((Some(decoded), output_subset))
+                        } else if let Some((offset, size)) = offset_size {
                             let inner_partial_decoder = get_subchunk_partial_decoder(
                                 input_handle,
                                 &chunk_subset.chunk_shape().expect("nonempty subchunk"),
@@ -520,9 +556,10 @@ async fn partial_decode_fixed_array_subset<T: AsyncBytesPartialDecoderTraits + ?
             })
             .map(|(chunk_subset, (offset, size))| {
                 async move {
-                    let inner_partial_decoder = get_subchunk_partial_decoder(
+                    let subchunk_shape = chunk_subset.chunk_shape().expect("nonempty subchunk");
+                    let bytes = retrieve_whole_subchunk(
                         input_handle,
-                        &chunk_subset.chunk_shape().expect("nonempty subchunk"),
+                        &subchunk_shape,
                         inner_codecs,
                         options,
                         resources,
@@ -539,14 +576,14 @@ async fn partial_decode_fixed_array_subset<T: AsyncBytesPartialDecoderTraits + ?
                     //     .await?
                     //     .remove(0);
 
-                    let decoded_chunk = inner_partial_decoder
-                        .partial_decode(
-                            &ArraySubset::new_with_shape(chunk_subset.shape()),
-                            options,
-                            resources,
-                        ) // TODO: Adjust options for partial decoding
-                        .await?
-                        .into_owned();
+                    let decoded_chunk = super::decode_whole_subchunk(
+                        inner_codecs,
+                        &subchunk_shape,
+                        chunk_subset.num_elements(),
+                        bytes,
+                        options,
+                        resources,
+                    )?;
                     let decoded_chunk = decoded_chunk
                         .extract_array_subset(
                             &chunk_subset_overlap
@@ -660,7 +697,30 @@ async fn partial_decode_merged_array_subset<
             // Get the subset of bytes from the chunk which intersect the array
             let chunk_subset_overlap = array_subset.overlap(&chunk_subset).unwrap(); // FIXME: unwrap
 
-            let chunk_subset_bytes = if let Some((offset, size)) = offset_size {
+            let chunk_subset_bytes = if let Some((offset, size)) = offset_size
+                && chunk_subset_overlap == chunk_subset
+            {
+                // Decode the whole subchunk without partial decoders
+                let subchunk_shape = chunk_subset.chunk_shape().expect("nonempty subchunk");
+                let bytes = retrieve_whole_subchunk(
+                    input_handle,
+                    &subchunk_shape,
+                    inner_codecs,
+                    options,
+                    resources,
+                    offset,
+                    size,
+                )
+                .await?;
+                super::decode_whole_subchunk(
+                    inner_codecs,
+                    &subchunk_shape,
+                    chunk_subset.num_elements(),
+                    bytes,
+                    options,
+                    resources,
+                )?
+            } else if let Some((offset, size)) = offset_size {
                 // Partially decode the subchunk
                 let inner_partial_decoder = get_subchunk_partial_decoder(
                     input_handle,

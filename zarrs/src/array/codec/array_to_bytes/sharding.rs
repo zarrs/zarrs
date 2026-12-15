@@ -373,6 +373,42 @@ fn validate_subchunk_encoded_size(
     Ok(())
 }
 
+/// Map an invalid byte range error from reading a subchunk to a shard index error.
+fn subchunk_range_error(err: CodecError) -> CodecError {
+    if let CodecError::InvalidByteRangeError(_) = err {
+        shard_index_out_of_bounds()
+    } else {
+        err
+    }
+}
+
+/// Decode the encoded bytes of a whole subchunk with the inner codecs, or the fill value if they are missing.
+///
+/// This skips creating partial decoders for a read of a whole subchunk, as when decoding a whole shard.
+fn decode_whole_subchunk(
+    inner_codecs: &CodecChainBound,
+    subchunk_shape: &[NonZeroU64],
+    num_elements: u64,
+    bytes: Option<CowBytes<'_>>,
+    options: &CodecOptions,
+    resources: &Resources,
+) -> Result<ArrayBytes<'static>, CodecError> {
+    if let Some(bytes) = bytes {
+        Ok(inner_codecs
+            .decode(bytes, subchunk_shape, options, resources.compute())?
+            .into_owned())
+    } else {
+        let fill_value = inner_codecs
+            .fill_value()
+            .ok_or(CodecError::UndefinedFillValue)?;
+        Ok(ArrayBytes::new_fill_value(
+            inner_codecs.data_type(),
+            num_elements,
+            fill_value,
+        )?)
+    }
+}
+
 fn partial_decode_empty_shard<'a>(
     data_type: &DataType,
     fill_value: &FillValue,
