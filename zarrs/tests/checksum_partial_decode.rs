@@ -224,3 +224,47 @@ async fn async_partial_decode_checksums() {
         }
     }
 }
+
+/// Out-of-bounds partial reads under `WholeChunks`/`Never` must never leak raw checksum bytes.
+#[ambisync::test]
+async fn async_checksum_partial_decoder_rejects_out_of_bounds_ranges() {
+    for codec in codecs() {
+        let encoded = encoded(codec.as_ref());
+        for representation in [
+            BytesRepresentation::FixedSize(32),
+            BytesRepresentation::BoundedSize(32),
+            BytesRepresentation::UnboundedSize,
+        ] {
+            for validate in [ValidateChecksums::WholeChunks, ValidateChecksums::Never] {
+                let options = CodecOptions::default().with_validate_checksums(validate);
+                let decoder = codec
+                    .clone()
+                    .async_partial_decoder(
+                        Arc::new(CowBytes::from(encoded.clone())),
+                        &representation,
+                        &options,
+                        &Resources::default(),
+                    )
+                    .await
+                    .unwrap();
+                for range in [
+                    ByteRange::FromStart(30, Some(6)),
+                    ByteRange::FromStart(32, Some(4)),
+                    ByteRange::FromStart(0, Some(36)),
+                    ByteRange::FromStart(33, None),
+                    ByteRange::Suffix(34),
+                    ByteRange::Suffix(36),
+                    ByteRange::Suffix(u64::MAX),
+                ] {
+                    assert!(
+                        decoder
+                            .partial_decode(range, &options, &Resources::default())
+                            .await
+                            .is_err(),
+                        "{codec:?} {representation:?} {validate:?} {range:?}"
+                    );
+                }
+            }
+        }
+    }
+}
