@@ -52,6 +52,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `MemoryStore::get_partial_many` returns an `InvalidByteRangeError` rather than panicking for a suffix longer than the value, a start beyond its end, or an end that overflows
 - Clamp `StorageValueIO` reads at the end of a value instead of requesting an out-of-bounds byte range
 - `PerformanceMetricsStorageAdapter` counts async erase operations, and `reset` resets `keys_erased`
+- `PerformanceMetricsStorageAdapter` counts missing-key partial reads when the byte-range iterator has a zero lower size-hint bound
 - Make sync and async `UsageLogStorageAdapter` output consistent and fix malformed sync `erase_many` log messages
 - Fix compilation of the storage adapter tests in default all-targets checks
 
