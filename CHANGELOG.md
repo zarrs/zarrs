@@ -231,7 +231,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Fix partial codecs to validate indexers against their own decoded shape
 - Fix the partial decode granularity potentially being incorrect with multiple array-to-array codecs
 - Fix the partial decoder cache in a codec chain to receive the encoded shape and data type
-- **Breaking**: `CodecTraits::partial_decoder_capability` takes `&CodecOptions`
+- **Breaking**: `CodecTraits::partial_decoder_capability` takes `&CodecOptions`, and a codec chain selects its partial decoder cache using the options of each partial decoder
 
 #### `sharding_indexed`
 - Support subchunk shapes that do not evenly divide the shard shape ([#233](https://github.com/zarrs/zarrs/issues/233))
