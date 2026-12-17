@@ -514,3 +514,40 @@ async fn array_async_read_subchunks_sharded() -> Result<(), Box<dyn std::error::
 async fn array_async_read_subchunks_unsharded() -> Result<(), Box<dyn std::error::Error>> {
     array_async_read_subchunks(false).await
 }
+
+#[tokio::test]
+async fn array_async_partial_decode_sharded_fixed_reads_partial_subchunk()
+-> Result<(), Box<dyn std::error::Error>> {
+    use zarrs::array::codec::array_to_bytes::sharding::ShardingCodecBuilder;
+    use zarrs_storage::storage_adapter::performance_metrics::PerformanceMetricsStorageAdapter;
+    use zarrs_storage::store::MemoryStore;
+
+    let store = Arc::new(PerformanceMetricsStorageAdapter::new(Arc::new(
+        MemoryStore::default(),
+    )));
+    let data_type = data_type::uint8();
+    let sharding = ShardingCodecBuilder::new(vec![NonZeroU64::new(8).unwrap()], &data_type);
+    let mut builder = ArrayBuilder::new(vec![32], vec![32], data_type, 0u8);
+    builder.array_to_bytes_codec(sharding.build_arc());
+    let array = builder.build(store.clone(), "/array")?;
+    let data: Vec<u8> = (0..32).collect();
+    array
+        .async_store_array_subset(&array.subset_all(), &data, &Resources::default())
+        .await?;
+
+    let decoder = array
+        .async_partial_decoder(&[0], &Resources::default())
+        .await?;
+    store.reset();
+    let bytes = decoder
+        .partial_decode(
+            &ArraySubset::new_with_ranges(&[8..10]),
+            &CodecOptions::default(),
+            &Resources::default(),
+        )
+        .await?;
+    assert_eq!(bytes.into_fixed()?.as_ref(), &[8, 9]);
+    assert_eq!(store.bytes_read(), 2);
+
+    Ok(())
+}

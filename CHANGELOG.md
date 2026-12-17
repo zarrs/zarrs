@@ -247,7 +247,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Avoid copying each encoded inner chunk
 - Fix decoding optional data types, which could be encoded but not decoded
 - Fix a panic or incorrect data when partially decoding empty subchunks with generic indexers
-- Fix async `partial_decode_into` to use the same subchunk-aware path as sync decoding
+- Fix async `partial_decode` and `partial_decode_into` to use the same subchunk-aware path as sync decoding
 - Fix `decode_into` and `partial_decode_into` failing if the output target has the same number of elements as the decoded shard or subset, but a different shape or dimensionality
 - Validate shard index entries when decoded, rejecting entries that overflow, overlap a leading index, exceed the shard data, or disagree with a fixed inner encoded size
 - Fix shard compaction to validate subchunk ranges and skip shards that would not shrink (such as shared subchunks)

@@ -3,10 +3,7 @@ use std::sync::Arc;
 use zarrs_codec::{AsyncArrayPartialDecoderDecodeIntoExt as _, Resources};
 
 use futures::{StreamExt, TryStreamExt};
-#[cfg(not(target_arch = "wasm32"))]
-use rayon::prelude::*;
 
-use unsafe_cell_slice::UnsafeCellSlice;
 use zarrs_chunk_grid::ChunkGridTraits;
 use zarrs_data_type::FillValue;
 
@@ -14,12 +11,11 @@ use super::{
     ShardingCodecOptions, ShardingIndexLocation, ShardingPartialDecoder,
     nested_local_subchunk_grids, subchunk_grid,
 };
-use crate::IntoConcurrentLimitIterator;
 use crate::array::array_bytes_internal::{FixedDecodeBuffers, merge_chunks, optional_innermost};
 use crate::array::chunk_grid::RegularBoundedChunkGrid;
 use crate::array::{
-    ArrayBytes, ArrayBytesFixedDisjointView, ArrayIndices, ArraySubset, ArraySubsetTraits,
-    ChunkGrid, ChunkShape, CodecChainBound, CowBytes, DataType, Indexer, ravel_indices,
+    ArrayBytes, ArrayIndices, ArraySubset, ArraySubsetTraits, ChunkGrid, ChunkShape,
+    CodecChainBound, CowBytes, DataType, Indexer, ravel_indices,
 };
 use zarrs_codec::{
     ArrayBytesTarget, ArrayCodecTraits, ArrayToBytesCodecTraits,
@@ -127,19 +123,7 @@ pub(crate) async fn partial_decode<T: AsyncBytesPartialDecoderTraits + ?Sized + 
         .await;
     };
 
-    if data_type.is_fixed() {
-        return partial_decode_fixed_array_subset(
-            input_handle,
-            subchunk_grid,
-            inner_codecs,
-            shard_index,
-            subset,
-            options,
-            resources,
-        )
-        .await;
-    }
-    // Optional data with fixed length inner data: decode each subchunk directly into the output
+    // Fixed length data (including optional data with fixed length inner data): decode each subchunk directly into the output
     if let Some(mut buffers) = FixedDecodeBuffers::new(data_type, &subset.shape()) {
         partial_decode_fixed_array_subset_into(
             input_handle,
@@ -494,175 +478,6 @@ async fn partial_decode_fixed_array_subset_into<
         }
     }
     Ok(())
-}
-
-#[allow(clippy::too_many_lines)]
-async fn partial_decode_fixed_array_subset<T: AsyncBytesPartialDecoderTraits + ?Sized + 'static>(
-    input_handle: &Arc<T>,
-    subchunk_grid: &RegularBoundedChunkGrid,
-    inner_codecs: &Arc<CodecChainBound>,
-    shard_index: Option<&[u64]>,
-    array_subset: &dyn ArraySubsetTraits,
-    options: &CodecOptions,
-    resources: &Resources,
-) -> Result<ArrayBytes<'static>, CodecError> {
-    let data_type = inner_codecs.data_type();
-    let fill_value = inner_codecs
-        .fill_value()
-        .ok_or(CodecError::UndefinedFillValue)?;
-    let DataType::Fixed(fixed) = data_type else {
-        return Err(CodecError::Other("expected a fixed data type".to_string()));
-    };
-    let data_type_size = fixed.size();
-    let Some(shard_index) = shard_index else {
-        return super::partial_decode_empty_shard(data_type, fill_value, array_subset);
-    };
-    // Find filled / non filled chunks
-    let chunk_info = subchunk_grid
-        .chunks_in_array_subset(array_subset)?
-        .expect("subchunks always within shard")
-        .indices()
-        .into_iter()
-        .map(|chunk_indices: ArrayIndices| {
-            let chunk_index =
-                ravel_indices(&chunk_indices, subchunk_grid.grid_shape()).expect("inbounds chunk");
-            let chunk_index = usize::try_from(chunk_index).unwrap();
-
-            let chunk_subset = subchunk_grid
-                .subset(&chunk_indices)
-                .expect("matching dimensionality")
-                .expect("subchunk always within shard");
-
-            // Read the offset/size
-            (
-                chunk_subset,
-                super::subchunk_offset_size(shard_index, chunk_index),
-            )
-        })
-        .collect::<Vec<_>>();
-
-    let shard_size = array_subset.num_elements_usize() * data_type_size;
-    let mut shard = Vec::with_capacity(shard_size);
-    let shard_slice = UnsafeCellSlice::new(shard.spare_capacity_mut());
-
-    // Decode unfilled chunks
-    let results = futures::future::join_all(
-        chunk_info
-            .iter()
-            .filter_map(|(chunk_subset, offset_size)| {
-                offset_size
-                    .as_ref()
-                    .map(|offset_size| (chunk_subset, offset_size))
-            })
-            .map(|(chunk_subset, (offset, size))| {
-                async move {
-                    let subchunk_shape = chunk_subset.chunk_shape().expect("nonempty subchunk");
-                    let bytes = retrieve_whole_subchunk(
-                        input_handle,
-                        &subchunk_shape,
-                        inner_codecs,
-                        options,
-                        resources,
-                        *offset,
-                        *size,
-                    )
-                    .await?;
-                    let chunk_subset_overlap = array_subset.overlap(chunk_subset).unwrap(); // FIXME: unwrap
-
-                    // Partial decoding is actually really slow with the blosc codec! Assume sharded chunks are small, and just decode the whole thing and extract bytes
-                    // TODO: Investigate further
-                    // let decoded_chunk = partial_decoder
-                    //     .partial_decode(&[chunk_subset_overlap.relative_to(chunk_subset.start())?])
-                    //     .await?
-                    //     .remove(0);
-
-                    let decoded_chunk = super::decode_whole_subchunk(
-                        inner_codecs,
-                        &subchunk_shape,
-                        chunk_subset.num_elements(),
-                        bytes,
-                        options,
-                        resources,
-                    )?;
-                    let decoded_chunk = decoded_chunk
-                        .extract_array_subset(
-                            &chunk_subset_overlap
-                                .relative_to(chunk_subset.start())
-                                .unwrap(),
-                            chunk_subset.shape(),
-                            data_type,
-                        )?
-                        .into_fixed()?
-                        .into_vec();
-                    Ok::<_, CodecError>((decoded_chunk, chunk_subset_overlap))
-                }
-            }),
-    )
-    .await;
-    // FIXME: Concurrency limit for futures
-
-    let array_subset_start = array_subset.start();
-    let array_subset_shape = array_subset.shape();
-
-    if !results.is_empty() {
-        results
-            .concurrent_limit(resources.compute_target())
-            .try_for_each(|subset_and_decoded_chunk| {
-                let (chunk_subset_bytes, chunk_subset_overlap): (Vec<u8>, ArraySubset) =
-                    subset_and_decoded_chunk?;
-                let mut output_view = unsafe {
-                    // SAFETY: chunks represent disjoint array subsets
-                    ArrayBytesFixedDisjointView::new(
-                        shard_slice,
-                        data_type_size,
-                        &array_subset_shape,
-                        chunk_subset_overlap
-                            .relative_to(&array_subset_start)
-                            .unwrap(),
-                    )?
-                };
-                output_view
-                    .copy_from_slice(&chunk_subset_bytes)
-                    .expect("chunk subset bytes are the correct length");
-                Ok::<_, CodecError>(())
-            })?;
-    }
-
-    // Write filled chunks
-    let filled_chunks = chunk_info
-        .iter()
-        .filter_map(|(chunk_subset, offset_size)| {
-            if offset_size.is_none() {
-                Some(chunk_subset)
-            } else {
-                None
-            }
-        })
-        .collect::<Vec<_>>();
-    if !filled_chunks.is_empty() {
-        // Write filled chunks
-        filled_chunks
-            .concurrent_limit(resources.compute_target())
-            .try_for_each(|chunk_subset: &ArraySubset| {
-                let chunk_subset_overlap = array_subset.overlap(chunk_subset)?;
-                let mut output_view = unsafe {
-                    // SAFETY: chunks represent disjoint array subsets
-                    ArrayBytesFixedDisjointView::new(
-                        shard_slice,
-                        data_type_size,
-                        &array_subset_shape,
-                        chunk_subset_overlap
-                            .relative_to(&array_subset_start)
-                            .unwrap(),
-                    )?
-                };
-                output_view
-                    .fill(fill_value.as_ne_bytes())
-                    .map_err(CodecError::from)
-            })?;
-    }
-    unsafe { shard.set_len(shard_size) };
-    Ok(ArrayBytes::from(shard))
 }
 
 #[expect(clippy::too_many_arguments)]
