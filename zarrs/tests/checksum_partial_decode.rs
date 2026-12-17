@@ -1,16 +1,24 @@
 //! Checksum verification must cover the encoded chunk, even for a partial read.
+//!
+//! Tests with a synchronous and asynchronous form are written in their asynchronous form, from which `ambisync` derives the synchronous tests.
 #![cfg(all(feature = "crc32c", feature = "adler32", feature = "fletcher32"))]
 
+use std::num::NonZeroU64;
 use std::sync::Arc;
 
+use zarrs::array::codec::array_to_bytes::sharding::ShardingCodecBuilder;
 use zarrs::array::codec::bytes_to_bytes::adler32::{Adler32Codec, Adler32CodecConfiguration};
 use zarrs::array::codec::bytes_to_bytes::crc32c::{Crc32cCodec, Crc32cCodecConfiguration};
 use zarrs::array::codec::bytes_to_bytes::fletcher32::Fletcher32Codec;
+use zarrs::array::{ArrayBuilder, data_type};
 use zarrs_codec::{
     BytesRepresentation, BytesToBytesCodecTraits, CodecError, CodecOptions, ComputeResources,
     CowBytes, Resources, ValidateChecksums,
 };
 use zarrs_storage::byte_range::ByteRange;
+use zarrs_storage::storage_adapter::performance_metrics::PerformanceMetricsStorageAdapter;
+use zarrs_storage::store::MemoryStore;
+use zarrs_storage::{StoreKey, SyncReadableStorageTraits, SyncWritableStorageTraits};
 
 fn codecs() -> Vec<Arc<dyn BytesToBytesCodecTraits>> {
     let mut codecs: Vec<Arc<dyn BytesToBytesCodecTraits>> = vec![Arc::new(Fletcher32Codec::new())];
@@ -41,67 +49,7 @@ fn encoded(codec: &dyn BytesToBytesCodecTraits) -> Vec<u8> {
 }
 
 #[test]
-fn partial_decode_checksums() {
-    for codec in codecs() {
-        for corrupt in [false, true] {
-            let mut encoded = encoded(codec.as_ref());
-            if corrupt {
-                // Outside every requested range, whether the checksum is a prefix or suffix.
-                encoded[10] ^= 1;
-            }
-            let representation = BytesRepresentation::FixedSize(32);
-            for validate_on_create in [ValidateChecksums::Always, ValidateChecksums::Never] {
-                let decoder = codec
-                    .clone()
-                    .partial_decoder(
-                        Arc::new(CowBytes::from(encoded.clone())),
-                        &representation,
-                        &CodecOptions::default().with_validate_checksums(validate_on_create),
-                        &Resources::default(),
-                    )
-                    .unwrap();
-                // Options belong to the read: an unchecked read must not disable later checks.
-                for validate in [
-                    ValidateChecksums::Never,
-                    ValidateChecksums::Always,
-                    ValidateChecksums::WholeChunks,
-                    ValidateChecksums::Always,
-                ] {
-                    let result = decoder.partial_decode_many(
-                        Box::new(
-                            [
-                                ByteRange::FromStart(0, Some(2)),
-                                ByteRange::Suffix(2),
-                                ByteRange::FromStart(30, None),
-                            ]
-                            .into_iter(),
-                        ),
-                        &CodecOptions::default().with_validate_checksums(validate),
-                        &Resources::default(),
-                    );
-                    if corrupt && validate == ValidateChecksums::Always {
-                        assert!(
-                            matches!(result, Err(CodecError::InvalidChecksum)),
-                            "{codec:?}"
-                        );
-                    } else {
-                        let values = result.unwrap().unwrap();
-                        assert_eq!(values[0].as_ref(), &[0, 1]);
-                        assert_eq!(values[1].as_ref(), &[30, 31]);
-                        assert_eq!(values[2].as_ref(), &[30, 31]);
-                    }
-                }
-            }
-        }
-    }
-}
-
-#[test]
 fn unchecked_partial_decode_preserves_range_reads() -> Result<(), Box<dyn std::error::Error>> {
-    use zarrs_storage::storage_adapter::performance_metrics::PerformanceMetricsStorageAdapter;
-    use zarrs_storage::store::MemoryStore;
-    use zarrs_storage::{StoreKey, SyncWritableStorageTraits};
-
     for codec in codecs() {
         let store = Arc::new(PerformanceMetricsStorageAdapter::new(Arc::new(
             MemoryStore::default(),
@@ -147,69 +95,9 @@ fn unchecked_partial_decode_preserves_range_reads() -> Result<(), Box<dyn std::e
     Ok(())
 }
 
-#[cfg(feature = "async")]
-#[tokio::test]
-async fn async_partial_decode_checksums() {
-    for codec in codecs() {
-        for corrupt in [false, true] {
-            let mut encoded = encoded(codec.as_ref());
-            if corrupt {
-                encoded[10] ^= 1;
-            }
-            let representation = BytesRepresentation::FixedSize(32);
-            for validate_on_create in [ValidateChecksums::Always, ValidateChecksums::Never] {
-                let decoder = codec
-                    .clone()
-                    .async_partial_decoder(
-                        Arc::new(CowBytes::from(encoded.clone())),
-                        &representation,
-                        &CodecOptions::default().with_validate_checksums(validate_on_create),
-                        &Resources::default(),
-                    )
-                    .await
-                    .unwrap();
-                for validate in [
-                    ValidateChecksums::Never,
-                    ValidateChecksums::Always,
-                    ValidateChecksums::WholeChunks,
-                    ValidateChecksums::Always,
-                ] {
-                    let result = decoder
-                        .partial_decode_many(
-                            Box::new(
-                                [ByteRange::FromStart(0, Some(2)), ByteRange::Suffix(2)]
-                                    .into_iter(),
-                            ),
-                            &CodecOptions::default().with_validate_checksums(validate),
-                            &Resources::default(),
-                        )
-                        .await;
-                    if corrupt && validate == ValidateChecksums::Always {
-                        assert!(
-                            matches!(result, Err(CodecError::InvalidChecksum)),
-                            "{codec:?}"
-                        );
-                    } else {
-                        let values = result.unwrap().unwrap();
-                        assert_eq!(values[0].as_ref(), &[0, 1]);
-                        assert_eq!(values[1].as_ref(), &[30, 31]);
-                    }
-                }
-            }
-        }
-    }
-}
-
 #[cfg(feature = "sharding")]
 #[test]
 fn sharded_array_checksums() -> Result<(), Box<dyn std::error::Error>> {
-    use std::num::NonZeroU64;
-
-    use zarrs::array::codec::array_to_bytes::sharding::ShardingCodecBuilder;
-    use zarrs::array::{ArrayBuilder, data_type};
-    use zarrs_storage::store::MemoryStore;
-    use zarrs_storage::{SyncReadableStorageTraits, SyncWritableStorageTraits};
-
     for codec in codecs() {
         let store = Arc::new(MemoryStore::default());
         let data_type = data_type::uint8();
@@ -276,4 +164,63 @@ fn sharded_array_checksums() -> Result<(), Box<dyn std::error::Error>> {
         );
     }
     Ok(())
+}
+
+#[ambisync::test]
+async fn async_partial_decode_checksums() {
+    for codec in codecs() {
+        for corrupt in [false, true] {
+            let mut encoded = encoded(codec.as_ref());
+            if corrupt {
+                // Outside every requested range, whether the checksum is a prefix or suffix.
+                encoded[10] ^= 1;
+            }
+            let representation = BytesRepresentation::FixedSize(32);
+            for validate_on_create in [ValidateChecksums::Always, ValidateChecksums::Never] {
+                let decoder = codec
+                    .clone()
+                    .async_partial_decoder(
+                        Arc::new(CowBytes::from(encoded.clone())),
+                        &representation,
+                        &CodecOptions::default().with_validate_checksums(validate_on_create),
+                        &Resources::default(),
+                    )
+                    .await
+                    .unwrap();
+                // Options belong to the read: an unchecked read must not disable later checks.
+                for validate in [
+                    ValidateChecksums::Never,
+                    ValidateChecksums::Always,
+                    ValidateChecksums::WholeChunks,
+                    ValidateChecksums::Always,
+                ] {
+                    let result = decoder
+                        .partial_decode_many(
+                            Box::new(
+                                [
+                                    ByteRange::FromStart(0, Some(2)),
+                                    ByteRange::Suffix(2),
+                                    ByteRange::FromStart(30, None),
+                                ]
+                                .into_iter(),
+                            ),
+                            &CodecOptions::default().with_validate_checksums(validate),
+                            &Resources::default(),
+                        )
+                        .await;
+                    if corrupt && validate == ValidateChecksums::Always {
+                        assert!(
+                            matches!(result, Err(CodecError::InvalidChecksum)),
+                            "{codec:?}"
+                        );
+                    } else {
+                        let values = result.unwrap().unwrap();
+                        assert_eq!(values[0].as_ref(), &[0, 1]);
+                        assert_eq!(values[1].as_ref(), &[30, 31]);
+                        assert_eq!(values[2].as_ref(), &[30, 31]);
+                    }
+                }
+            }
+        }
+    }
 }

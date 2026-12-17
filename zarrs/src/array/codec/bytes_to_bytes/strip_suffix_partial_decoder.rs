@@ -146,30 +146,42 @@ impl<T: AsyncBytesPartialDecoderTraits + ?Sized + 'static> AsyncBytesPartialDeco
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ambisync::ambisync;
 
     const ENCODED: [u8; 8] = [0, 1, 2, 3, 4, 5, 98, 99];
     const SUFFIX_SIZE: usize = 2;
 
-    fn decode(byte_range: ByteRange) -> Vec<u8> {
-        let input: Arc<dyn SyncBytesPartialDecoderTraits> = Arc::new(ENCODED.to_vec());
+    #[ambisync]
+    async fn async_decode(byte_range: ByteRange) -> Vec<u8> {
+        let input: Arc<dyn AsyncBytesPartialDecoderTraits> = Arc::new(ENCODED.to_vec());
         let decoder = StripSuffixPartialDecoder::new(input, SUFFIX_SIZE);
         decoder
             .partial_decode(byte_range, &CodecOptions::default(), &Resources::default())
+            .await
             .unwrap()
             .unwrap()
             .to_vec()
     }
 
-    #[test]
-    fn strip_suffix_partial_decoder() {
+    #[ambisync::test]
+    async fn async_strip_suffix_partial_decoder() {
         assert_eq!(
-            decode(ByteRange::FromStart(0, None)),
+            async_decode(ByteRange::FromStart(0, None)).await,
             vec![0, 1, 2, 3, 4, 5]
         );
-        assert_eq!(decode(ByteRange::FromStart(2, None)), vec![2, 3, 4, 5]);
-        assert_eq!(decode(ByteRange::FromStart(1, Some(2))), vec![1, 2]);
-        assert_eq!(decode(ByteRange::Suffix(2)), vec![4, 5]);
-        assert_eq!(decode(ByteRange::Suffix(6)), vec![0, 1, 2, 3, 4, 5]);
+        assert_eq!(
+            async_decode(ByteRange::FromStart(2, None)).await,
+            vec![2, 3, 4, 5]
+        );
+        assert_eq!(
+            async_decode(ByteRange::FromStart(1, Some(2))).await,
+            vec![1, 2]
+        );
+        assert_eq!(async_decode(ByteRange::Suffix(2)).await, vec![4, 5]);
+        assert_eq!(
+            async_decode(ByteRange::Suffix(6)).await,
+            vec![0, 1, 2, 3, 4, 5]
+        );
     }
 
     #[test]
@@ -326,39 +338,6 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "async")]
-    async fn async_decode(byte_range: ByteRange) -> Vec<u8> {
-        let input: Arc<dyn AsyncBytesPartialDecoderTraits> = Arc::new(ENCODED.to_vec());
-        let decoder = StripSuffixPartialDecoder::new(input, SUFFIX_SIZE);
-        decoder
-            .partial_decode(byte_range, &CodecOptions::default(), &Resources::default())
-            .await
-            .unwrap()
-            .unwrap()
-            .to_vec()
-    }
-
-    #[cfg(feature = "async")]
-    #[tokio::test]
-    async fn async_strip_suffix_partial_decoder() {
-        assert_eq!(
-            async_decode(ByteRange::FromStart(0, None)).await,
-            vec![0, 1, 2, 3, 4, 5]
-        );
-        assert_eq!(
-            async_decode(ByteRange::FromStart(2, None)).await,
-            vec![2, 3, 4, 5]
-        );
-        assert_eq!(
-            async_decode(ByteRange::FromStart(1, Some(2))).await,
-            vec![1, 2]
-        );
-        assert_eq!(async_decode(ByteRange::Suffix(2)).await, vec![4, 5]);
-        assert_eq!(
-            async_decode(ByteRange::Suffix(6)).await,
-            vec![0, 1, 2, 3, 4, 5]
-        );
-    }
     #[cfg(feature = "async")]
     #[tokio::test]
     async fn zero_concurrency_strip_suffix_partial_decoder() {
