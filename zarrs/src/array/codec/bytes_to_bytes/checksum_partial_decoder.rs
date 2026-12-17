@@ -5,8 +5,8 @@ use ambisync::ambisync;
 #[ambisync]
 use zarrs_codec::AsyncBytesPartialDecoderTraits;
 use zarrs_codec::{
-    BytesRepresentation, BytesToBytesCodecTraits, CodecError, CodecOptions, CodecPartialDefault,
-    CowBytes, Resources,
+    ByteIntervalPartialDecoder, BytesRepresentation, BytesToBytesCodecTraits, CodecError,
+    CodecOptions, CodecPartialDefault, CowBytes, Resources,
 };
 
 use super::strip_prefix_partial_decoder::StripPrefixPartialDecoder;
@@ -30,6 +30,14 @@ pub(super) enum ChecksumLocation {
     End,
 }
 
+/// Return the size of the decoded bytes, if it is fixed.
+fn decoded_size(decoded_representation: &BytesRepresentation) -> Option<u64> {
+    match decoded_representation {
+        BytesRepresentation::FixedSize(size) => Some(*size),
+        BytesRepresentation::BoundedSize(_) | BytesRepresentation::UnboundedSize => None,
+    }
+}
+
 /// Create the partial decoder of a checksum `codec`.
 ///
 /// Reads that the options of each read require to be validated decode the whole chunk with `codec`.
@@ -45,11 +53,20 @@ pub(super) fn async_checksum_partial_decoder(
     let checked: Arc<dyn AsyncBytesPartialDecoderTraits> = Arc::new(
         CodecPartialDefault::new_bytes(input_handle.clone(), *decoded_representation, codec),
     );
-    let unchecked: Arc<dyn AsyncBytesPartialDecoderTraits> = match location {
-        ChecksumLocation::Start => {
+    let decoded_size = decoded_size(decoded_representation);
+    let unchecked: Arc<dyn AsyncBytesPartialDecoderTraits> = match (location, decoded_size) {
+        (ChecksumLocation::Start, Some(size)) => Arc::new(ByteIntervalPartialDecoder::new(
+            input_handle,
+            checksum_size as u64,
+            size,
+        )),
+        (ChecksumLocation::End, Some(size)) => {
+            Arc::new(ByteIntervalPartialDecoder::new(input_handle, 0, size))
+        }
+        (ChecksumLocation::Start, None) => {
             Arc::new(StripPrefixPartialDecoder::new(input_handle, checksum_size))
         }
-        ChecksumLocation::End => {
+        (ChecksumLocation::End, None) => {
             Arc::new(StripSuffixPartialDecoder::new(input_handle, checksum_size))
         }
     };
