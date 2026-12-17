@@ -45,7 +45,10 @@ pub(crate) const fn nz(value: u64) -> NonZeroU64 {
 /// It therefore always resolves to [`CodecPartialDefault`](zarrs_codec::CodecPartialDefault),
 /// unlike any real codec, which may gain a bespoke partial codec at any time.
 #[derive(Debug)]
-pub(crate) struct IdentityCodec;
+pub(crate) struct IdentityCodec {
+    /// Whether the codec reports partial read and decode support; without it, a codec chain caches its input.
+    pub(crate) partial_decode: bool,
+}
 
 #[derive(Debug)]
 struct IdentityCodecBound {
@@ -67,8 +70,8 @@ impl CodecTraits for IdentityCodec {
     fn partial_decoder_capability(&self, _options: &CodecOptions) -> PartialDecoderCapability {
         // The default array-to-array partial decoder supports partial read/decode.
         PartialDecoderCapability {
-            partial_read: true,
-            partial_decode: true,
+            partial_read: self.partial_decode,
+            partial_decode: self.partial_decode,
         }
     }
 
@@ -584,7 +587,9 @@ pub(crate) fn cases() -> Vec<Case> {
         // `IdentityCodec` has no bespoke partial decoder, so it exercises `CodecPartialDefault`.
         Case {
             name: "identity",
-            codec: Some(Arc::new(IdentityCodec)),
+            codec: Some(Arc::new(IdentityCodec {
+                partial_decode: true,
+            })),
             data_type: data_type::uint16(),
             fill_value: 1u16.into(),
             encoded_data_type: data_type::uint16(),

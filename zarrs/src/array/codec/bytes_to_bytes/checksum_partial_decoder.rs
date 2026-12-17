@@ -6,13 +6,26 @@ use ambisync::ambisync;
 use zarrs_codec::AsyncBytesPartialDecoderTraits;
 use zarrs_codec::{
     ByteIntervalPartialDecoder, BytesRepresentation, BytesToBytesCodecTraits, CodecError,
-    CodecOptions, CodecPartialDefault, CowBytes, Resources,
+    CodecOptions, CodecPartialDefault, CowBytes, PartialDecoderCapability, Resources,
 };
 
 use super::strip_prefix_partial_decoder::StripPrefixPartialDecoder;
 use super::strip_suffix_partial_decoder::StripSuffixPartialDecoder;
 use zarrs_storage::StorageError;
 use zarrs_storage::byte_range::ByteRangeIterator;
+
+/// Return the partial decoder capability of a checksum codec.
+///
+/// An unvalidated partial read strips the checksum, reading only the requested bytes.
+pub(super) fn checksum_partial_decoder_capability(
+    options: &CodecOptions,
+) -> PartialDecoderCapability {
+    let partial = !options.validate_checksums().validate_partial_read();
+    PartialDecoderCapability {
+        partial_read: partial,
+        partial_decode: partial,
+    }
+}
 
 /// The location of the checksum in the encoded bytes.
 #[derive(Clone, Copy, Debug)]
