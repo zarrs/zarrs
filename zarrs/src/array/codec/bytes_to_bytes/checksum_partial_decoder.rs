@@ -12,7 +12,7 @@ use zarrs_codec::{
 use super::strip_prefix_partial_decoder::StripPrefixPartialDecoder;
 use super::strip_suffix_partial_decoder::StripSuffixPartialDecoder;
 use zarrs_storage::StorageError;
-use zarrs_storage::byte_range::ByteRangeIterator;
+use zarrs_storage::byte_range::{ByteRange, ByteRangeIterator};
 
 /// Return the partial decoder capability of a checksum codec.
 ///
@@ -117,6 +117,17 @@ impl<T: AsyncBytesPartialDecoderTraits + ?Sized + 'static> AsyncBytesPartialDeco
     fn size_held(&self) -> usize {
         // Both decoders refer to the same input, without holding decoded bytes.
         self.unchecked.size_held()
+    }
+
+    async fn partial_decode<'a>(
+        &'a self,
+        decoded_region: ByteRange,
+        options: &CodecOptions,
+        resources: &Resources,
+    ) -> Result<Option<CowBytes<'a>>, CodecError> {
+        self.decoder(options)
+            .partial_decode(decoded_region, options, resources)
+            .await
     }
 
     async fn partial_decode_many<'a>(
