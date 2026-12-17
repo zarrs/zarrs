@@ -96,7 +96,7 @@ impl<T: AsyncBytesPartialDecoderTraits + ?Sized + 'static> AsyncBytesPartialDeco
 
     async fn partial_decode_many<'a>(
         &'a self,
-        byte_ranges: ByteRangeIterator<'a>,
+        byte_ranges: ByteRangeIterator<'_>,
         options: &CodecOptions,
         resources: &Resources,
     ) -> Result<Option<Vec<CowBytes<'a>>>, CodecError> {

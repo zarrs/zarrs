@@ -62,6 +62,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking**: Prefix synchronous partial codec traits with `Sync` to match their `Async`-prefixed counterparts
   - Rename `{Array,Bytes}Partial{Decoder,Encoder}Traits` to `Sync*` and `ArrayPartialDecoderSubchunkingTraits` to `SyncArrayPartialDecoderSubchunkingTraits`
 - **Breaking**: Unify `ByteIntervalPartialDecoder` and `AsyncByteIntervalPartialDecoder` into a generic `ByteIntervalPartialDecoder<T: ?Sized>` supporting both sync and async partial decoding
+- **Breaking**: The byte range iterator of `AsyncBytesPartialDecoderTraits::partial_decode_many` is no longer tied to the lifetime of `&self`, matching `SyncBytesPartialDecoderTraits`; implementations take `ByteRangeIterator<'_>`
 - **Breaking**: `ArrayBytes` and `ArrayBytesTarget` are non-exhaustive, so downstream matches require a wildcard arm
 - **Breaking**: `decode_into_array_bytes_target` takes the `&DataType` of the bytes, and checks the bytes and target against it before writing
 - **Breaking**: `update_array_bytes` takes `&DataType` instead of `DataTypeSize`, checking fixed, variable, and nested optional layouts against both the original bytes and update bytes
