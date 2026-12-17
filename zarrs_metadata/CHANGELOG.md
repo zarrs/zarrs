@@ -9,11 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.7.6](https://github.com/zarrs/zarrs/releases/tag/zarrs_metadata-v0.7.6) - 2026-12-17
 
-### Fixed
-- Preserve empty extension configurations and must_understand when serializing metadata
-
 ### Added
-- Implement `FromStr` for `ArrayMetadata`, `GroupMetadata`, and `MetadataV3`, preserving `TryFrom<&str>` support
+- Implement `FromStr` for `ArrayMetadata`, `GroupMetadata` and `MetadataV3`
+
+### Fixed
+- `MetadataV3` serialisation no longer drops `must_understand: false` or an empty `configuration`
+  - An empty `configuration` is now written as `{"name":"...","configuration":{}}` instead of `{"name":"..."}`
 
 ## [0.7.5](https://github.com/zarrs/zarrs/releases/tag/zarrs_metadata-v0.7.5) - 2026-05-13
 

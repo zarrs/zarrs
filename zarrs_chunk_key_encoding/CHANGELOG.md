@@ -10,8 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.2.1] - 2026-12-17
 
 ### Changed
-- Bump zarrs_metadata to 0.7.6, zarrs_plugin to 0.4.2 and zarrs_storage to 0.4.6 for metadata compatibility, reentrant factories and storage bounds fixes.
-- Bump `zarrs_storage` to 0.4.5
+- Bump `zarrs_metadata` to 0.7.6, `zarrs_plugin` to 0.4.2 and `zarrs_storage` to 0.4.6
 
 ## [0.2.0] - 2026-02-02
 

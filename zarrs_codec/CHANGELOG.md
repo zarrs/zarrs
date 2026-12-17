@@ -9,14 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.2.2] - 2026-12-17
 
+### Added
+- Add `ArrayToArrayCodecTraits::decoded_partial_decode_granularity`, which defaults to the codec's existing `partial_decode_granularity` (backport of #388)
+- Add `ArrayToBytesCodecTraits::is_decode_passthrough`, which defaults to `false`
+- Add `ArrayBytesFixedDisjointView::{copy_elements_from_slice,fill_elements}`
+
 ### Changed
-- Make `async-trait` optional and enable it only with the `async` feature (backport of `57c9bf45`).
-- Add defaulted `ArrayToArrayCodecTraits::decoded_partial_decode_granularity` to compose granularity without changing existing method signatures or custom implementation requirements (backport of #388).
-- Add conservative, defaulted decode-passthrough detection and document zero as unconstrained concurrency; bump zarrs_data_type to 0.9.1, zarrs_metadata to 0.7.6, zarrs_plugin to 0.4.2 and zarrs_chunk_grid to 0.5.2.
-- Bump `zarrs_storage` to 0.4.6
+- Only enable the `async-trait` dependency with the `async` feature (backport of `57c9bf45`)
+- `ArrayBytesFixedDisjointView` accepts an empty subset whatever its start, and computes its contiguous regions on first use
+- Document that a `CodecOptions` concurrent target of zero is unconstrained
+- Bump `zarrs_chunk_grid` to 0.5.2, `zarrs_data_type` to 0.9.1, `zarrs_metadata` to 0.7.6, `zarrs_plugin` to 0.4.2 and `zarrs_storage` to 0.4.6
 
 ### Fixed
-- Bound byte-interval reads, validate default partial decoder indexers, and compute disjoint-view regions lazily.
+- `{Async,}ByteIntervalPartialDecoder` returns `CodecError::InvalidByteRangeError` for byte ranges outside the interval
+  - Open-ended ranges previously read past the end of the interval
+- Default partial decoders and encoders validate the indexer against the chunk shape before reading or writing
 
 ## [0.2.1] - 2026-03-21
 

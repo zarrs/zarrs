@@ -10,7 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.4.2] - 2026-12-17
 
 ### Fixed
-- Release runtime registry locks before invoking factories, allowing nested registration.
+- `RuntimeRegistry::with_plugins` releases its lock before calling the closure, so factories can register or construct nested extensions without deadlocking
 
 ## [0.4.1] - 2026-02-02
 

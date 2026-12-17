@@ -9,12 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.4.6](https://github.com/zarrs/zarrs/releases/tag/zarrs_storage-v0.4.6) - 2026-12-17
 
-### Fixed
-- Validate batched MemoryStore spans before mutation and retain no-op empty updates
-- Clamp value reads at EOF and output capacity; correct async erase metrics and usage logs; fix standalone test feature gates. Batch MemoryStore writes and drop replaced values outside the lock.
-
 ### Added
-- Implement `FromStr` for `StoreKey` and `StorePrefix`, preserving `TryFrom<&str>` support
+- Implement `FromStr` for `StoreKey` and `StorePrefix`
+
+### Changed
+- `MemoryStore` stores values passed to `set` without copying, applies `set_partial_many` under a single lock, and drops replaced or erased values outside the lock
+
+### Fixed
+- `StorageValueIO::read` stops at the end of the value, and no longer panics when a store returns a different number of bytes than requested
+- `MemoryStore::set_partial_many` returns an error instead of panicking on an out-of-range offset, and leaves the value unchanged
+- `PerformanceMetricsStorageAdapter` counts keys erased through the async `erase` and `erase_many`
+- `UsageLogStorageAdapter` writes the prefix first in `erase_many` logs, and logs async `set_partial_many` in the same format as sync
 
 ## [0.4.5](https://github.com/zarrs/zarrs/releases/tag/zarrs_storage-v0.4.5) - 2026-07-23
 

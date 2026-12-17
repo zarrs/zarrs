@@ -10,46 +10,61 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.23.15](https://github.com/zarrs/zarrs/releases/tag/zarrs-v0.23.15) - 2026-12-17
 
 ### Added
-- Efficient async sharding partial writes using the existing codec interface, including generic indexers (backport of #433, `0da2d1ce`)
-- Support generic indexers in sharding codec partial writes, batching each affected subchunk and retaining duplicate update order (backport of #466/#469, `297b0f8b`/`18cd5ec7`)
-- Implement `Clone` and `Debug` for `Tensor`, retaining owned/borrowed bytes semantics (backport of #456, `fa226fa4`)
-- Implement `Debug`, `Clone` and `Default` for `MetadataRetrieveVersion` (backport of `1bcba576`)
-- Implement `Clone` for `Array` without a `Clone` bound on storage (backport of #435, `495aedee`)
-- Implement `Clone` for `ArrayBuilder` (backport of #412, `f9f24524`)
-- Implement `FromStr` for `NodePath`, preserving `TryFrom<&str>` support
+- Add an async partial encoder to the `sharding_indexed` codec (backport of #433)
+  - Previously, async partial encoding decoded and re-encoded the whole shard
+- Support generic indexers in `sharding_indexed` partial encoding, batched per subchunk with duplicate updates applied in order (backport of #466/#469)
+- Support optional data types in the `sharding_indexed` and `transpose` codecs
+- Implement `Clone` for `Array` without a `Clone` bound on storage (backport of #435) and for `ArrayBuilder` (backport of #412)
+- Implement `Clone` and `Debug` for `Tensor` (backport of #456)
+- Implement `Debug`, `Clone` and `Default` for `MetadataRetrieveVersion`
+- Implement `FromStr` for `NodePath`
 
 ### Changed
-- Warn instead of erroring on use of deprecated items, so deprecations in dependencies no longer break builds
-- Only enable the `zarrs_codec` `async-trait` dependency with the `async` feature (backport of `57c9bf45`).
-- Remove `zarrs_object_store` from this workspace; it is maintained in [its separate repository](https://github.com/zarrs/zarrs_object_store) (backport of #427, `3b34b847`)
-- Use the built-in async memory store and filesystem adapter in tests/examples instead of in-tree `zarrs_object_store`; remove the HTTP examples with that dependency (backport of #425, `cf820981`)
-- Reuse checksum buffers and per-thread Zstd decompressors, remove redundant shuffle/sharding/packbits/codec-chain copies and computations, retrieve complete cached chunks directly and decode async sharding subsets into disjoint outputs
-- Replace codec snapshots with the regression runner and retain reproducible JSON baselines/results; extend in-memory shard benchmarks
-- Bump `zarrs_filesystem` to 0.3.15 and `zarrs_storage` to 0.4.6
-  - Includes optional filesystem read-handle caching, atomic rename support, and the atomic-write storage adapter
-  - Filesystem partial writes now update values in place instead of reading and rewriting the entire value
+- *Behavioural change*: Write codec and storage transformer metadata as objects with a `configuration`, even if it is empty
+  - Zarr 3.0 implementations reject short-hand names, and `zarr-python` requires a `configuration` for `numcodecs.*` codecs
+- *Behavioural change*: Write the `bytes` data type fill value as a base64 string instead of an array of bytes, as `zarr-python` only reads base64
+- Improve performance
+  - Reuse checksum buffers (`adler32`, `crc32c`, `fletcher32`) and per-thread `zstd` decompressors, and remove copies in `shuffle`, `bytes`, `packbits` and codec chains
+  - `sharding_indexed`: batch generic indexer partial decodes per subchunk, and decode async subsets directly into the output
+  - Retrieve complete chunks from chunk caches without a subset copy
+  - Fetch child node metadata concurrently in async hierarchy discovery
+- `sharding_indexed` partial encoding respects the `concurrent_target` codec option instead of using unbounded parallelism
+- Bump minimum dependency versions: `zarrs_chunk_grid` 0.5.2, `zarrs_chunk_key_encoding` 0.2.1, `zarrs_codec` 0.2.2, `zarrs_data_type` 0.9.1, `zarrs_filesystem` 0.3.15, `zarrs_metadata` 0.7.6, `zarrs_metadata_ext` 0.4.5, `zarrs_plugin` 0.4.2 and `zarrs_storage` 0.4.6
+  - These add `AsyncMemoryStore`, `AtomicWriteStorageAdapter`, optional filesystem read-handle caching and atomic renames
+  - Filesystem writes are synced before returning, and filesystem partial writes update values in place instead of rewriting the whole value
+  - `zarrs_codec` only depends on `async-trait` with the `async` feature (backport of `57c9bf45`)
+- Bump `blusc` to 0.0.8, fixing decoding of some `blosc` data on `wasm32` targets (#558)
+- Remove the `async_http_array_read` and `sync_http_array_read` examples (backport of #425)
+- Move `zarrs_object_store` to [its own repository](https://github.com/zarrs/zarrs_object_store) (backport of #427)
 
 ### Fixed
-- Fix building with `unsafe_cell_slice` 0.2.4, which deprecates `UnsafeCellSlice::new_from_vec_with_spare_capacity`
-- Reset the sharding partial encoder index after a successful erase so the encoder can be reused
-- Build the sharding codec without `crc32c`, retaining the existing feature gates (backport of #385).
-- Compose partial-decode granularity through all array-to-array codecs, retaining the infallible query and conservative defaults for custom codecs (backport of #388).
-- Validate DLPack export buffer lengths and shapes without changing the `TensorLike` interface or `dlpark` dependency (backport of #456).
-- Validate encoded-cache chunk indices and subsets even when the stored chunk is absent (backport of #461), preserving existing chunk-grid bounds policies.
-- Propagate codec-specific options through `CodecChain`s used as nested array-to-bytes codecs (backport of #470).
-- Correct optional sharding and transpose decoding, generic sharding indexer batches, zero concurrency, partial-encode concurrency limits and append/index overflow before mutation
-- Propagate codec-specific options through optional, vlen and nested sharding chains
-- Serialize hierarchy tests that share configuration and read Node configuration before awaiting
-- Bump zarrs_data_type to 0.9.1, zarrs_chunk_key_encoding to 0.2.1 and zarrs_filesystem to 0.3.15
-- Backport codec and metadata correctness: blosc unaligned reads; packbits sign extension and bit offsets; bytes/packbits size overflow; bounded multipage gdeflate decoding; checksum suffix reads; legacy codec aliases/configurations; odd-length Fletcher32 with legacy checksum support; vlen malformed index lengths and index-width endianness
-- Correct fixedscaleoffset transforms, single-byte dtype parsing, fill-value transforms and f64 configuration precision
-- Preserve dimension names in stored metadata and V2-to-V3 conversion without changing mutator signatures
-- Validate partial decoded shapes and codec-chain cache representations; map empty reshape indexers to the encoded dimensionality
-- Bump zarrs_chunk_grid to 0.5.2, zarrs_codec to 0.2.2, zarrs_metadata to 0.7.6 and zarrs_metadata_ext to 0.4.5
-- Backport storage read bounds, async metrics, usage logging and reentrant plugin factories; bump zarrs_storage to 0.4.6 and zarrs_plugin to 0.4.2
-- Remove redundant slice conversions in rectangular chunk grids and sharding codecs to satisfy Clippy
-- Fixed decoding of some Blosc-encoded data on `wasm32` targets by bumping `blusc` to 0.0.8
-  - The `blosc` codec now passes a positive `typesize` to `blusc` when shuffling is disabled
+- `sharding_indexed`:
+  - Reset the partial encoder's cached index after `erase`, so a reused encoder no longer writes a stale index
+  - Update the shard index only after a successful write, and return an error instead of panicking on shard index offset or size overflow
+  - Build without the `crc32c` feature (backport of #385)
+- Codec chains:
+  - Compose `partial_decode_granularity` through all array-to-array codecs (backport of #388)
+  - Propagate codec-specific options to nested codec chains, including inside `optional`, `vlen` and `sharding_indexed` (backport of #470)
+  - Cache partial decoders with the encoded representation, which was wrong after `transpose`, `reshape` or `squeeze`
+- Read extension names and configurations written by older `zarrs` releases, which were rejected
+  - `bz2` and `gdeflate` (`https://codec.zarrs.dev/...` names), `fletcher32` and `vlen_v2` names
+  - `pcodec` name and configurations written by `zarrs` 0.11 to 0.15
+  - Legacy `zfp` and `zfpy` modes (via `zarrs_metadata_ext` 0.4.5)
+- `fletcher32` includes the last byte of odd-length data in the checksum, matching `numcodecs`
+  - Checksums written by older `zarrs` releases are still accepted, but `zarrs` ≤0.23.14 rejects odd-length checksums written by this release
+- `fixedscaleoffset` matches `numcodecs`: compute in `f64` (`f32` for `float32`), round half to even, keep `offset` and `scale` as `f64`, accept `|i1`, `|u1` and `b1`, and transform the fill value
+- `blosc` partial decoding of byte ranges not aligned to the typesize returned wrong data, and corrupt data or invalid byte ranges panicked
+- `packbits` sign extension of padded bytes, and partial decoding with a nonzero `first_bit`, returned wrong data
+- `crc32c` and `fletcher32` partial decoding of suffix byte ranges returned the checksum
+- Return errors instead of panicking on:
+  - malformed `gdeflate` data, whose decoded size is now bounded
+  - malformed `vlen` index lengths, and `vlen` `uint32` indexes on big-endian targets are now decoded correctly
+  - `bytes` and `packbits` size overflow
+- Validate indexer bounds in `transpose` and `squeeze`, and map an empty indexer to the encoded dimensionality in `reshape`
+- Encoded chunk caches validate chunk indices and subsets even when the chunk is absent (backport of #461)
+- Validate buffer lengths and shapes in DLPack export, adding `TensorError::{InsufficientBytes,UnsupportedShape}` (backport of #456)
+- `Array::set_dimension_names` updates stored V3 metadata, and V2 to V3 metadata conversion keeps dimension names
+- Async `retrieve_encoded_chunks` and async `crc32c`/`fletcher32` partial decoding no longer hang with a `concurrent_target` of zero, which is unconstrained
 
 ## [0.23.14](https://github.com/zarrs/zarrs/releases/tag/zarrs-v0.23.14) - 2026-08-15
 

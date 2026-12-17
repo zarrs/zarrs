@@ -9,11 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.4.5](https://github.com/zarrs/zarrs/releases/tag/zarrs_metadata_ext-v0.4.5) - 2026-12-17
 
+### Added
+- Add `FixedScaleOffsetCodecConfiguration::NumcodecsF64` and `FixedScaleOffsetCodecConfigurationNumcodecsF64`
+  - *Behavioural change*: `fixedscaleoffset` configurations now deserialise to this variant, so `offset` and `scale` are no longer rounded to `f32`
+- Add `PcodecCodecConfiguration::Legacy` and `PcodecCodecConfigurationLegacy` (with `to_v1`) to read `pcodec` configurations written by `zarrs` 0.11 to 0.15
+
 ### Changed
-- Bump zarrs_metadata to 0.7.6 to preserve empty configurations and must_understand.
+- Bump `zarrs_metadata` to 0.7.6
 
 ### Fixed
-- Read legacy pcodec and zfp configurations and integer/string zfpy modes; add an f64 fixedscaleoffset configuration while retaining the existing f32 variant.
+- Read the `zfp` modes `fixedrate`, `fixedprecision` and `fixedaccuracy` written by `zarrs` 0.10 to 0.15
+- Read string `zfpy` modes (e.g. `"fixed_rate"`) written by `zarrs` 0.20 to 0.22
 
 ## [0.4.4](https://github.com/zarrs/zarrs/releases/tag/zarrs_metadata_ext-v0.4.4) - 2026-05-16
 

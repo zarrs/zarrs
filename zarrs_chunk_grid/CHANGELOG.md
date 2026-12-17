@@ -9,9 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.5.2] - 2026-12-17
 
+### Added
+- Add `Indexer::validate`, with a default implementation, to check an indexer's dimensionality and bounds against an array shape
+
+### Changed
+- *Behavioural change*: An empty subset is in bounds of any shape with the same dimensionality, whatever its start
+  - Affects `ArraySubsetTraits::inbounds{,_shape}`, `ContiguousIndices::new` and `LinearisedIndices::new`
+- `Indexer::as_array_subset` returns the subset for range indexers (`&[Range<u64>]`, `Vec<Range<u64>>`)
+- Bump `zarrs_metadata` to 0.7.6 and `zarrs_plugin` to 0.4.2
+
 ### Fixed
-- Correct range-indexer subset detection, dimensionality checks and empty-indexer bounds; add defaulted Indexer::validate to preserve custom implementations.
-- Remove redundant slice conversions in the `Vec<ArrayIndices>` indexer implementation to satisfy Clippy
+- `ravel_indices` returns `None` when `indices` and `shape` have different lengths, instead of a wrong index
 
 ## [0.5.1] - 2026-02-08
 
