@@ -347,6 +347,7 @@ impl ArrayToBytesCodecTraits for ShardingCodec {
                 let mut decoded_shard = Vec::<u8>::with_capacity(size_output);
 
                 {
+                    #[allow(deprecated)]
                     let output =
                         UnsafeCellSlice::new_from_vec_with_spare_capacity(&mut decoded_shard);
                     let decode_chunk = |chunk_index: usize| {
@@ -869,6 +870,7 @@ impl ShardingCodec {
             .iter()
             .map(|i| usize::try_from(i.get()).unwrap())
             .product::<usize>();
+        #[allow(deprecated)]
         let shard_slice = UnsafeCellSlice::new_from_vec_with_spare_capacity(&mut shard);
         // Encode the shards and update the shard index
         let encoded_shard_offset = match self.options.subchunk_write_order() {
@@ -1106,6 +1108,7 @@ impl ShardingCodec {
             ShardingIndexLocation::Start => index_encoded_size,
             ShardingIndexLocation::End => 0,
         };
+        #[allow(deprecated)]
         let shard_slice = UnsafeCellSlice::new_from_vec_with_spare_capacity(&mut shard);
 
         // Write shard and update shard index

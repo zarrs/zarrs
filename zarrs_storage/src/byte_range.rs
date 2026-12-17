@@ -241,6 +241,7 @@ pub fn extract_byte_ranges_concat<R: Into<ByteRange>>(
         return Ok(vec![]);
     }
     let mut out = Vec::with_capacity(out_size);
+    #[allow(deprecated)]
     let out_slice = UnsafeCellSlice::new_from_vec_with_spare_capacity(&mut out);
     let mut offset: usize = 0;
     for (length, start) in &lengths_and_starts {

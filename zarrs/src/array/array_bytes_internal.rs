@@ -318,6 +318,7 @@ impl FixedDecodeBuffers {
         CodecError,
     > {
         let subset = ArraySubset::new_with_shape(self.shape.clone());
+        #[allow(deprecated)]
         let data_view = unsafe {
             // SAFETY: the view is the only view of the data
             ArrayBytesFixedDisjointView::new(
@@ -327,6 +328,7 @@ impl FixedDecodeBuffers {
                 subset.clone(),
             )?
         };
+        #[allow(deprecated)]
         let mask_views = self
             .masks
             .iter_mut()

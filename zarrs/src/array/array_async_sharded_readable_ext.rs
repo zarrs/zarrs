@@ -635,6 +635,7 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits + 'static> AsyncArrayShardedR
                         } else {
                             let mut output = Vec::with_capacity(size_output);
                             {
+                                #[allow(deprecated)]
                                 let output =
                                     UnsafeCellSlice::new_from_vec_with_spare_capacity(&mut output);
                                 let retrieve_shard_into_slice =

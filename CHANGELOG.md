@@ -30,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Filesystem partial writes now update values in place instead of reading and rewriting the entire value
 
 ### Fixed
+- Fix building with `unsafe_cell_slice` 0.2.4, which deprecates `UnsafeCellSlice::new_from_vec_with_spare_capacity`
 - Reset the sharding partial encoder index after a successful erase so the encoder can be reused
 - Build the sharding codec without `crc32c`, retaining the existing feature gates (backport of #385).
 - Compose partial-decode granularity through all array-to-array codecs, retaining the infallible query and conservative defaults for custom codecs (backport of #388).

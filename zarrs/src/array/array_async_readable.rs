@@ -692,8 +692,10 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits + 'static> Array<TStorage> {
             .collect();
 
         {
+            #[allow(deprecated)]
             let data_output_slice =
                 UnsafeCellSlice::new_from_vec_with_spare_capacity(&mut data_output);
+            #[allow(deprecated)]
             let mask_output_slices: Vec<_> = mask_outputs
                 .iter_mut()
                 .map(UnsafeCellSlice::new_from_vec_with_spare_capacity)
