@@ -149,6 +149,11 @@ pub trait AsyncArrayReadOps: ArrayOps {
 
     /// Read and decode the chunk at `chunk_indices` into its bytes if it exists.
     ///
+    /// Even a missing chunk can cost a storage lookup. For very sparse arrays, these
+    /// lookups can dominate a full scan. If you know bounds covering all stored chunks,
+    /// use [`chunks_in_array_subset`](ArrayOps::chunks_in_array_subset) to limit the scan.
+    /// See the [sparse array example](https://github.com/zarrs/zarrs/blob/main/zarrs/examples/sparse_array_read.rs).
+    ///
     /// # Errors
     /// Returns an [`ArrayError`] if
     ///  - `chunk_indices` are invalid,
