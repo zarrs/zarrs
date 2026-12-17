@@ -146,7 +146,7 @@ impl CodecTraits for FixedScaleOffsetCodec {
         Ok(Some(configuration.into()))
     }
 
-    fn partial_decoder_capability(&self) -> PartialDecoderCapability {
+    fn partial_decoder_capability(&self, _options: &CodecOptions) -> PartialDecoderCapability {
         // NOTE: the default array-to-array partial decoder supports partial read/decode
         PartialDecoderCapability {
             partial_read: true,

@@ -31,7 +31,7 @@ impl CodecTraits for TestPassthroughCodec {
         Ok(Some(Configuration::default()))
     }
 
-    fn partial_decoder_capability(&self) -> PartialDecoderCapability {
+    fn partial_decoder_capability(&self, _options: &CodecOptions) -> PartialDecoderCapability {
         PartialDecoderCapability {
             partial_read: false,
             partial_decode: false,

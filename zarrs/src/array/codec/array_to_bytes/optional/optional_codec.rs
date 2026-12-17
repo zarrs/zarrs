@@ -273,7 +273,7 @@ impl CodecTraits for OptionalCodec {
         Ok(Some(configuration.into()))
     }
 
-    fn partial_decoder_capability(&self) -> PartialDecoderCapability {
+    fn partial_decoder_capability(&self, _options: &CodecOptions) -> PartialDecoderCapability {
         // For now, disable partial decoding
         PartialDecoderCapability {
             partial_read: false,

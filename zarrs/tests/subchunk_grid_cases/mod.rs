@@ -64,7 +64,7 @@ impl CodecTraits for IdentityCodec {
         Ok(Some(Configuration::default()))
     }
 
-    fn partial_decoder_capability(&self) -> PartialDecoderCapability {
+    fn partial_decoder_capability(&self, _options: &CodecOptions) -> PartialDecoderCapability {
         // The default array-to-array partial decoder supports partial read/decode.
         PartialDecoderCapability {
             partial_read: true,
@@ -249,7 +249,7 @@ impl CodecTraits for DefaultPartialTransposeCodec {
         self.inner.configuration(version, options)
     }
 
-    fn partial_decoder_capability(&self) -> PartialDecoderCapability {
+    fn partial_decoder_capability(&self, _options: &CodecOptions) -> PartialDecoderCapability {
         PartialDecoderCapability {
             partial_read: true,
             partial_decode: true,

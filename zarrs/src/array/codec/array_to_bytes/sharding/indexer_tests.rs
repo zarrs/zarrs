@@ -63,7 +63,7 @@ impl CodecTraits for CountingCodec<dyn UnboundArrayToBytesCodecTraits> {
         Ok(None)
     }
 
-    fn partial_decoder_capability(&self) -> PartialDecoderCapability {
+    fn partial_decoder_capability(&self, _options: &CodecOptions) -> PartialDecoderCapability {
         // Keep the wrapper visible even when its inner codec caches decoded data.
         PartialDecoderCapability {
             partial_read: true,
