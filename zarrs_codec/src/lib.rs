@@ -90,6 +90,9 @@ pub use array_bytes::{
 mod byte_interval_partial_decoder;
 pub use byte_interval_partial_decoder::ByteIntervalPartialDecoder;
 
+mod map_byte_ranges;
+pub use map_byte_ranges::map_byte_ranges;
+
 use derive_more::derive::Display;
 pub use options::{CodecMetadataOptions, CodecOptions, ValidateChecksums};
 use thiserror::Error;

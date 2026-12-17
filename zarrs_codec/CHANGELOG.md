@@ -46,6 +46,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `ArrayBytesMask::new` checks raw bytes once, returning the new `ArrayBytesMaskCreateError` (`CodecError::ArrayBytesMaskCreate`), and `From<Vec<bool>>`/`From<&[bool]>` convert without copying or checking
 - Implement `{Sync,Async}BytesPartial{Encoder,Decoder}Traits` for `(TStorage: *StorageTraits, StoreKey)`
 - Implement `From<CowBytes>` for `ArrayBytes`
+- Add `map_byte_ranges`, which maps and validates the byte ranges a partial decoder passes to its input, without allocating a `Vec` for a few ranges
 
 ### Changed
 - Borrow the chunk shape during encoding when the codec chain has no array-to-array stages
