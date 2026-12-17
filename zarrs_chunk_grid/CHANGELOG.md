@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.5.2] - 2026-10-15
+## [0.5.2] - 2026-12-17
 
 ### Fixed
 - Correct range-indexer subset detection, dimensionality checks and empty-indexer bounds; add defaulted Indexer::validate to preserve custom implementations.

@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased](https://github.com/zarrs/zarrs/compare/zarrs_storage-v0.4.6...HEAD)
 
-## [0.4.6](https://github.com/zarrs/zarrs/releases/tag/zarrs_storage-v0.4.6) - 2026-10-15
+## [0.4.6](https://github.com/zarrs/zarrs/releases/tag/zarrs_storage-v0.4.6) - 2026-12-17
 
 ### Fixed
 - Validate batched MemoryStore spans before mutation and retain no-op empty updates

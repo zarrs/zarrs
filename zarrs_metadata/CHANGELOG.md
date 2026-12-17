@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased](https://github.com/zarrs/zarrs/compare/zarrs_metadata-v0.7.6...HEAD)
 
-## [0.7.6](https://github.com/zarrs/zarrs/releases/tag/zarrs_metadata-v0.7.6) - 2026-10-15
+## [0.7.6](https://github.com/zarrs/zarrs/releases/tag/zarrs_metadata-v0.7.6) - 2026-12-17
 
 ### Fixed
 - Preserve empty extension configurations and must_understand when serializing metadata

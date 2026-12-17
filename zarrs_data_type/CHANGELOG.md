@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.9.1] - 2026-10-15
+## [0.9.1] - 2026-12-17
 
 ### Changed
 - Add a conservative, defaulted bytes decode-passthrough predicate; bump zarrs_metadata to 0.7.6 and zarrs_plugin to 0.4.2.

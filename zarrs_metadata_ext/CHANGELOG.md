@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased](https://github.com/zarrs/zarrs/compare/zarrs_metadata_ext-v0.4.5...HEAD)
 
-## [0.4.5](https://github.com/zarrs/zarrs/releases/tag/zarrs_metadata_ext-v0.4.5) - 2026-10-15
+## [0.4.5](https://github.com/zarrs/zarrs/releases/tag/zarrs_metadata_ext-v0.4.5) - 2026-12-17
 
 ### Changed
 - Bump zarrs_metadata to 0.7.6 to preserve empty configurations and must_understand.

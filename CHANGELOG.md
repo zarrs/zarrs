@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased](https://github.com/zarrs/zarrs/compare/zarrs-v0.23.15...HEAD)
 
-## [0.23.15](https://github.com/zarrs/zarrs/releases/tag/zarrs-v0.23.15) - 2026-10-15
+## [0.23.15](https://github.com/zarrs/zarrs/releases/tag/zarrs-v0.23.15) - 2026-12-17
 
 ### Added
 - Efficient async sharding partial writes using the existing codec interface, including generic indexers (backport of #433, `0da2d1ce`)
