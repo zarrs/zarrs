@@ -125,6 +125,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `ArrayBytes::validate` checks the length of optional masks, rather than iterating over them, as their values are 0 or 1 by construction
   - Compute the contiguous regions of `ArrayBytesFixedDisjointView` once per view, without allocating for up to four dimensions
   - Reserve capacity for storage-backed partial decoding, mutex-backed decoding, and fallible output-shape conversions
+  - `ByteIntervalPartialDecoder` validates a single byte range without boxing it, and a few byte ranges without allocating a `Vec`
   - Box the private array subsets in `SubsetOutOfBoundsError` to keep codec errors small
 - Bump `zarrs_metadata` to 0.7.6, `itertools` to 0.15.0, and `unsafe_cell_slice` to 0.2.4
 - Add the `ambisync` dependency, which derives synchronous code from asynchronous code
