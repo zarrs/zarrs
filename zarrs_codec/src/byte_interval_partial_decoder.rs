@@ -4,11 +4,12 @@ use zarrs_byte_range::{ByteLength, ByteOffset, ByteRange, InvalidByteRangeError}
 use zarrs_storage::StorageError;
 use zarrs_storage::byte_range::ByteRangeIterator;
 
+use ambisync::ambisync;
+
 use crate::{CodecError, CodecOptions, CowBytes, Resources};
 
-#[cfg(feature = "async")]
+#[ambisync]
 use crate::AsyncBytesPartialDecoderTraits;
-use crate::SyncBytesPartialDecoderTraits;
 
 /// Map byte ranges within the interval `byte_offset..byte_offset + byte_length` to byte ranges of the whole input.
 ///
@@ -54,35 +55,7 @@ impl<T: ?Sized> ByteIntervalPartialDecoder<T> {
     }
 }
 
-impl<T: SyncBytesPartialDecoderTraits + ?Sized + 'static> SyncBytesPartialDecoderTraits
-    for ByteIntervalPartialDecoder<T>
-{
-    fn exists(&self) -> Result<bool, StorageError> {
-        self.input_handle.exists()
-    }
-
-    fn size_held(&self) -> usize {
-        self.input_handle.size_held()
-    }
-
-    fn partial_decode_many(
-        &self,
-        byte_ranges: ByteRangeIterator,
-        options: &CodecOptions,
-        resources: &Resources,
-    ) -> Result<Option<Vec<CowBytes<'_>>>, CodecError> {
-        let byte_ranges = interval_byte_ranges(byte_ranges, self.byte_offset, self.byte_length)?;
-        self.input_handle
-            .partial_decode_many(Box::new(byte_ranges.into_iter()), options, resources)
-    }
-
-    fn supports_partial_decode(&self) -> bool {
-        self.input_handle.supports_partial_decode()
-    }
-}
-
-#[cfg(feature = "async")]
-#[maybe_send_sync::async_trait]
+#[ambisync(async(flavor = async_trait(path = maybe_send_sync::async_trait)))]
 impl<T: AsyncBytesPartialDecoderTraits + ?Sized + 'static> AsyncBytesPartialDecoderTraits
     for ByteIntervalPartialDecoder<T>
 {

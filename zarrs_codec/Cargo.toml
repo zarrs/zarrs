@@ -13,6 +13,7 @@ keywords = ["zarr", "zarrs"]
 categories = ["encoding"]
 
 [dependencies]
+ambisync = "0.1.2"
 bytemuck = { version = "1.14.0", features = ["must_cast", "extern_crate_alloc"] }
 bytes.workspace = true
 cowbytes.workspace = true
@@ -37,3 +38,10 @@ async = ["dep:futures", "maybe_send_sync/async_trait", "zarrs_storage/async"]
 
 [lints]
 workspace = true
+
+# Options shared by every `#[ambisync]` item in the crate.
+[package.metadata.ambisync]
+defaults = '''
+sync(fns("async_{}"), types("Async{} => Sync{}")),
+async(feature = "async")
+'''

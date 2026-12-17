@@ -681,7 +681,7 @@ impl ArrayToBytesCodecSubchunkingTraits for CodecChainBound {
     }
 }
 
-#[cfg_attr(feature = "async", maybe_send_sync::async_trait)]
+#[ambisync::paired(async(flavor = async_trait(path = maybe_send_sync::async_trait)))]
 impl ArrayToBytesCodecTraits for CodecChainBound {
     fn into_dyn(self: Arc<Self>) -> ArrayToBytesCodec {
         self
@@ -783,131 +783,6 @@ impl ArrayToBytesCodecTraits for CodecChainBound {
         }
     }
 
-    fn partial_decoder(
-        self: Arc<Self>,
-        mut input_handle: SyncBytesPartialDecoder,
-        shape: &[NonZeroU64],
-        options: &CodecOptions,
-        resources: &Resources,
-    ) -> Result<SyncArrayPartialDecoder, CodecError> {
-        let (array_representations, bytes_representations) = self.get_representations(shape)?;
-        let mut codec_index = 0;
-        for (codec, bytes_representation) in std::iter::zip(
-            self.bytes_to_bytes.iter().rev(),
-            bytes_representations.iter().rev().skip(1),
-        ) {
-            if Some(codec_index) == self.cache_index {
-                input_handle = Arc::new(BytesPartialDecoderCache::new(
-                    &*input_handle,
-                    options,
-                    resources,
-                )?);
-            }
-            codec_index += 1;
-            input_handle = Arc::clone(codec).partial_decoder(
-                input_handle,
-                bytes_representation,
-                options,
-                resources,
-            )?;
-        }
-
-        if Some(codec_index) == self.cache_index {
-            input_handle = Arc::new(BytesPartialDecoderCache::new(
-                &*input_handle,
-                options,
-                resources,
-            )?);
-        }
-
-        let mut input_handle = {
-            let (shape, _data_type) = array_representations.last().unwrap();
-            codec_index += 1;
-            self.array_to_bytes
-                .clone()
-                .partial_decoder(input_handle, shape, options, resources)?
-        };
-
-        for (codec, representations) in std::iter::zip(
-            self.array_to_array.iter().rev(),
-            array_representations.windows(2).rev(),
-        ) {
-            let [(shape, _), (encoded_shape, encoded_data_type)] = representations else {
-                unreachable!()
-            };
-            if Some(codec_index) == self.cache_index {
-                // The cache wraps the input handle, which decodes to this codec's encoded representation
-                input_handle = Arc::new(ArrayPartialDecoderCache::new(
-                    &*input_handle,
-                    encoded_shape.clone(),
-                    encoded_data_type.clone(),
-                    options,
-                    resources,
-                )?);
-            }
-            codec_index += 1;
-            input_handle =
-                codec
-                    .clone()
-                    .partial_decoder(input_handle, shape, options, resources)?;
-        }
-
-        if Some(codec_index) == self.cache_index {
-            let (shape, data_type) = array_representations.first().unwrap();
-            input_handle = Arc::new(ArrayPartialDecoderCache::new(
-                &*input_handle,
-                shape.clone(),
-                data_type.clone(),
-                options,
-                resources,
-            )?);
-        }
-
-        Ok(input_handle)
-    }
-
-    fn partial_encoder(
-        self: Arc<Self>,
-        mut input_output_handle: SyncBytesPartialEncoder,
-        shape: &[NonZeroU64],
-        options: &CodecOptions,
-        resources: &Resources,
-    ) -> Result<SyncArrayPartialEncoder, CodecError> {
-        let (array_representations, bytes_representations) = self.get_representations(shape)?;
-
-        for (codec, bytes_representation) in std::iter::zip(
-            self.bytes_to_bytes.iter().rev(),
-            bytes_representations.iter().rev().skip(1),
-        ) {
-            input_output_handle = Arc::clone(codec).partial_encoder(
-                input_output_handle,
-                bytes_representation,
-                options,
-                resources,
-            )?;
-        }
-
-        let mut input_output_handle = self.array_to_bytes.clone().partial_encoder(
-            input_output_handle,
-            &array_representations.last().unwrap().0,
-            options,
-            resources,
-        )?;
-
-        for (codec, (shape, _data_type)) in std::iter::zip(
-            self.array_to_array.iter().rev(),
-            array_representations.iter().rev().skip(1),
-        ) {
-            input_output_handle =
-                codec
-                    .clone()
-                    .partial_encoder(input_output_handle, shape, options, resources)?;
-        }
-
-        Ok(input_output_handle)
-    }
-
-    #[cfg(feature = "async")]
     async fn async_partial_decoder(
         self: Arc<Self>,
         mut input_handle: AsyncBytesPartialDecoder,
@@ -992,7 +867,6 @@ impl ArrayToBytesCodecTraits for CodecChainBound {
         Ok(input_handle)
     }
 
-    #[cfg(feature = "async")]
     async fn async_partial_encoder(
         self: Arc<Self>,
         mut input_output_handle: AsyncBytesPartialEncoder,
