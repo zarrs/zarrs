@@ -4,18 +4,66 @@ use ambisync::ambisync;
 
 #[ambisync]
 use zarrs_codec::AsyncBytesPartialDecoderTraits;
-use zarrs_codec::{CodecError, CodecOptions, CowBytes, Resources};
+use zarrs_codec::{
+    BytesRepresentation, BytesToBytesCodecTraits, CodecError, CodecOptions, CodecPartialDefault,
+    CowBytes, Resources,
+};
+
+use super::strip_prefix_partial_decoder::StripPrefixPartialDecoder;
+use super::strip_suffix_partial_decoder::StripSuffixPartialDecoder;
 use zarrs_storage::StorageError;
 use zarrs_storage::byte_range::ByteRangeIterator;
 
+/// The location of the checksum in the encoded bytes.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum ChecksumLocation {
+    /// The checksum precedes the decoded bytes.
+    #[cfg_attr(
+        not(any(feature = "adler32", feature = "crc32c")),
+        expect(
+            dead_code,
+            reason = "only adler32 and crc32c checksums can precede the decoded bytes"
+        )
+    )]
+    Start,
+    /// The checksum follows the decoded bytes.
+    End,
+}
+
+/// Create the partial decoder of a checksum `codec`.
+///
+/// Reads that the options of each read require to be validated decode the whole chunk with `codec`.
+/// Other reads strip the checksum, reading only the requested bytes.
+#[ambisync]
+pub(super) fn async_checksum_partial_decoder(
+    codec: Arc<dyn BytesToBytesCodecTraits>,
+    input_handle: Arc<dyn AsyncBytesPartialDecoderTraits>,
+    decoded_representation: &BytesRepresentation,
+    location: ChecksumLocation,
+    checksum_size: usize,
+) -> Arc<dyn AsyncBytesPartialDecoderTraits> {
+    let checked: Arc<dyn AsyncBytesPartialDecoderTraits> = Arc::new(
+        CodecPartialDefault::new_bytes(input_handle.clone(), *decoded_representation, codec),
+    );
+    let unchecked: Arc<dyn AsyncBytesPartialDecoderTraits> = match location {
+        ChecksumLocation::Start => {
+            Arc::new(StripPrefixPartialDecoder::new(input_handle, checksum_size))
+        }
+        ChecksumLocation::End => {
+            Arc::new(StripSuffixPartialDecoder::new(input_handle, checksum_size))
+        }
+    };
+    Arc::new(ChecksumPartialDecoder::new(checked, unchecked))
+}
+
 /// Select the validating or range-only decoder using the options of each read.
-pub(super) struct ChecksumPartialDecoder<T: ?Sized> {
+struct ChecksumPartialDecoder<T: ?Sized> {
     checked: Arc<T>,
     unchecked: Arc<T>,
 }
 
 impl<T: ?Sized> ChecksumPartialDecoder<T> {
-    pub(super) fn new(checked: Arc<T>, unchecked: Arc<T>) -> Self {
+    fn new(checked: Arc<T>, unchecked: Arc<T>) -> Self {
         Self { checked, unchecked }
     }
 

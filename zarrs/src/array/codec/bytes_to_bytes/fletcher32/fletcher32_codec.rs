@@ -4,9 +4,12 @@ use num::Integer;
 use zarrs_plugin::ZarrVersion;
 
 use super::{CHECKSUM_SIZE, Fletcher32CodecConfiguration, Fletcher32CodecConfigurationV1};
-use crate::array::codec::bytes_to_bytes::checksum_partial_decoder::ChecksumPartialDecoder;
+#[cfg(feature = "async")]
+use crate::array::codec::bytes_to_bytes::checksum_partial_decoder::async_checksum_partial_decoder;
+use crate::array::codec::bytes_to_bytes::checksum_partial_decoder::{
+    ChecksumLocation, checksum_partial_decoder,
+};
 use crate::array::codec::bytes_to_bytes::into_owned_with_spare_capacity;
-use crate::array::codec::bytes_to_bytes::strip_suffix_partial_decoder::StripSuffixPartialDecoder;
 use crate::array::{BytesRepresentation, CowBytes};
 #[cfg(feature = "async")]
 use zarrs_codec::AsyncBytesPartialDecoderTraits;
@@ -163,15 +166,13 @@ impl BytesToBytesCodecTraits for Fletcher32Codec {
         _options: &CodecOptions,
         _resources: &Resources,
     ) -> Result<Arc<dyn AsyncBytesPartialDecoderTraits>, CodecError> {
-        let checked: Arc<dyn AsyncBytesPartialDecoderTraits> =
-            Arc::new(zarrs_codec::CodecPartialDefault::new_bytes(
-                input_handle.clone(),
-                *decoded_representation,
-                self.into_dyn(),
-            ));
-        let unchecked: Arc<dyn AsyncBytesPartialDecoderTraits> =
-            Arc::new(StripSuffixPartialDecoder::new(input_handle, CHECKSUM_SIZE));
-        Ok(Arc::new(ChecksumPartialDecoder::new(checked, unchecked)))
+        Ok(async_checksum_partial_decoder(
+            self.into_dyn(),
+            input_handle,
+            decoded_representation,
+            ChecksumLocation::End,
+            CHECKSUM_SIZE,
+        ))
     }
 
     fn encoded_representation(

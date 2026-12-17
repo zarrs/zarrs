@@ -4,10 +4,12 @@ use zarrs_metadata_ext::codec::crc32c::Crc32cCodecConfigurationLocation;
 use zarrs_plugin::ZarrVersion;
 
 use super::{CHECKSUM_SIZE, Crc32cCodecConfiguration, Crc32cCodecConfigurationV1};
-use crate::array::codec::bytes_to_bytes::checksum_partial_decoder::ChecksumPartialDecoder;
+#[cfg(feature = "async")]
+use crate::array::codec::bytes_to_bytes::checksum_partial_decoder::async_checksum_partial_decoder;
+use crate::array::codec::bytes_to_bytes::checksum_partial_decoder::{
+    ChecksumLocation, checksum_partial_decoder,
+};
 use crate::array::codec::bytes_to_bytes::into_owned_with_spare_capacity;
-use crate::array::codec::bytes_to_bytes::strip_prefix_partial_decoder::StripPrefixPartialDecoder;
-use crate::array::codec::bytes_to_bytes::strip_suffix_partial_decoder::StripSuffixPartialDecoder;
 use crate::array::{BytesRepresentation, CowBytes};
 #[cfg(feature = "async")]
 use zarrs_codec::AsyncBytesPartialDecoderTraits;
@@ -153,21 +155,17 @@ impl BytesToBytesCodecTraits for Crc32cCodec {
         _options: &CodecOptions,
         _resources: &Resources,
     ) -> Result<Arc<dyn AsyncBytesPartialDecoderTraits>, CodecError> {
-        let checked: Arc<dyn AsyncBytesPartialDecoderTraits> =
-            Arc::new(zarrs_codec::CodecPartialDefault::new_bytes(
-                input_handle.clone(),
-                *decoded_representation,
-                self.clone().into_dyn(),
-            ));
-        let unchecked: Arc<dyn AsyncBytesPartialDecoderTraits> = match self.0 {
-            Crc32cCodecConfigurationLocation::End => {
-                Arc::new(StripSuffixPartialDecoder::new(input_handle, CHECKSUM_SIZE))
-            }
-            Crc32cCodecConfigurationLocation::Start => {
-                Arc::new(StripPrefixPartialDecoder::new(input_handle, CHECKSUM_SIZE))
-            }
+        let location = match self.0 {
+            Crc32cCodecConfigurationLocation::Start => ChecksumLocation::Start,
+            Crc32cCodecConfigurationLocation::End => ChecksumLocation::End,
         };
-        Ok(Arc::new(ChecksumPartialDecoder::new(checked, unchecked)))
+        Ok(async_checksum_partial_decoder(
+            self.into_dyn(),
+            input_handle,
+            decoded_representation,
+            location,
+            CHECKSUM_SIZE,
+        ))
     }
 
     fn encoded_representation(
