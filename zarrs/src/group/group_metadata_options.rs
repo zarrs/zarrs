@@ -1,7 +1,7 @@
 use crate::config::MetadataConvertVersion;
 
 /// Options for writing group metadata.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct GroupMetadataOptions {
     convert_version: MetadataConvertVersion,
 }

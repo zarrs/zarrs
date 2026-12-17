@@ -351,7 +351,7 @@ pub fn global_config_mut() -> RwLockWriteGuard<'static, Config> {
 /// The metadata version to retrieve.
 ///
 /// Used with [`crate::array::Array::open_opt`], [`crate::group::Group::open_opt`].
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub enum MetadataRetrieveVersion {
     /// Either Zarr V3 or V2. V3 is prioritised over V2 if found.
     #[default]

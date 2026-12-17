@@ -13,8 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Efficient async sharding partial writes using the existing codec interface, including generic indexers (backport of #433, `0da2d1ce`)
 - Support generic indexers in sharding codec partial writes, batching each affected subchunk and retaining duplicate update order (backport of #466/#469, `297b0f8b`/`18cd5ec7`)
 - Implement `Clone` and `Debug` for `Tensor`, retaining owned/borrowed bytes semantics (backport of #456, `fa226fa4`)
-- Implement `Copy` for `GroupMetadataOptions` (backport of #399, `f662c596`)
-- Implement `Debug`, `Clone`, `Copy` and `Default` for `MetadataRetrieveVersion` (backport of `1bcba576`)
+- Implement `Debug`, `Clone` and `Default` for `MetadataRetrieveVersion` (backport of `1bcba576`)
 - Implement `Clone` for `Array` without a `Clone` bound on storage (backport of #435, `495aedee`)
 - Implement `Clone` for `ArrayBuilder` (backport of #412, `f9f24524`)
 - Implement `FromStr` for `NodePath`, preserving `TryFrom<&str>` support
