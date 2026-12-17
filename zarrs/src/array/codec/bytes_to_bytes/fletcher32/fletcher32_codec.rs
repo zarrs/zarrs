@@ -96,7 +96,7 @@ pub(super) fn h5_checksum_fletcher32(data: &[u8]) -> u32 {
     (sum2 << 16) | sum1
 }
 
-#[cfg_attr(feature = "async", maybe_send_sync::async_trait)]
+#[ambisync::paired(async(flavor = async_trait(path = maybe_send_sync::async_trait)))]
 impl BytesToBytesCodecTraits for Fletcher32Codec {
     fn into_dyn(self: Arc<Self>) -> Arc<dyn BytesToBytesCodecTraits> {
         self as Arc<dyn BytesToBytesCodecTraits>
@@ -156,25 +156,6 @@ impl BytesToBytesCodecTraits for Fletcher32Codec {
         }
     }
 
-    fn partial_decoder(
-        self: Arc<Self>,
-        input_handle: Arc<dyn SyncBytesPartialDecoderTraits>,
-        decoded_representation: &BytesRepresentation,
-        _options: &CodecOptions,
-        _resources: &Resources,
-    ) -> Result<Arc<dyn SyncBytesPartialDecoderTraits>, CodecError> {
-        let checked: Arc<dyn SyncBytesPartialDecoderTraits> =
-            Arc::new(zarrs_codec::CodecPartialDefault::new_bytes(
-                input_handle.clone(),
-                *decoded_representation,
-                self.into_dyn(),
-            ));
-        let unchecked: Arc<dyn SyncBytesPartialDecoderTraits> =
-            Arc::new(StripSuffixPartialDecoder::new(input_handle, CHECKSUM_SIZE));
-        Ok(Arc::new(ChecksumPartialDecoder::new(checked, unchecked)))
-    }
-
-    #[cfg(feature = "async")]
     async fn async_partial_decoder(
         self: Arc<Self>,
         input_handle: Arc<dyn AsyncBytesPartialDecoderTraits>,

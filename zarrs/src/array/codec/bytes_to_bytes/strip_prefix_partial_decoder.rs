@@ -1,9 +1,11 @@
 use std::sync::Arc;
 
+use ambisync::ambisync;
+
 use crate::array::CowBytes;
-#[cfg(feature = "async")]
+#[ambisync]
 use zarrs_codec::AsyncBytesPartialDecoderTraits;
-use zarrs_codec::{CodecError, CodecOptions, Resources, SyncBytesPartialDecoderTraits};
+use zarrs_codec::{CodecError, CodecOptions, Resources};
 use zarrs_storage::StorageError;
 use zarrs_storage::byte_range::{ByteRange, ByteRangeIterator};
 
@@ -23,41 +25,7 @@ impl<T: ?Sized> StripPrefixPartialDecoder<T> {
     }
 }
 
-impl<T: SyncBytesPartialDecoderTraits + ?Sized + 'static> SyncBytesPartialDecoderTraits
-    for StripPrefixPartialDecoder<T>
-{
-    fn exists(&self) -> Result<bool, StorageError> {
-        self.input_handle.exists()
-    }
-
-    fn size_held(&self) -> usize {
-        self.input_handle.size_held()
-    }
-
-    fn partial_decode_many(
-        &self,
-        decoded_regions: ByteRangeIterator,
-        options: &CodecOptions,
-        resources: &Resources,
-    ) -> Result<Option<Vec<CowBytes<'_>>>, CodecError> {
-        let decoded_regions = decoded_regions.map(|range| match range {
-            ByteRange::FromStart(offset, length) => {
-                ByteRange::FromStart(offset.checked_add(self.prefix_size as u64).unwrap(), length)
-            }
-            ByteRange::Suffix(length) => ByteRange::Suffix(length),
-        });
-
-        self.input_handle
-            .partial_decode_many(Box::new(decoded_regions), options, resources)
-    }
-
-    fn supports_partial_decode(&self) -> bool {
-        self.input_handle.supports_partial_decode()
-    }
-}
-
-#[cfg(feature = "async")]
-#[maybe_send_sync::async_trait]
+#[ambisync(async(flavor = async_trait(path = maybe_send_sync::async_trait)))]
 impl<T: AsyncBytesPartialDecoderTraits + ?Sized + 'static> AsyncBytesPartialDecoderTraits
     for StripPrefixPartialDecoder<T>
 {

@@ -76,7 +76,7 @@ impl CodecTraits for Adler32Codec {
     }
 }
 
-#[cfg_attr(feature = "async", maybe_send_sync::async_trait)]
+#[ambisync::paired(async(flavor = async_trait(path = maybe_send_sync::async_trait)))]
 impl BytesToBytesCodecTraits for Adler32Codec {
     fn into_dyn(self: Arc<Self>) -> Arc<dyn BytesToBytesCodecTraits> {
         self as Arc<dyn BytesToBytesCodecTraits>
@@ -161,31 +161,6 @@ impl BytesToBytesCodecTraits for Adler32Codec {
         }
     }
 
-    fn partial_decoder(
-        self: Arc<Self>,
-        input_handle: Arc<dyn SyncBytesPartialDecoderTraits>,
-        decoded_representation: &BytesRepresentation,
-        _options: &CodecOptions,
-        _resources: &Resources,
-    ) -> Result<Arc<dyn SyncBytesPartialDecoderTraits>, CodecError> {
-        let checked: Arc<dyn SyncBytesPartialDecoderTraits> =
-            Arc::new(zarrs_codec::CodecPartialDefault::new_bytes(
-                input_handle.clone(),
-                *decoded_representation,
-                self.clone().into_dyn(),
-            ));
-        let unchecked: Arc<dyn SyncBytesPartialDecoderTraits> = match self.location {
-            Adler32CodecConfigurationChecksumLocation::Start => {
-                Arc::new(StripPrefixPartialDecoder::new(input_handle, CHECKSUM_SIZE))
-            }
-            Adler32CodecConfigurationChecksumLocation::End => {
-                Arc::new(StripSuffixPartialDecoder::new(input_handle, CHECKSUM_SIZE))
-            }
-        };
-        Ok(Arc::new(ChecksumPartialDecoder::new(checked, unchecked)))
-    }
-
-    #[cfg(feature = "async")]
     async fn async_partial_decoder(
         self: Arc<Self>,
         input_handle: Arc<dyn AsyncBytesPartialDecoderTraits>,

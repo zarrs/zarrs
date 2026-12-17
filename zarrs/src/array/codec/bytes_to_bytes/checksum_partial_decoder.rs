@@ -1,8 +1,10 @@
 use std::sync::Arc;
 
-#[cfg(feature = "async")]
+use ambisync::ambisync;
+
+#[ambisync]
 use zarrs_codec::AsyncBytesPartialDecoderTraits;
-use zarrs_codec::{CodecError, CodecOptions, CowBytes, Resources, SyncBytesPartialDecoderTraits};
+use zarrs_codec::{CodecError, CodecOptions, CowBytes, Resources};
 use zarrs_storage::StorageError;
 use zarrs_storage::byte_range::ByteRangeIterator;
 
@@ -26,36 +28,7 @@ impl<T: ?Sized> ChecksumPartialDecoder<T> {
     }
 }
 
-impl<T: SyncBytesPartialDecoderTraits + ?Sized + 'static> SyncBytesPartialDecoderTraits
-    for ChecksumPartialDecoder<T>
-{
-    fn exists(&self) -> Result<bool, StorageError> {
-        self.unchecked.exists()
-    }
-
-    fn size_held(&self) -> usize {
-        // Both decoders refer to the same input, without holding decoded bytes.
-        self.unchecked.size_held()
-    }
-
-    fn partial_decode_many(
-        &self,
-        decoded_regions: ByteRangeIterator,
-        options: &CodecOptions,
-        resources: &Resources,
-    ) -> Result<Option<Vec<CowBytes<'_>>>, CodecError> {
-        self.decoder(options)
-            .partial_decode_many(decoded_regions, options, resources)
-    }
-
-    fn supports_partial_decode(&self) -> bool {
-        // Validation reads the entire encoded chunk.
-        false
-    }
-}
-
-#[cfg(feature = "async")]
-#[maybe_send_sync::async_trait]
+#[ambisync(async(flavor = async_trait(path = maybe_send_sync::async_trait)))]
 impl<T: AsyncBytesPartialDecoderTraits + ?Sized + 'static> AsyncBytesPartialDecoderTraits
     for ChecksumPartialDecoder<T>
 {
@@ -64,6 +37,7 @@ impl<T: AsyncBytesPartialDecoderTraits + ?Sized + 'static> AsyncBytesPartialDeco
     }
 
     fn size_held(&self) -> usize {
+        // Both decoders refer to the same input, without holding decoded bytes.
         self.unchecked.size_held()
     }
 
@@ -79,6 +53,7 @@ impl<T: AsyncBytesPartialDecoderTraits + ?Sized + 'static> AsyncBytesPartialDeco
     }
 
     fn supports_partial_decode(&self) -> bool {
+        // Validation reads the entire encoded chunk.
         false
     }
 }
