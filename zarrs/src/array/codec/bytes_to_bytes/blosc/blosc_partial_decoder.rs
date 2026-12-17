@@ -53,7 +53,9 @@ fn blosc_partial_decode<'a>(
                     );
                 }
                 let decoded_value = decoded_value.as_ref().expect("decoded above");
-                Ok(ArrayBytesRaw::from(decoded_value[start..end].to_vec()))
+                // The decompressed length may be less than the header `nbytes` if the value is corrupt
+                let decoded = decoded_value.get(start..end).ok_or_else(invalid)?;
+                Ok(ArrayBytesRaw::from(decoded.to_vec()))
             }
         })
         .collect()
