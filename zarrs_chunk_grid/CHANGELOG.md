@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking**: `ArrayIndices` is a `TinyVec<[u64; 4]>` rather than a `Vec<u64>`, and `ArrayIndicesTinyVec` is removed
   - Indices of up to four dimensions are held inline, so `ChunkGridTraits::{chunk_origin,chunk_indices,chunk_element_indices}` and the indices of iterators do not allocate
 - **Breaking**: Add the required `Indexer::validate` method for validating an indexer against an array shape
+- **Breaking**: Add `IndexerError::LengthOverflow`, returned by `Indexer::validate` for an indexer with more than `u64::MAX` elements
 - **Breaking**: Add the required `ChunkGridTraits::chunk_edge_lengths` method
 - **Breaking**: Chunk grid plugin creation APIs (`ChunkGridTraits::create`, `ChunkGrid::from_metadata`, `ChunkGrid[Runtime]Plugin`) return `ChunkGridCreateError` rather than `PluginCreateError`
 - **Breaking**: `ArraySubset::{new_with_start_end_inc,new_with_start_end_exc}` accept any `impl AsRef<[u64]>` rather than `ArrayIndices`, as do `ArraySubset::{new_with_shape,new_with_start_shape}` rather than a `Vec<u64>`, so a subset can be created without allocating
@@ -49,6 +50,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `ArraySubset[Traits]::inbounds_shape` returns `false` for a subset whose end exceeds `u64::MAX`, and `LinearisedIndices::new`, `ContiguousIndices::new` and `ContiguousLinearisedIndices::new` return an error for it, rather than wrapping in release builds
 - `Indices` iterators over a subset with five or more dimensions no longer yield nothing if the number of elements in the subset exceeds `u64::MAX`
 - `LinearisedIndices` and `ContiguousLinearisedIndices` panic if a linearised index exceeds `u64::MAX`, rather than wrapping in release builds, and no longer overflow in debug builds for an array with more than `u64::MAX` elements whose subset's linearised indices fit
+- `Indexer::len` and `ArraySubset[Traits]::num_elements` saturate at `u64::MAX` for more than `u64::MAX` elements, rather than panicking in debug builds and wrapping in release builds, and `Indexer::validate` rejects such indexers
 - `ChunkShapeTraits::{num_elements,num_elements_u64}` saturate at `u64::MAX` for a chunk shape with more than `u64::MAX` elements, rather than panicking in debug builds and wrapping in release builds (to zero, which was undefined behaviour for `num_elements`)
 
 ## [0.5.1] - 2026-02-08

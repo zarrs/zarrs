@@ -360,6 +360,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Reading/writing completely out-of-bounds chunks is an error
   - Querying completely out-of-bounds chunks always returns `None`
   - Zero sized array dimensions are no longer functionally _unlimited_ with certain chunk grids (e.g. `regular`)
+- Return errors rather than panicking when reading an array subset, chunk or chunk subset with more than `u64::MAX` elements, and reject such indexers in `Indexer::validate` with the new `IndexerError::LengthOverflow`
 - Avoid an intermediate allocation in `RegularBoundedChunkGrid::subset`
 
 ### Chunk key encodings

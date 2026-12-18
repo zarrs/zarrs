@@ -267,7 +267,7 @@ impl ArraySubset {
 
     /// Return the number of elements of the array subset.
     ///
-    /// Equal to the product of the components of its shape.
+    /// Equal to the product of the components of its shape, saturating at [`u64::MAX`].
     #[must_use]
     pub fn num_elements(&self) -> u64 {
         ArraySubsetTraits::num_elements(self)
@@ -381,7 +381,7 @@ impl Indexer for ArraySubset {
     }
 
     fn len(&self) -> u64 {
-        self.shape.iter().product()
+        ArraySubsetTraits::num_elements(self)
     }
 
     fn output_shape(&self) -> Vec<u64> {
