@@ -33,6 +33,9 @@ zarrs_metadata.workspace = true
 zarrs_plugin.workspace = true
 zarrs_storage.workspace = true
 
+[dev-dependencies]
+tokio = { version = "1.47.1", features = ["macros", "rt"] }
+
 [features]
 async = ["dep:futures", "maybe_send_sync/async_trait", "zarrs_storage/async"]
 

@@ -88,24 +88,38 @@ impl<T: AsyncBytesPartialDecoderTraits + ?Sized + 'static> AsyncBytesPartialDeco
 mod tests {
     use super::*;
 
-    fn decode(byte_range: ByteRange) -> Vec<u8> {
-        let input: Arc<dyn SyncBytesPartialDecoderTraits> =
+    #[ambisync]
+    async fn async_decode(byte_range: ByteRange) -> Vec<u8> {
+        let input: Arc<dyn AsyncBytesPartialDecoderTraits> =
             Arc::new((0..10u8).collect::<Vec<u8>>());
         let decoder = ByteIntervalPartialDecoder::new(input, 2, 5);
         decoder
             .partial_decode(byte_range, &CodecOptions::default(), &Resources::default())
+            .await
             .unwrap()
             .unwrap()
             .to_vec()
     }
 
-    #[test]
-    fn byte_interval_partial_decoder() {
-        assert_eq!(decode(ByteRange::FromStart(0, None)), vec![2, 3, 4, 5, 6]);
-        assert_eq!(decode(ByteRange::FromStart(1, None)), vec![3, 4, 5, 6]);
-        assert_eq!(decode(ByteRange::FromStart(1, Some(2))), vec![3, 4]);
-        assert_eq!(decode(ByteRange::Suffix(2)), vec![5, 6]);
-        assert_eq!(decode(ByteRange::FromStart(5, None)), Vec::<u8>::new());
+    #[ambisync::test]
+    async fn async_byte_interval_partial_decoder() {
+        assert_eq!(
+            async_decode(ByteRange::FromStart(0, None)).await,
+            vec![2, 3, 4, 5, 6]
+        );
+        assert_eq!(
+            async_decode(ByteRange::FromStart(1, None)).await,
+            vec![3, 4, 5, 6]
+        );
+        assert_eq!(
+            async_decode(ByteRange::FromStart(1, Some(2))).await,
+            vec![3, 4]
+        );
+        assert_eq!(async_decode(ByteRange::Suffix(2)).await, vec![5, 6]);
+        assert_eq!(
+            async_decode(ByteRange::FromStart(5, None)).await,
+            Vec::<u8>::new()
+        );
     }
 
     #[test]
@@ -138,35 +152,5 @@ mod tests {
                 Err(CodecError::InvalidByteRangeError(_))
             ));
         }
-    }
-
-    #[cfg(feature = "async")]
-    fn async_decode(byte_range: ByteRange) -> Vec<u8> {
-        let input: Arc<dyn AsyncBytesPartialDecoderTraits> =
-            Arc::new((0..10u8).collect::<Vec<u8>>());
-        let decoder = ByteIntervalPartialDecoder::new(input, 2, 5);
-        futures::executor::block_on(decoder.partial_decode(
-            byte_range,
-            &CodecOptions::default(),
-            &Resources::default(),
-        ))
-        .unwrap()
-        .unwrap()
-        .to_vec()
-    }
-
-    #[cfg(feature = "async")]
-    #[test]
-    fn async_byte_interval_partial_decoder() {
-        assert_eq!(
-            async_decode(ByteRange::FromStart(0, None)),
-            vec![2, 3, 4, 5, 6]
-        );
-        assert_eq!(
-            async_decode(ByteRange::FromStart(1, None)),
-            vec![3, 4, 5, 6]
-        );
-        assert_eq!(async_decode(ByteRange::FromStart(1, Some(2))), vec![3, 4]);
-        assert_eq!(async_decode(ByteRange::Suffix(2)), vec![5, 6]);
     }
 }
