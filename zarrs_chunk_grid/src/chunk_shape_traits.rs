@@ -17,11 +17,11 @@ pub trait ChunkShapeTraits: AsRef<[NonZeroU64]> + sealed::Sealed {
 
     /// Return the number of elements.
     ///
-    /// Equal to the product of the components of its shape.
+    /// Equal to the product of the components of its shape, saturating at [`u64::MAX`].
     #[must_use]
     fn num_elements(&self) -> NonZeroU64 {
         unsafe {
-            // Multiplying NonZeroU64 must result in NonZeroU64
+            // SAFETY: a saturating product of nonzero components is nonzero
             NonZeroU64::new_unchecked(self.num_elements_u64())
         }
     }
@@ -35,21 +35,19 @@ pub trait ChunkShapeTraits: AsRef<[NonZeroU64]> + sealed::Sealed {
     #[must_use]
     fn num_elements_nonzero_usize(&self) -> NonZeroUsize {
         unsafe {
-            // Multiplying NonZeroU64 must result in NonZeroUsize
+            // SAFETY: a saturating product of nonzero components is nonzero
             NonZeroUsize::new_unchecked(usize::try_from(self.num_elements_u64()).unwrap())
         }
     }
 
     /// Return the number of elements as a u64.
     ///
-    /// Equal to the product of the components of its shape.
+    /// Equal to the product of the components of its shape, saturating at [`u64::MAX`].
     #[must_use]
     fn num_elements_u64(&self) -> u64 {
         self.as_ref()
             .iter()
-            .copied()
-            .map(NonZeroU64::get)
-            .product::<u64>()
+            .fold(1u64, |acc, size| acc.saturating_mul(size.get()))
     }
 
     /// Return the number of elements as a usize.
@@ -65,3 +63,17 @@ pub trait ChunkShapeTraits: AsRef<[NonZeroU64]> + sealed::Sealed {
 }
 
 impl<T> ChunkShapeTraits for T where T: AsRef<[NonZeroU64]> {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn num_elements_saturates() {
+        let shape = [NonZeroU64::new(1 << 32).unwrap(); 2];
+        assert_eq!(shape.num_elements_u64(), u64::MAX);
+        assert_eq!(shape.num_elements().get(), u64::MAX);
+        let shape = [NonZeroU64::new(3).unwrap(), NonZeroU64::new(5).unwrap()];
+        assert_eq!(shape.num_elements().get(), 15);
+    }
+}
