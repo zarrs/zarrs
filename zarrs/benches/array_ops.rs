@@ -8,6 +8,7 @@
 //! - `sharded_read`: whole reads of 1, 4 and 16 shards of 32 x 32 subchunks, of `uint16` and `optional uint16` data.
 //! - `sharded_write`: whole writes of 4 and 16 shards of 32 x 32 or 128 x 128 subchunks with `store_chunks` and `store_array_subset`, in unordered and C subchunk write order.
 //! - `partial_decoder`: creating a partial decoder of a chunk, and decoding regions with it.
+//! - `checksum_partial_read`: reading most of a shard of tiny subchunks behind an unvalidated `crc32c` checksum with a partial decoder.
 //! - `partial_decoder_indexer`: decoding generic (coordinate) indexers of a sharded chunk with a partial decoder, directly into a preallocated output.
 //! - `chunk_cache`: reading a region through each type of chunk cache, empty and filled.
 //! - `subchunk_cache`: reading regions of a sharded array through a decoded subchunk cache, empty and filled.
@@ -33,7 +34,7 @@ use zarrs::storage::SyncReadableWritableListableStorageTraits;
 use zarrs::storage::store::MemoryStore;
 use zarrs_codec::{
     ArrayBytesFixedDisjointView, ArrayBytesTarget, CodecOptions, CodecSpecificOptions,
-    SyncArrayPartialDecoderDecodeIntoExt as _,
+    SyncArrayPartialDecoderDecodeIntoExt as _, ValidateChecksums,
 };
 
 /// 100 000 chunks of 64 bytes.
@@ -452,6 +453,46 @@ fn partial_decoder(c: &mut Criterion) {
                 });
             });
         }
+    }
+    group.finish();
+}
+
+/// Reads of most of one 4096 element `uint8` shard of 4 element subchunks followed by `crc32c`, with a reused partial decoder.
+///
+/// Under `Never` and `WholeChunks`, each subchunk read strips the checksum without validating it.
+fn checksum_partial_read(c: &mut Criterion) {
+    let mut group = c.benchmark_group("checksum_partial_read");
+    let data: Vec<u8> = (0..4096u32).map(|i| i as u8).collect();
+    let sharding =
+        ShardingCodecBuilder::new(vec![NonZeroU64::new(4).unwrap()], &data_type::uint8());
+    let mut builder = ArrayBuilder::new(vec![4096], vec![4096], data_type::uint8(), 0u8);
+    builder.array_to_bytes_codec(sharding.build_arc());
+    builder.bytes_to_bytes_codecs(vec![Arc::new(Crc32cCodec::new())]);
+    let array = builder.build(Arc::new(MemoryStore::new()), "/").unwrap();
+    array
+        .store_array_subset(&array.subset_all(), data.as_slice(), &Resources::default())
+        .unwrap();
+    let subset = ArraySubset::new_with_ranges(&[2..4094]);
+    // One thread, so rayon scheduling does not dominate the subchunk reads.
+    let resources = Resources::default().with_compute_target(1);
+    group.throughput(Throughput::Bytes(subset.num_elements()));
+    for (label, validate) in [
+        ("never", ValidateChecksums::Never),
+        ("whole_chunks", ValidateChecksums::WholeChunks),
+    ] {
+        let options = CodecOptions::default().with_validate_checksums(validate);
+        let decoder = array
+            .with_codec_options(options)
+            .partial_decoder(&[0], &resources)
+            .unwrap();
+        group.bench_function(label, |b| {
+            b.iter(|| {
+                decoder
+                    .partial_decode(&subset, &options, &resources)
+                    .unwrap()
+                    .into_owned()
+            });
+        });
     }
     group.finish();
 }
@@ -973,6 +1014,7 @@ criterion_group!(
     sharded_read,
     sharded_write,
     partial_decoder,
+    checksum_partial_read,
     partial_decoder_indexer,
     chunk_cache,
     subchunk_cache,
