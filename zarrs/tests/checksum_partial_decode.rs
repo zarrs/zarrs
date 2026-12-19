@@ -8,6 +8,7 @@ use std::num::NonZeroU64;
 use std::sync::{Arc, Mutex};
 
 use ambisync::ambisync;
+use unsafe_cell_slice::UnsafeCellSlice;
 #[ambisync]
 use zarrs::array::cache::AsyncChunkCachePartialDecoder;
 use zarrs::array::codec::array_to_bytes::packbits::PackBitsCodec;
@@ -17,9 +18,12 @@ use zarrs::array::codec::bytes_to_bytes::crc32c::{Crc32cCodec, Crc32cCodecConfig
 use zarrs::array::codec::bytes_to_bytes::fletcher32::Fletcher32Codec;
 use zarrs::array::codec::{BytesCodec, VlenCodec};
 use zarrs::array::{
-    Array, ArrayBuilder, ArrayBytes, ArrayCached, ArrayError, ArraySubset, BytesToBytesCodec,
-    CodecChain, FillValue, UnboundArrayToArrayCodec, UnboundArrayToBytesCodec, data_type,
+    Array, ArrayBuilder, ArrayBytes, ArrayBytesFixedDisjointView, ArrayBytesTarget, ArrayCached,
+    ArrayError, ArraySubset, BytesToBytesCodec, CodecChain, FillValue, UnboundArrayToArrayCodec,
+    UnboundArrayToBytesCodec, data_type,
 };
+#[ambisync]
+use zarrs_codec::AsyncArrayPartialDecoderDecodeIntoExt;
 use zarrs_codec::{
     ArrayToBytesCodecTraits, BytesRepresentation, BytesToBytesCodecTraits, CodecChainBound,
     CodecError, CodecOptions, CodecSpecificOptions, ComputeResources, CowBytes, Resources,
@@ -142,6 +146,21 @@ fn corrupt_chunk(
     corrupt(&mut chunk);
     store.set(&key, chunk.into())?;
     Ok(())
+}
+
+/// A target of all of `output`, with shape `[output.len()]`.
+fn output_target<'a>(output: &'a mut [u8], shape: &'a [u64]) -> ArrayBytesTarget<'a> {
+    // SAFETY: this is the only view of output and covers it exactly.
+    let view = unsafe {
+        ArrayBytesFixedDisjointView::new(
+            UnsafeCellSlice::new(output),
+            1,
+            shape,
+            ArraySubset::new_with_shape(shape),
+        )
+        .unwrap()
+    };
+    ArrayBytesTarget::Fixed(view)
 }
 
 /// Flip a bit of element `index` of `0..32`, found by the four elements from it.
@@ -555,6 +574,194 @@ async fn async_never_cached_decoder_validates_later_whole_chunk_reads() -> TestR
             ),
             "{codec:?}"
         );
+        let mut output = [0u8; 32];
+        assert!(
+            matches!(
+                cached
+                    .with_codec_options(options(ValidateChecksums::WholeChunks))
+                    .async_retrieve_chunk_into(
+                        &[0],
+                        &mut output_target(&mut output, &[32]),
+                        &Resources::default()
+                    )
+                    .await,
+                Err(ArrayError::CodecError(CodecError::InvalidChecksum))
+            ),
+            "{codec:?}"
+        );
+    }
+    Ok(())
+}
+
+/// A whole-chunk read into a target under `WholeChunks` decodes and validates the whole chunk, and other reads into a target do not.
+#[ambisync::test]
+async fn async_whole_chunk_partial_decode_into() -> TestResult {
+    let whole_chunks = options(ValidateChecksums::WholeChunks);
+    let data: Vec<u8> = (0..32).collect();
+    for codec in codecs() {
+        let (store, array) = checksum_array(None, codec.clone())?;
+        let decoder = array
+            .with_codec_options(whole_chunks)
+            .async_partial_decoder(&[0], &Resources::default())
+            .await?;
+        let subset_all = array.subset_all();
+
+        let mut output = [0u8; 32];
+        decoder
+            .partial_decode_into(
+                &subset_all,
+                &mut output_target(&mut output, &[32]),
+                &whole_chunks,
+                &Resources::default(),
+            )
+            .await?;
+        assert_eq!(output.as_slice(), data, "{codec:?}");
+
+        let mut short = [0u8; 16];
+        assert!(
+            matches!(
+                decoder
+                    .partial_decode_into(
+                        &subset_all,
+                        &mut output_target(&mut short, &[16]),
+                        &whole_chunks,
+                        &Resources::default(),
+                    )
+                    .await,
+                Err(CodecError::InvalidNumberOfElements(_))
+            ),
+            "{codec:?}"
+        );
+
+        corrupt_chunk(&store, &array, |chunk| corrupt_element(chunk, 8))?;
+        let mut output = [0u8; 4];
+        decoder
+            .partial_decode_into(
+                &ArraySubset::new_with_ranges(&[0..4]),
+                &mut output_target(&mut output, &[4]),
+                &whole_chunks,
+                &Resources::default(),
+            )
+            .await?;
+        assert_eq!(output, [0, 1, 2, 3], "{codec:?}");
+        let mut output = [0u8; 32];
+        assert!(
+            matches!(
+                decoder
+                    .partial_decode_into(
+                        &subset_all,
+                        &mut output_target(&mut output, &[32]),
+                        &whole_chunks,
+                        &Resources::default(),
+                    )
+                    .await,
+                Err(CodecError::InvalidChecksum)
+            ),
+            "{codec:?}"
+        );
+    }
+    Ok(())
+}
+
+/// A whole-chunk read of a missing chunk under `WholeChunks` is the fill value, or an error if it is undefined.
+#[ambisync::test]
+async fn async_whole_chunk_partial_decoder_missing_chunk() -> TestResult {
+    let shape = [nz(32)];
+    let whole_chunks = options(ValidateChecksums::WholeChunks);
+    let subset_all = ArraySubset::new_with_shape(vec![32]);
+    let store = Arc::new(MemoryStore::default());
+    for codec in codecs() {
+        for fill_value in [Some(FillValue::from(7u8)), None] {
+            let context = format!("{codec:?} {fill_value:?}");
+            let defined = fill_value.is_some();
+            let chain =
+                CodecChain::new(vec![], Arc::new(BytesCodec::default()), vec![codec.clone()])
+                    .with_context(
+                        data_type::uint8(),
+                        fill_value,
+                        &CodecSpecificOptions::default(),
+                    )?;
+            let decoder = chain
+                .async_partial_decoder(
+                    Arc::new((store.clone(), StoreKey::new("missing")?)),
+                    &shape,
+                    &whole_chunks,
+                    &Resources::default(),
+                )
+                .await?;
+
+            let decoded = decoder
+                .partial_decode(&subset_all, &whole_chunks, &Resources::default())
+                .await;
+            let mut output = [0u8; 32];
+            let decoded_into = decoder
+                .partial_decode_into(
+                    &subset_all,
+                    &mut output_target(&mut output, &[32]),
+                    &whole_chunks,
+                    &Resources::default(),
+                )
+                .await;
+            if defined {
+                assert_eq!(decoded?.into_fixed()?.as_ref(), [7; 32], "{context}");
+                decoded_into?;
+                assert_eq!(output, [7; 32], "{context}");
+            } else {
+                assert!(
+                    matches!(decoded, Err(CodecError::UndefinedFillValue)),
+                    "{context}"
+                );
+                assert!(
+                    matches!(decoded_into, Err(CodecError::UndefinedFillValue)),
+                    "{context}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The decoder of a shard with an outer checksum under `WholeChunks` delegates to the shard decoder it wraps, so it matches the unwrapped decoder under `Never`.
+#[ambisync::test]
+async fn async_whole_chunk_partial_decoder_delegates() -> TestResult {
+    let whole_chunks = options(ValidateChecksums::WholeChunks);
+    let never = options(ValidateChecksums::Never);
+    let always = options(ValidateChecksums::Always);
+    for codec in codecs() {
+        let sharding = ShardingCodecBuilder::new(vec![nz(8)], &data_type::uint8()).build_arc();
+        let (_store, array) = checksum_array(Some(sharding), codec.clone())?;
+        let mut decoders = Vec::with_capacity(3);
+        for options in [whole_chunks, never, always] {
+            decoders.push(
+                array
+                    .with_codec_options(options)
+                    .async_partial_decoder(&[0], &Resources::default())
+                    .await?,
+            );
+        }
+        let [decoder, unwrapped, cached] = decoders.as_slice() else {
+            unreachable!()
+        };
+        assert_eq!(decoder.data_type(), &data_type::uint8(), "{codec:?}");
+        assert_eq!(
+            decoder.supports_partial_decode(),
+            unwrapped.supports_partial_decode(),
+            "{codec:?}"
+        );
+        // The shard decoder holds only its index of 4 subchunks, unless a bytes cache holds the validated shard.
+        let index_size = 4 * 2 * size_of::<u64>();
+        assert_eq!(decoder.size_held(), index_size, "{codec:?}");
+        assert_eq!(unwrapped.size_held(), index_size, "{codec:?}");
+        assert!(cached.size_held() > index_size, "{codec:?}");
+
+        for options in [whole_chunks, never] {
+            let grid = array
+                .with_codec_options(options)
+                .async_local_subchunk_grid_at_level(0, &[0], &Resources::default())
+                .await?
+                .unwrap();
+            assert_eq!(grid.grid_shape(), [4], "{codec:?} {options:?}");
+        }
     }
     Ok(())
 }
