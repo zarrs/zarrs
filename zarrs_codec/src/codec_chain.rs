@@ -9,6 +9,7 @@ use zarrs_plugin::ZarrVersion;
 
 mod array_partial_decoder_cache;
 mod bytes_partial_decoder_cache;
+mod whole_chunk_partial_decoder;
 use crate::{
     ArrayBytes, ArrayBytesTarget, ArrayCodecTraits, ArrayToArrayCodec, ArrayToBytesCodec,
     ArrayToBytesCodecSubchunkingTraits, ArrayToBytesCodecTraits, BytesDecodeInput,
@@ -18,7 +19,7 @@ use crate::{
     CowBytes, PartialDecoderCapability, PartialEncoderCapability, RecommendedConcurrency,
     Resources, SyncArrayPartialDecoder, SyncArrayPartialEncoder, SyncBytesPartialDecoder,
     SyncBytesPartialEncoder, UnboundArrayToArrayCodec, UnboundArrayToBytesCodec,
-    UnboundArrayToBytesCodecTraits, decode_into_array_bytes_target,
+    UnboundArrayToBytesCodecTraits, ValidateChecksums, decode_into_array_bytes_target,
 };
 #[cfg(feature = "async")]
 use crate::{
@@ -27,6 +28,7 @@ use crate::{
 };
 use array_partial_decoder_cache::ArrayPartialDecoderCache;
 use bytes_partial_decoder_cache::BytesPartialDecoderCache;
+use whole_chunk_partial_decoder::WholeChunkPartialDecoder;
 use zarrs_chunk_grid::ChunkGrid;
 use zarrs_data_type::{DataType, FillValue};
 use zarrs_metadata::v3::MetadataV3;
@@ -262,6 +264,15 @@ impl CodecChain {
     }
 }
 
+struct PartialDecoderCachePlan {
+    cache_index: Option<usize>,
+    /// Populate a temporary validating bytes cache before `array_to_bytes` when an array cache sits above an unvalidated bytes-to-bytes codec.
+    validate_bytes_before_array_cache: bool,
+    decodes_whole_chunk_reads: bool,
+    /// The options that populate bytes caches.
+    bytes_cache_options: CodecOptions,
+}
+
 impl CodecChainBound {
     /// Return the index of the codec whose input a partial decoder caches, counting from the last bytes to bytes codec.
     fn cache_index(&self, options: &CodecOptions) -> Option<usize> {
@@ -291,6 +302,57 @@ impl CodecChainBound {
         }
         // `None` orders before `Some`
         cache_index_must.max(cache_index_should)
+    }
+
+    /// Return whether any bytes-to-bytes codec changes partial decoder capability under the `always` options, which validate checksums.
+    fn has_unvalidated_bytes_to_bytes_codec(
+        &self,
+        options: &CodecOptions,
+        always: &CodecOptions,
+    ) -> bool {
+        self.bytes_to_bytes.iter().any(|codec| {
+            codec.partial_decoder_capability(options) != codec.partial_decoder_capability(always)
+        })
+    }
+
+    /// Return the cache plan of a partial decoder, and whether it decodes whole chunk reads with [`WholeChunkPartialDecoder`].
+    ///
+    /// With [`ValidateChecksums::WholeChunks`], a checksum codec partially decodes unless another codec forces a cache.
+    /// If one does, the cache reads the whole chunk anyway, so it is placed as with [`ValidateChecksums::Always`] to validate it.
+    /// When an array cache is placed above an unvalidated bytes-to-bytes codec, a temporary validating bytes cache runs before `array_to_bytes` so partial-range array codecs still trigger checksum validation.
+    /// Otherwise, whole chunk reads are decoded without partial decoders to validate them.
+    /// With [`ValidateChecksums::Never`], a decoder with an unvalidated checksum codec is also wrapped in [`WholeChunkPartialDecoder`] so later whole-chunk reads with stricter options still validate.
+    fn partial_decoder_cache(&self, options: &CodecOptions) -> PartialDecoderCachePlan {
+        let cache_index = self.cache_index(options);
+        let mut plan = PartialDecoderCachePlan {
+            cache_index,
+            validate_bytes_before_array_cache: false,
+            decodes_whole_chunk_reads: false,
+            bytes_cache_options: *options,
+        };
+        let validate_checksums = options.validate_checksums();
+        if validate_checksums == ValidateChecksums::Always {
+            return plan;
+        }
+        let always = options.with_validate_checksums(ValidateChecksums::Always);
+        let validated_cache_index = self.cache_index(&always);
+        let wraps = validated_cache_index != cache_index
+            || self.has_unvalidated_bytes_to_bytes_codec(options, &always);
+        if validate_checksums == ValidateChecksums::Never {
+            plan.decodes_whole_chunk_reads = wraps;
+            return plan;
+        }
+        // `WholeChunks`: a bytes cache reads the whole chunk, so it validates it.
+        plan.bytes_cache_options = always;
+        if cache_index.is_some() {
+            plan.cache_index = validated_cache_index;
+            plan.validate_bytes_before_array_cache = validated_cache_index
+                .is_some_and(|index| index > self.bytes_to_bytes.len())
+                && self.has_unvalidated_bytes_to_bytes_codec(options, &always);
+        } else {
+            plan.decodes_whole_chunk_reads = wraps;
+        }
+        plan
     }
 
     fn get_array_representations(
@@ -781,7 +843,13 @@ impl ArrayToBytesCodecTraits for CodecChainBound {
         resources: &Resources,
     ) -> Result<AsyncArrayPartialDecoder, CodecError> {
         let (array_representations, bytes_representations) = self.get_representations(shape)?;
-        let cache_index = self.cache_index(options);
+        let PartialDecoderCachePlan {
+            cache_index,
+            validate_bytes_before_array_cache,
+            decodes_whole_chunk_reads,
+            bytes_cache_options,
+        } = self.partial_decoder_cache(options);
+        let whole_chunk_input_handle = decodes_whole_chunk_reads.then(|| input_handle.clone());
         let mut codec_index = 0;
         for (codec, bytes_representation) in std::iter::zip(
             self.bytes_to_bytes.iter().rev(),
@@ -789,7 +857,12 @@ impl ArrayToBytesCodecTraits for CodecChainBound {
         ) {
             if Some(codec_index) == cache_index {
                 input_handle = Arc::new(
-                    BytesPartialDecoderCache::async_new(&*input_handle, options, resources).await?,
+                    BytesPartialDecoderCache::async_new(
+                        &*input_handle,
+                        &bytes_cache_options,
+                        resources,
+                    )
+                    .await?,
                 );
             }
             codec_index += 1;
@@ -799,9 +872,14 @@ impl ArrayToBytesCodecTraits for CodecChainBound {
                 .await?;
         }
 
-        if Some(codec_index) == cache_index {
+        if Some(codec_index) == cache_index || validate_bytes_before_array_cache {
             input_handle = Arc::new(
-                BytesPartialDecoderCache::async_new(&*input_handle, options, resources).await?,
+                BytesPartialDecoderCache::async_new(
+                    &*input_handle,
+                    &bytes_cache_options,
+                    resources,
+                )
+                .await?,
             );
         }
 
@@ -853,6 +931,15 @@ impl ArrayToBytesCodecTraits for CodecChainBound {
                 )
                 .await?,
             );
+        }
+
+        if let Some(whole_chunk_input_handle) = whole_chunk_input_handle {
+            input_handle = Arc::new(WholeChunkPartialDecoder::new(
+                whole_chunk_input_handle,
+                input_handle,
+                self,
+                shape.to_vec(),
+            ));
         }
 
         Ok(input_handle)

@@ -7,7 +7,7 @@ use super::{CHECKSUM_SIZE, Fletcher32CodecConfiguration, Fletcher32CodecConfigur
 #[cfg(feature = "async")]
 use crate::array::codec::bytes_to_bytes::checksum_partial_decoder::async_checksum_partial_decoder;
 use crate::array::codec::bytes_to_bytes::checksum_partial_decoder::{
-    ChecksumLocation, checksum_partial_decoder,
+    ChecksumLocation, checksum_partial_decoder, checksum_partial_decoder_capability,
 };
 use crate::array::codec::bytes_to_bytes::into_owned_with_spare_capacity;
 use crate::array::{BytesRepresentation, CowBytes};
@@ -48,11 +48,8 @@ impl CodecTraits for Fletcher32Codec {
         Ok(Some(configuration.into()))
     }
 
-    fn partial_decoder_capability(&self, _options: &CodecOptions) -> PartialDecoderCapability {
-        PartialDecoderCapability {
-            partial_read: false,   // TODO
-            partial_decode: false, // TODO
-        }
+    fn partial_decoder_capability(&self, options: &CodecOptions) -> PartialDecoderCapability {
+        checksum_partial_decoder_capability(options)
     }
 
     fn partial_encoder_capability(&self) -> PartialEncoderCapability {
