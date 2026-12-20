@@ -1,7 +1,8 @@
 // Note: No validation that this codec is created *without* a specified endianness for multi-byte data types.
 
-use smallvec::SmallVec;
 use std::sync::Arc;
+
+use smallvec::SmallVec;
 use zarrs_codec::plan::{
     ByteSource, DecodeRequest, Outcome, PartialEncodeRequest, PartialWriteMode, Reads, Task,
     TaskTarget, TaskValue, WriteOp, place_decoded, place_fill_value, plan_decode_whole,
@@ -9,33 +10,23 @@ use zarrs_codec::plan::{
 };
 use zarrs_codec::stream::BytePayload;
 use zarrs_codec::{
-    ArrayBytesFixedDisjointView, ArrayToBytesCodec, ArrayToBytesCodecDirectDecodeTraits,
-    ArrayToBytesCodecDirectDecoder, ExpectedFixedLengthBytesError, InvalidNumberOfElementsError,
-};
-use zarrs_storage::byte_range::ByteRange;
-
-use zarrs_codec::{
-    ArrayBytesTarget, ArrayCodecTraits, ArrayToBytesCodecTraits, BytesDecodeInput,
-    CodecCreateError, CodecError, CodecMetadataOptions, CodecOptions, CodecSpecificOptions,
-    CodecTraits, ComputeResources, InvalidBytesLengthError, PartialDecoderCapability,
-    PartialEncoderCapability, RecommendedConcurrency, Resources, SyncArrayPartialDecoderTraits,
-    SyncArrayPartialEncoderTraits, SyncBytesPartialDecoderTraits, SyncBytesPartialEncoderTraits,
+    ArrayBytesFixedDisjointView, ArrayBytesTarget, ArrayCodecTraits, ArrayToBytesCodec,
+    ArrayToBytesCodecDirectDecodeTraits, ArrayToBytesCodecDirectDecoder, ArrayToBytesCodecTraits,
+    BytesDecodeInput, CodecCreateError, CodecError, CodecMetadataOptions, CodecOptions,
+    CodecSpecificOptions, CodecTraits, ComputeResources, ExpectedFixedLengthBytesError,
+    InvalidBytesLengthError, InvalidNumberOfElementsError, RecommendedConcurrency,
     UnboundArrayToBytesCodecTraits, decode_into_array_bytes_target,
 };
 use zarrs_plugin::{ExtensionAliasesV3, ZarrVersion};
+use zarrs_storage::byte_range::ByteRange;
 
 use super::{
     BytesCodecConfiguration, BytesCodecConfigurationV1, BytesDataTypeExt, BytesDataTypeTraitsArc,
-    Endianness, bytes_codec_partial,
+    Endianness,
 };
 use crate::array::{ArrayBytes, BytesRepresentation, CowBytes, DataType, FillValue};
 use std::num::NonZeroU64;
 
-#[cfg(feature = "async")]
-use zarrs_codec::{
-    AsyncArrayPartialDecoderTraits, AsyncArrayPartialEncoderTraits, AsyncBytesPartialDecoderTraits,
-    AsyncBytesPartialEncoderTraits,
-};
 use zarrs_metadata::Configuration;
 
 /// A `bytes` codec implementation.
@@ -110,22 +101,8 @@ impl CodecTraits for BytesCodec {
         });
         Ok(Some(configuration.into()))
     }
-
-    fn partial_decoder_capability(&self, _options: &CodecOptions) -> PartialDecoderCapability {
-        PartialDecoderCapability {
-            partial_read: true,
-            partial_decode: true,
-        }
-    }
-
-    fn partial_encoder_capability(&self) -> PartialEncoderCapability {
-        PartialEncoderCapability {
-            partial_encode: true,
-        }
-    }
 }
 
-#[cfg_attr(feature = "async", maybe_send_sync::async_trait)]
 impl UnboundArrayToBytesCodecTraits for BytesCodec {
     fn into_dyn(self: Arc<Self>) -> Arc<dyn UnboundArrayToBytesCodecTraits> {
         self as Arc<dyn UnboundArrayToBytesCodecTraits>
@@ -191,6 +168,7 @@ pub(super) fn decoded_len(
         .map_err(|_| CodecError::from("the decoded chunk size in bytes overflows usize"))?;
     Ok((num_elements, len))
 }
+
 /// Planned byte-range fetch strategy for a non-empty partial decode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PlannedRanges {
@@ -335,6 +313,7 @@ impl BytesCodecBound {
             .decode_in_place(bytes, self.endian)
             .ok_or("the data type does not support decoding in place")??)
     }
+
     /// Extract `range` relative to `min_start` from `raw`, returning `None` if out of bounds.
     #[inline(always)]
     fn slice_relative_range(
@@ -536,7 +515,6 @@ impl ArrayCodecTraits for BytesCodecBound {
     }
 }
 
-#[cfg_attr(feature = "async", maybe_send_sync::async_trait)]
 impl ArrayToBytesCodecTraits for BytesCodecBound {
     fn into_dyn(self: Arc<Self>) -> Arc<dyn ArrayToBytesCodecTraits> {
         self as Arc<dyn ArrayToBytesCodecTraits>
@@ -587,6 +565,7 @@ impl ArrayToBytesCodecTraits for BytesCodecBound {
     fn as_direct_decoder(&self) -> Option<&dyn ArrayToBytesCodecDirectDecodeTraits> {
         Some(self)
     }
+
     fn try_into_direct_decoder(
         self: Arc<Self>,
     ) -> Result<ArrayToBytesCodecDirectDecoder, ArrayToBytesCodec> {
@@ -920,84 +899,12 @@ impl ArrayToBytesCodecTraits for BytesCodecBound {
     fn supports_partial_encode(&self) -> bool {
         true
     }
-
-    fn partial_decoder(
-        self: Arc<Self>,
-        input_handle: Arc<dyn SyncBytesPartialDecoderTraits>,
-        shape: &[NonZeroU64],
-        _options: &CodecOptions,
-        _resources: &Resources,
-    ) -> Result<Arc<dyn SyncArrayPartialDecoderTraits>, CodecError> {
-        Ok(Arc::new(bytes_codec_partial::BytesCodecPartial::new(
-            input_handle,
-            shape,
-            &self.data_type,
-            self.data_type_size,
-            self.bytes.clone(),
-            self.fill_value.as_ref(),
-            self.endian,
-        )))
-    }
-
-    #[cfg(feature = "async")]
-    async fn async_partial_decoder(
-        self: Arc<Self>,
-        input_handle: Arc<dyn AsyncBytesPartialDecoderTraits>,
-        shape: &[NonZeroU64],
-        _options: &CodecOptions,
-        _resources: &Resources,
-    ) -> Result<Arc<dyn AsyncArrayPartialDecoderTraits>, CodecError> {
-        Ok(Arc::new(bytes_codec_partial::BytesCodecPartial::new(
-            input_handle,
-            shape,
-            &self.data_type,
-            self.data_type_size,
-            self.bytes.clone(),
-            self.fill_value.as_ref(),
-            self.endian,
-        )))
-    }
-
-    fn partial_encoder(
-        self: Arc<Self>,
-        input_output_handle: Arc<dyn SyncBytesPartialEncoderTraits>,
-        shape: &[NonZeroU64],
-        _options: &CodecOptions,
-        _resources: &Resources,
-    ) -> Result<Arc<dyn SyncArrayPartialEncoderTraits>, CodecError> {
-        Ok(Arc::new(bytes_codec_partial::BytesCodecPartial::new(
-            input_output_handle,
-            shape,
-            &self.data_type,
-            self.data_type_size,
-            self.bytes.clone(),
-            self.fill_value.as_ref(),
-            self.endian,
-        )))
-    }
-
-    #[cfg(feature = "async")]
-    async fn async_partial_encoder(
-        self: Arc<Self>,
-        input_output_handle: Arc<dyn AsyncBytesPartialEncoderTraits>,
-        shape: &[NonZeroU64],
-        _options: &CodecOptions,
-        _resources: &Resources,
-    ) -> Result<Arc<dyn AsyncArrayPartialEncoderTraits>, CodecError> {
-        Ok(Arc::new(bytes_codec_partial::BytesCodecPartial::new(
-            input_output_handle,
-            shape,
-            &self.data_type,
-            self.data_type_size,
-            self.bytes.clone(),
-            self.fill_value.as_ref(),
-            self.endian,
-        )))
-    }
 }
 
 // SAFETY: `decode_into_direct` writes every byte of a fixed target from decoded bytes of its length, which it checks, or copies decoded elements with `decode_into_array_bytes_target`.
-unsafe impl zarrs_codec::ArrayToBytesCodecDirectDecodeTraits for BytesCodecBound {
+// Planned decodes write a target with `decode_into_direct`, with `decode_slices_into_view` and `decode_bounding_into_view` (whose sources cover the view, as checked against the target element count), or with zarrs_codec helpers that initialise it.
+// The prepared decoder delegates to `plan_decode`.
+unsafe impl ArrayToBytesCodecDirectDecodeTraits for BytesCodecBound {
     fn decode_into_direct(
         &self,
         input: BytesDecodeInput<'_>,
@@ -1357,6 +1264,7 @@ mod tests {
             }
         }
     }
+
     #[test]
     fn plan_ranges_heuristics() {
         // Single-element and single-run subsets resolve directly to one exact byte range.

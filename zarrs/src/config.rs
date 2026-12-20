@@ -95,7 +95,7 @@ mod validate_checksums_serde {
 /// Array operations involving multiple chunks can tune the chunk and codec concurrency to improve performance/reduce memory usage.
 /// This option sets the preferred minimum chunk concurrency.
 /// Arrays capture this default when they are constructed.
-/// The concurrency of internal codecs is adjusted to accommodate the chunk concurrency in accordance with the compute target in the [`Resources`](zarrs_codec::Resources) parameter of an operation.
+/// The concurrency of internal codecs is adjusted to accommodate the chunk concurrency in accordance with the compute target in the [`Resources`](crate::Resources) parameter of an operation.
 ///
 /// ### Experimental Partial Encoding
 /// > default: [`false`]

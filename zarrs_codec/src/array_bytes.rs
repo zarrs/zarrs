@@ -240,6 +240,7 @@ impl<'a> ArrayBytes<'a> {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn new_empty(data_type: &DataType) -> Result<Self, CodecError> {
         match data_type {
             DataType::Fixed(_) => Ok(Self::new_flen(vec![])),

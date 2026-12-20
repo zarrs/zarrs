@@ -271,11 +271,15 @@ impl SyncBytesPartialEncoderTraits for Mutex<Option<Vec<u8>>> {
         let mut output = v.as_ref().cloned().unwrap_or_default();
 
         for (offset, value) in offset_values {
-            let offset = usize::try_from(offset).unwrap();
-            if output.len() < offset + value.len() {
-                output.resize(offset + value.len(), 0);
+            let offset = usize::try_from(offset)
+                .map_err(|_| CodecError::Other("partial encode offset overflows usize".into()))?;
+            let end = offset
+                .checked_add(value.len())
+                .ok_or_else(|| CodecError::Other("partial encode end overflows usize".into()))?;
+            if output.len() < end {
+                output.resize(end, 0);
             }
-            output[offset..offset + value.len()].copy_from_slice(&value);
+            output[offset..end].copy_from_slice(&value);
         }
         *v = Some(output);
         Ok(())

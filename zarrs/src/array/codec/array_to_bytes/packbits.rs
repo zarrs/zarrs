@@ -33,7 +33,6 @@
 
 mod data_type_extension_packbits_codec;
 mod packbits_codec;
-mod packbits_partial_decoder;
 
 use std::mem::MaybeUninit;
 use std::sync::Arc;
@@ -546,12 +545,12 @@ mod tests {
     use zarrs_metadata::v3::MetadataV3;
     use zarrs_plugin::ExtensionName;
 
-    use crate::array::codec::BytesCodec;
+    use crate::array::codec::{BytesCodec, SyncBytesPartialDecoderTraits};
     use crate::array::element::{Element, ElementOwned};
-    use crate::array::{ArrayBytes, ArraySubset, CowBytes, data_type};
+    use crate::array::{ArrayBytes, ArraySubset, CowBytes, Resources, data_type};
     use zarrs_codec::{
         Codec, CodecMetadataOptions, CodecOptions, CodecSpecificOptions, ComputeResources,
-        Resources, SyncBytesPartialDecoderTraits, UnboundArrayToBytesCodecTraits,
+        UnboundArrayToBytesCodecTraits,
     };
     use zarrs_metadata_ext::codec::packbits::PackBitsPaddingEncoding;
 
@@ -1443,39 +1442,6 @@ mod tests {
                 &options,
                 &ComputeResources::default(),
             )?;
-            {
-                use zarrs_codec::plan::{
-                    ByteSource, DecodeRequest, PlanIndexer, TaskTarget, TaskValue,
-                };
-                let task = codec.clone().plan_decode(
-                    ByteSource::external(),
-                    &chunk_shape,
-                    DecodeRequest {
-                        indexer: PlanIndexer::Subset(subset.clone()),
-                        target: TaskTarget::Value,
-                    },
-                    &options,
-                )?;
-                let TaskValue::Array(value) = crate::array::codec::driver::drive(
-                    task,
-                    &encoded.clone().into_static(),
-                    &options,
-                    &Resources::default(),
-                )?
-                else {
-                    panic!("expected array")
-                };
-                let full = codec.decode(
-                    encoded.clone(),
-                    &chunk_shape,
-                    &options,
-                    &ComputeResources::default(),
-                )?;
-                assert_eq!(
-                    value,
-                    full.extract_array_subset(&subset, &[5, 7], &data_type)?
-                );
-            }
             assert_eq!(
                 converted.encode(
                     bytes.clone(),

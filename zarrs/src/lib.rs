@@ -248,6 +248,8 @@ pub mod hierarchy;
 pub mod node;
 pub mod version;
 
+pub use crate::array::Resources;
+
 #[cfg(feature = "filesystem")]
 pub use zarrs_filesystem as filesystem;
 pub use zarrs_metadata as metadata;

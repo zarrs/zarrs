@@ -1,36 +1,29 @@
-use smallvec::SmallVec;
 use std::sync::Arc;
-use zarrs_codec::plan::{
-    ByteSource, DecodeRequest, PrepareDecode, Reads, SourceDecoder, Task, place_decoded,
-    place_fill_value, plan_decode_whole,
-};
-use zarrs_codec::{
-    ArrayToBytesCodec, ArrayToBytesCodecDirectDecodeTraits, ArrayToBytesCodecDirectDecoder,
-};
-use zarrs_storage::byte_range::ByteRange;
 
 use zarrs_plugin::{ExtensionAliasesV3, ZarrVersion};
 
-use super::packbits_partial_decoder::PackBitsPartialDecoder;
 use super::{
     PackBitsBitOrder, PackBitsCodecConfiguration, PackBitsCodecConfigurationV1, PackBitsLayout,
     pack, pack_bits_components, unpack, unpack_to_vec,
 };
 use crate::array::{ArrayBytes, BytesRepresentation, CowBytes, DataType, FillValue};
+use smallvec::SmallVec;
 use std::num::NonZeroU64;
 use std::ops::Range;
-use zarrs_codec::{
-    ArrayBytesTarget, ArrayCodecTraits, ArrayToBytesCodecTraits, BytesDecodeInput,
-    CodecCreateError, CodecError, CodecMetadataOptions, CodecOptions, CodecSpecificOptions,
-    CodecTraits, ComputeResources, InvalidBytesLengthError, InvalidNumberOfElementsError,
-    PartialDecoderCapability, PartialEncoderCapability, RecommendedConcurrency, Resources,
-    SyncArrayPartialDecoderTraits, SyncBytesPartialDecoderTraits, UnboundArrayToBytesCodecTraits,
-    decode_into_array_bytes_target,
+use zarrs_codec::plan::{
+    ByteSource, DecodeRequest, PrepareDecode, Reads, SourceDecoder, Task, place_decoded,
+    place_fill_value, plan_decode_whole,
 };
-#[cfg(feature = "async")]
-use zarrs_codec::{AsyncArrayPartialDecoderTraits, AsyncBytesPartialDecoderTraits};
+use zarrs_codec::{
+    ArrayBytesTarget, ArrayCodecTraits, ArrayToBytesCodec, ArrayToBytesCodecDirectDecodeTraits,
+    ArrayToBytesCodecDirectDecoder, ArrayToBytesCodecTraits, BytesDecodeInput, CodecCreateError,
+    CodecError, CodecMetadataOptions, CodecOptions, CodecSpecificOptions, CodecTraits,
+    ComputeResources, InvalidBytesLengthError, InvalidNumberOfElementsError,
+    RecommendedConcurrency, UnboundArrayToBytesCodecTraits, decode_into_array_bytes_target,
+};
 use zarrs_metadata::Configuration;
 use zarrs_metadata_ext::codec::packbits::PackBitsPaddingEncoding;
+use zarrs_storage::byte_range::ByteRange;
 
 use super::{PackBitsDataTypeExt, PackBitsDataTypeTraitsArc};
 
@@ -159,22 +152,8 @@ impl CodecTraits for PackBitsCodec {
         });
         Ok(Some(configuration.into()))
     }
-
-    fn partial_decoder_capability(&self, _options: &CodecOptions) -> PartialDecoderCapability {
-        PartialDecoderCapability {
-            partial_read: true,
-            partial_decode: true,
-        }
-    }
-
-    fn partial_encoder_capability(&self) -> PartialEncoderCapability {
-        PartialEncoderCapability {
-            partial_encode: false,
-        }
-    }
 }
 
-#[cfg_attr(feature = "async", maybe_send_sync::async_trait)]
 impl UnboundArrayToBytesCodecTraits for PackBitsCodec {
     fn into_dyn(self: Arc<Self>) -> Arc<dyn UnboundArrayToBytesCodecTraits> {
         self as Arc<dyn UnboundArrayToBytesCodecTraits>
@@ -202,135 +181,6 @@ impl UnboundArrayToBytesCodecTraits for PackBitsCodec {
             return Ok(codec);
         }
         Ok(Arc::new(bound))
-    }
-}
-/// Bit ranges and corresponding packed byte ranges for a partial `packbits` selection.
-pub(crate) struct PackedRanges {
-    pub(crate) bit_ranges: Vec<Range<u64>>,
-    pub(crate) byte_ranges: Vec<Range<u64>>,
-}
-
-impl PackBitsCodecBound {
-    /// Convert a bit range into its packed byte range offset by `packed_start`.
-    fn bit_range_to_packed_bytes(
-        packed_start: u64,
-        bit_range: &Range<u64>,
-    ) -> Result<Range<u64>, CodecError> {
-        if bit_range.end < bit_range.start {
-            return Err(CodecError::Other("invalid inverted bit range".to_string()));
-        }
-        let start = packed_start
-            .checked_add(bit_range.start / 8)
-            .ok_or("packbits byte range start overflows u64")?;
-        let end = packed_start
-            .checked_add(bit_range.end.div_ceil(8))
-            .ok_or("packbits byte range end overflows u64")?;
-        Ok(start..end)
-    }
-
-    /// Unpack a sequence of `(packed_slice, run_elements, bit_offset)` runs into `decoded_len`
-    /// output bytes.
-    fn unpack_runs<'a, 'b>(
-        &self,
-        decoded_len: usize,
-        runs: impl IntoIterator<Item = Result<(&'b [u8], usize, u8), CodecError>>,
-    ) -> Result<ArrayBytes<'a>, CodecError> {
-        let mut bytes_dec: Vec<u8> = Vec::with_capacity(decoded_len);
-        let mut bytes_dec_remaining = &mut bytes_dec.spare_capacity_mut()[..decoded_len];
-        for run in runs {
-            let (packed_elements, run_elements, bit_offset) = run?;
-            let byte_len = run_elements
-                .checked_mul(self.data_type_size)
-                .ok_or("the packbits byte ranges exceed the decoded elements")?;
-            let (bytes_dec_range, remaining) = std::mem::take(&mut bytes_dec_remaining)
-                .split_at_mut_checked(byte_len)
-                .ok_or("the packbits byte ranges exceed the decoded elements")?;
-            bytes_dec_remaining = remaining;
-            unpack(self.layout, packed_elements, bit_offset, bytes_dec_range);
-        }
-        if !bytes_dec_remaining.is_empty() {
-            return Err("the packbits byte ranges do not cover the decoded elements".into());
-        }
-        // SAFETY: `unpack` initialised consecutive ranges of the first `decoded_len <= capacity`
-        // elements up to the empty remainder.
-        unsafe { bytes_dec.set_len(decoded_len) };
-        Ok(ArrayBytes::Fixed(self.components_to_bytes(bytes_dec)?))
-    }
-
-    /// Compute the contiguous bit ranges and corresponding packed byte ranges for a validated `indexer`.
-    pub(crate) fn packed_bit_and_byte_ranges(
-        &self,
-        shape: &[NonZeroU64],
-        indexer: &dyn zarrs_chunk_grid::Indexer,
-    ) -> Result<PackedRanges, CodecError> {
-        let sizes = self.sizes(shape)?;
-        let element_size_bits_usize = usize::try_from(self.element_size_bits).unwrap();
-        let bit_ranges: Vec<Range<u64>> = indexer
-            .iter_contiguous_byte_ranges(bytemuck::must_cast_slice(shape), element_size_bits_usize)?
-            .collect();
-        let packed_start = sizes.packed.start as u64;
-        let byte_ranges = bit_ranges
-            .iter()
-            .map(|bit_range| Self::bit_range_to_packed_bytes(packed_start, bit_range))
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(PackedRanges {
-            bit_ranges,
-            byte_ranges,
-        })
-    }
-
-    /// Unpack concatenated packed bytes matching `packed_ranges` into `num_elements` elements.
-    pub(crate) fn unpack_packed_runs<'a>(
-        &self,
-        packed_concat: &[u8],
-        packed_ranges: &PackedRanges,
-        num_elements: u64,
-    ) -> Result<ArrayBytes<'a>, CodecError> {
-        let decoded_len_u64 = num_elements
-            .checked_mul(self.data_type_size as u64)
-            .ok_or("the decoded selection size in bytes overflows u64")?;
-        let decoded_len = usize::try_from(decoded_len_u64)
-            .map_err(|_| CodecError::from("the decoded selection size in bytes overflows usize"))?;
-        let expected_packed_total: u64 = packed_ranges
-            .byte_ranges
-            .iter()
-            .try_fold(0u64, |acc, r| {
-                r.end
-                    .checked_sub(r.start)
-                    .and_then(|len| acc.checked_add(len))
-            })
-            .ok_or("the packbits packed byte length overflows u64")?;
-        let expected_packed_total = usize::try_from(expected_packed_total)
-            .map_err(|_| CodecError::from("the packbits packed byte length overflows usize"))?;
-        if packed_concat.len() != expected_packed_total {
-            return Err(
-                InvalidBytesLengthError::new(packed_concat.len(), expected_packed_total).into(),
-            );
-        }
-        let mut packed_offset = 0usize;
-        self.unpack_runs(
-            decoded_len,
-            std::iter::zip(&packed_ranges.bit_ranges, &packed_ranges.byte_ranges).map(
-                |(bit_range, byte_range)| {
-                    let packed_len_u64 =
-                        byte_range
-                            .end
-                            .checked_sub(byte_range.start)
-                            .ok_or_else(|| {
-                                CodecError::Other("invalid inverted byte range".to_string())
-                            })?;
-                    let packed_len = usize::try_from(packed_len_u64).unwrap();
-                    let packed_elements = &packed_concat[packed_offset..packed_offset + packed_len];
-                    packed_offset += packed_len;
-                    let bit_len = bit_range.end.checked_sub(bit_range.start).ok_or_else(|| {
-                        CodecError::Other("invalid inverted bit range".to_string())
-                    })?;
-                    let run_elements = usize::try_from(bit_len / self.element_size_bits).unwrap();
-                    let bit_offset = (bit_range.start % 8) as u8;
-                    Ok((packed_elements, run_elements, bit_offset))
-                },
-            ),
-        )
     }
 }
 
@@ -482,6 +332,136 @@ impl PackBitsCodecBound {
     }
 }
 
+/// Bit ranges and corresponding packed byte ranges for a partial `packbits` selection.
+pub(crate) struct PackedRanges {
+    pub(crate) bit_ranges: Vec<Range<u64>>,
+    pub(crate) byte_ranges: Vec<Range<u64>>,
+}
+
+impl PackBitsCodecBound {
+    /// Convert a bit range into its packed byte range offset by `packed_start`.
+    fn bit_range_to_packed_bytes(
+        packed_start: u64,
+        bit_range: &Range<u64>,
+    ) -> Result<Range<u64>, CodecError> {
+        if bit_range.end < bit_range.start {
+            return Err(CodecError::Other("invalid inverted bit range".to_string()));
+        }
+        let start = packed_start
+            .checked_add(bit_range.start / 8)
+            .ok_or("packbits byte range start overflows u64")?;
+        let end = packed_start
+            .checked_add(bit_range.end.div_ceil(8))
+            .ok_or("packbits byte range end overflows u64")?;
+        Ok(start..end)
+    }
+
+    /// Unpack a sequence of `(packed_slice, run_elements, bit_offset)` runs into `decoded_len`
+    /// output bytes.
+    fn unpack_runs<'a, 'b>(
+        &self,
+        decoded_len: usize,
+        runs: impl IntoIterator<Item = Result<(&'b [u8], usize, u8), CodecError>>,
+    ) -> Result<ArrayBytes<'a>, CodecError> {
+        let mut bytes_dec: Vec<u8> = Vec::with_capacity(decoded_len);
+        let mut bytes_dec_remaining = &mut bytes_dec.spare_capacity_mut()[..decoded_len];
+        for run in runs {
+            let (packed_elements, run_elements, bit_offset) = run?;
+            let byte_len = run_elements
+                .checked_mul(self.data_type_size)
+                .ok_or("the packbits byte ranges exceed the decoded elements")?;
+            let (bytes_dec_range, remaining) = std::mem::take(&mut bytes_dec_remaining)
+                .split_at_mut_checked(byte_len)
+                .ok_or("the packbits byte ranges exceed the decoded elements")?;
+            bytes_dec_remaining = remaining;
+            unpack(self.layout, packed_elements, bit_offset, bytes_dec_range);
+        }
+        if !bytes_dec_remaining.is_empty() {
+            return Err("the packbits byte ranges do not cover the decoded elements".into());
+        }
+        // SAFETY: `unpack` initialised consecutive ranges of the first `decoded_len <= capacity`
+        // elements up to the empty remainder.
+        unsafe { bytes_dec.set_len(decoded_len) };
+        Ok(ArrayBytes::Fixed(self.components_to_bytes(bytes_dec)?))
+    }
+
+    /// Compute the contiguous bit ranges and corresponding packed byte ranges for a validated `indexer`.
+    pub(crate) fn packed_bit_and_byte_ranges(
+        &self,
+        shape: &[NonZeroU64],
+        indexer: &dyn zarrs_chunk_grid::Indexer,
+    ) -> Result<PackedRanges, CodecError> {
+        let sizes = self.sizes(shape)?;
+        let element_size_bits_usize = usize::try_from(self.element_size_bits).unwrap();
+        let bit_ranges: Vec<Range<u64>> = indexer
+            .iter_contiguous_byte_ranges(bytemuck::must_cast_slice(shape), element_size_bits_usize)?
+            .collect();
+        let packed_start = sizes.packed.start as u64;
+        let byte_ranges = bit_ranges
+            .iter()
+            .map(|bit_range| Self::bit_range_to_packed_bytes(packed_start, bit_range))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(PackedRanges {
+            bit_ranges,
+            byte_ranges,
+        })
+    }
+
+    /// Unpack concatenated packed bytes matching `packed_ranges` into `num_elements` elements.
+    pub(crate) fn unpack_packed_runs<'a>(
+        &self,
+        packed_concat: &[u8],
+        packed_ranges: &PackedRanges,
+        num_elements: u64,
+    ) -> Result<ArrayBytes<'a>, CodecError> {
+        let decoded_len_u64 = num_elements
+            .checked_mul(self.data_type_size as u64)
+            .ok_or("the decoded selection size in bytes overflows u64")?;
+        let decoded_len = usize::try_from(decoded_len_u64)
+            .map_err(|_| CodecError::from("the decoded selection size in bytes overflows usize"))?;
+        let expected_packed_total: u64 = packed_ranges
+            .byte_ranges
+            .iter()
+            .try_fold(0u64, |acc, r| {
+                r.end
+                    .checked_sub(r.start)
+                    .and_then(|len| acc.checked_add(len))
+            })
+            .ok_or("the packbits packed byte length overflows u64")?;
+        let expected_packed_total = usize::try_from(expected_packed_total)
+            .map_err(|_| CodecError::from("the packbits packed byte length overflows usize"))?;
+        if packed_concat.len() != expected_packed_total {
+            return Err(
+                InvalidBytesLengthError::new(packed_concat.len(), expected_packed_total).into(),
+            );
+        }
+        let mut packed_offset = 0usize;
+        self.unpack_runs(
+            decoded_len,
+            std::iter::zip(&packed_ranges.bit_ranges, &packed_ranges.byte_ranges).map(
+                |(bit_range, byte_range)| {
+                    let packed_len_u64 =
+                        byte_range
+                            .end
+                            .checked_sub(byte_range.start)
+                            .ok_or_else(|| {
+                                CodecError::Other("invalid inverted byte range".to_string())
+                            })?;
+                    let packed_len = usize::try_from(packed_len_u64).unwrap();
+                    let packed_elements = &packed_concat[packed_offset..packed_offset + packed_len];
+                    packed_offset += packed_len;
+                    let bit_len = bit_range.end.checked_sub(bit_range.start).ok_or_else(|| {
+                        CodecError::Other("invalid inverted bit range".to_string())
+                    })?;
+                    let run_elements = usize::try_from(bit_len / self.element_size_bits).unwrap();
+                    let bit_offset = (bit_range.start % 8) as u8;
+                    Ok((packed_elements, run_elements, bit_offset))
+                },
+            ),
+        )
+    }
+}
+
 impl ArrayCodecTraits for PackBitsCodecBound {
     fn as_any(&self) -> &dyn std::any::Any {
         self
@@ -503,7 +483,6 @@ impl ArrayCodecTraits for PackBitsCodecBound {
     }
 }
 
-#[cfg_attr(feature = "async", maybe_send_sync::async_trait)]
 impl ArrayToBytesCodecTraits for PackBitsCodecBound {
     fn into_dyn(self: Arc<Self>) -> Arc<dyn ArrayToBytesCodecTraits> {
         self as Arc<dyn ArrayToBytesCodecTraits>
@@ -583,6 +562,7 @@ impl ArrayToBytesCodecTraits for PackBitsCodecBound {
     fn as_direct_decoder(&self) -> Option<&dyn ArrayToBytesCodecDirectDecodeTraits> {
         Some(self)
     }
+
     fn try_into_direct_decoder(
         self: Arc<Self>,
     ) -> Result<ArrayToBytesCodecDirectDecoder, ArrayToBytesCodec> {
@@ -770,39 +750,11 @@ impl ArrayToBytesCodecTraits for PackBitsCodecBound {
     fn supports_partial_decode(&self) -> bool {
         true
     }
-
-    fn partial_decoder(
-        self: Arc<Self>,
-        input_handle: Arc<dyn SyncBytesPartialDecoderTraits>,
-        shape: &[NonZeroU64],
-        _options: &CodecOptions,
-        _resources: &Resources,
-    ) -> Result<Arc<dyn SyncArrayPartialDecoderTraits>, CodecError> {
-        Ok(Arc::new(PackBitsPartialDecoder::new(
-            input_handle,
-            shape.to_vec(),
-            self,
-        )))
-    }
-
-    #[cfg(feature = "async")]
-    async fn async_partial_decoder(
-        self: Arc<Self>,
-        input_handle: Arc<dyn AsyncBytesPartialDecoderTraits>,
-        shape: &[NonZeroU64],
-        _options: &CodecOptions,
-        _resources: &Resources,
-    ) -> Result<Arc<dyn AsyncArrayPartialDecoderTraits>, CodecError> {
-        Ok(Arc::new(PackBitsPartialDecoder::new(
-            input_handle,
-            shape.to_vec(),
-            self,
-        )))
-    }
 }
 
 // SAFETY: `decode_into_direct` unpacks every region of a target from the packed bits of its elements, after checking the element count, or copies decoded elements with `decode_into_array_bytes_target`.
-unsafe impl zarrs_codec::ArrayToBytesCodecDirectDecodeTraits for PackBitsCodecBound {
+// Planned and prepared decodes write targets only with zarrs_codec helpers that initialise them (`plan_decode_whole`, `place_decoded`, `place_fill_value`).
+unsafe impl ArrayToBytesCodecDirectDecodeTraits for PackBitsCodecBound {
     fn decode_into_direct(
         &self,
         input: BytesDecodeInput<'_>,

@@ -5,10 +5,10 @@
 
 use std::sync::Arc;
 
+use zarrs::Resources;
 use zarrs::array::{
     Array, ArrayBuilder, ArrayError, ArrayIndices, ArraySubset, ElementError, Tensor, data_type,
 };
-use zarrs_codec::Resources;
 use zarrs_storage::store::MemoryStore;
 
 const SHAPE: [u64; 2] = [7, 9];

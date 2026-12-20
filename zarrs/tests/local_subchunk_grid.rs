@@ -111,22 +111,6 @@ fn zero_bytes(data_type: &DataType, num_elements: u64) -> Result<ArrayBytes<'sta
 }
 
 impl CodecTraits for DynamicLocalSubchunkCodec {
-    fn partial_decoder_capability(
-        &self,
-        _options: &CodecOptions,
-    ) -> zarrs_codec::PartialDecoderCapability {
-        zarrs_codec::PartialDecoderCapability {
-            partial_read: true,
-            partial_decode: true,
-        }
-    }
-
-    fn partial_encoder_capability(&self) -> zarrs_codec::PartialEncoderCapability {
-        zarrs_codec::PartialEncoderCapability {
-            partial_encode: false,
-        }
-    }
-
     fn configuration(
         &self,
         _version: ZarrVersion,
@@ -414,22 +398,6 @@ impl ExtensionName for LocalOnlyReshapeGridCodec {
 }
 
 impl CodecTraits for LocalOnlyReshapeGridCodec {
-    fn partial_decoder_capability(
-        &self,
-        _options: &CodecOptions,
-    ) -> zarrs_codec::PartialDecoderCapability {
-        zarrs_codec::PartialDecoderCapability {
-            partial_read: true,
-            partial_decode: true,
-        }
-    }
-
-    fn partial_encoder_capability(&self) -> zarrs_codec::PartialEncoderCapability {
-        zarrs_codec::PartialEncoderCapability {
-            partial_encode: true,
-        }
-    }
-
     fn configuration(
         &self,
         _version: ZarrVersion,
@@ -586,22 +554,6 @@ impl ExtensionName for TestSubchunkingCodec {
 }
 
 impl CodecTraits for TestSubchunkingCodec {
-    fn partial_decoder_capability(
-        &self,
-        _options: &CodecOptions,
-    ) -> zarrs_codec::PartialDecoderCapability {
-        zarrs_codec::PartialDecoderCapability {
-            partial_read: true,
-            partial_decode: true,
-        }
-    }
-
-    fn partial_encoder_capability(&self) -> zarrs_codec::PartialEncoderCapability {
-        zarrs_codec::PartialEncoderCapability {
-            partial_encode: true,
-        }
-    }
-
     fn configuration(
         &self,
         _version: ZarrVersion,

@@ -6,13 +6,14 @@
 use std::fmt::Debug;
 use std::sync::Arc;
 
+use zarrs::Resources;
 use zarrs::array::cache::{
     SyncChunkCacheDecoded, SyncChunkCacheEncoded, SyncChunkCachePartialDecoder,
     SyncChunkCacheTraits, SyncChunkCacheType,
 };
 use zarrs::array::{
     Array, ArrayBuilder, ArrayCached, ArrayError, ArrayIndices, ArraySubset, DataType, Element,
-    ElementOwned, FillValue, Indexer, IndexerError, Resources, data_type,
+    ElementOwned, FillValue, Indexer, IndexerError, data_type,
 };
 use zarrs_chunk_grid::IndexerIterator;
 use zarrs_storage::store::MemoryStore;
@@ -610,22 +611,6 @@ mod invalid_partial_decode_validation {
         ) -> Result<Option<Configuration>, CodecCreateError> {
             Ok(Some(Configuration::default()))
         }
-
-        fn partial_decoder_capability(
-            &self,
-            _options: &CodecOptions,
-        ) -> zarrs_codec::PartialDecoderCapability {
-            zarrs_codec::PartialDecoderCapability {
-                partial_read: false,
-                partial_decode: false,
-            }
-        }
-
-        fn partial_encoder_capability(&self) -> zarrs_codec::PartialEncoderCapability {
-            zarrs_codec::PartialEncoderCapability {
-                partial_encode: false,
-            }
-        }
     }
 
     impl CodecTraits for TruncatingPartialCodecBound {
@@ -635,22 +620,6 @@ mod invalid_partial_decode_validation {
             _: &CodecMetadataOptions,
         ) -> Result<Option<Configuration>, CodecCreateError> {
             Ok(Some(Configuration::default()))
-        }
-
-        fn partial_decoder_capability(
-            &self,
-            _options: &CodecOptions,
-        ) -> zarrs_codec::PartialDecoderCapability {
-            zarrs_codec::PartialDecoderCapability {
-                partial_read: false,
-                partial_decode: false,
-            }
-        }
-
-        fn partial_encoder_capability(&self) -> zarrs_codec::PartialEncoderCapability {
-            zarrs_codec::PartialEncoderCapability {
-                partial_encode: false,
-            }
         }
     }
 

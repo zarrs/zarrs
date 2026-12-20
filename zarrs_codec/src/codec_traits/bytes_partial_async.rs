@@ -98,7 +98,7 @@ pub trait AsyncBytesPartialDecoderTraits: Any + MaybeSend + MaybeSync {
 /// A shared asynchronous partial bytes encoder.
 pub type AsyncBytesPartialEncoder = Arc<dyn AsyncBytesPartialEncoderTraits>;
 
-/// Asynhronous partial bytes encoder traits.
+/// Asynchronous partial bytes encoder traits.
 #[maybe_send_sync::async_trait]
 pub trait AsyncBytesPartialEncoderTraits:
     AsyncBytesPartialDecoderTraits + Any + MaybeSend + MaybeSync

@@ -39,21 +39,6 @@ impl CodecTraits for Producer {
     ) -> Result<Option<zarrs_metadata::Configuration>, CodecCreateError> {
         Ok(None)
     }
-
-    fn partial_decoder_capability(
-        &self,
-        _options: &zarrs_codec::CodecOptions,
-    ) -> zarrs_codec::PartialDecoderCapability {
-        zarrs_codec::PartialDecoderCapability {
-            partial_read: false,
-            partial_decode: false,
-        }
-    }
-    fn partial_encoder_capability(&self) -> zarrs_codec::PartialEncoderCapability {
-        zarrs_codec::PartialEncoderCapability {
-            partial_encode: false,
-        }
-    }
 }
 
 impl BytesToBytesCodecTraits for Producer {
@@ -179,16 +164,7 @@ fn options() -> CodecOptions {
 }
 
 fn resources() -> ComputeResources {
-    // Default resources query Rayon. Keep that query on a single-thread local
-    // pool so Miri does not start persistent global worker threads.
-    thread_local! {
-        static POOL: rayon::ThreadPool = rayon::ThreadPoolBuilder::new()
-            .num_threads(1)
-            .use_current_thread()
-            .build()
-            .unwrap();
-    }
-    POOL.with(|pool| pool.install(|| ComputeResources::default().with_compute_target(7)))
+    ComputeResources::default().with_compute_target(7)
 }
 
 #[test]

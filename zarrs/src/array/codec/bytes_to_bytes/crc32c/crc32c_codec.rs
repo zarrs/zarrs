@@ -4,19 +4,11 @@ use zarrs_metadata_ext::codec::crc32c::Crc32cCodecConfigurationLocation;
 use zarrs_plugin::ZarrVersion;
 
 use super::{CHECKSUM_SIZE, Crc32cCodecConfiguration, Crc32cCodecConfigurationV1};
-#[cfg(feature = "async")]
-use crate::array::codec::bytes_to_bytes::checksum_partial_decoder::async_checksum_partial_decoder;
-use crate::array::codec::bytes_to_bytes::checksum_partial_decoder::{
-    ChecksumLocation, checksum_partial_decoder, checksum_partial_decoder_capability,
-};
 use crate::array::codec::bytes_to_bytes::into_owned_with_spare_capacity;
 use crate::array::{BytesRepresentation, CowBytes};
-#[cfg(feature = "async")]
-use zarrs_codec::AsyncBytesPartialDecoderTraits;
 use zarrs_codec::{
     BytesToBytesCodecTraits, CodecCreateError, CodecError, CodecMetadataOptions, CodecOptions,
-    CodecTraits, ComputeResources, PartialDecoderCapability, PartialEncoderCapability,
-    RecommendedConcurrency, Resources, SyncBytesPartialDecoderTraits,
+    CodecTraits, ComputeResources, RecommendedConcurrency,
 };
 use zarrs_metadata::Configuration;
 
@@ -52,19 +44,8 @@ impl CodecTraits for Crc32cCodec {
         let configuration = Crc32cCodecConfiguration::V1(Crc32cCodecConfigurationV1 {});
         Ok(Some(configuration.into()))
     }
-
-    fn partial_decoder_capability(&self, options: &CodecOptions) -> PartialDecoderCapability {
-        checksum_partial_decoder_capability(options)
-    }
-
-    fn partial_encoder_capability(&self) -> PartialEncoderCapability {
-        PartialEncoderCapability {
-            partial_encode: false,
-        }
-    }
 }
 
-#[ambisync::paired(async(flavor = async_trait(path = maybe_send_sync::async_trait)))]
 impl BytesToBytesCodecTraits for Crc32cCodec {
     fn into_dyn(self: Arc<Self>) -> Arc<dyn BytesToBytesCodecTraits> {
         self as Arc<dyn BytesToBytesCodecTraits>
@@ -171,25 +152,5 @@ impl BytesToBytesCodecTraits for Crc32cCodec {
                 suffix: CHECKSUM_SIZE as u64,
             },
         }
-    }
-
-    async fn async_partial_decoder(
-        self: Arc<Self>,
-        input_handle: Arc<dyn AsyncBytesPartialDecoderTraits>,
-        decoded_representation: &BytesRepresentation,
-        _options: &CodecOptions,
-        _resources: &Resources,
-    ) -> Result<Arc<dyn AsyncBytesPartialDecoderTraits>, CodecError> {
-        let location = match self.0 {
-            Crc32cCodecConfigurationLocation::Start => ChecksumLocation::Start,
-            Crc32cCodecConfigurationLocation::End => ChecksumLocation::End,
-        };
-        Ok(async_checksum_partial_decoder(
-            self.into_dyn(),
-            input_handle,
-            decoded_representation,
-            location,
-            CHECKSUM_SIZE,
-        ))
     }
 }

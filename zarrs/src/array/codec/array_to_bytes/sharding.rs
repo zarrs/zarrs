@@ -61,54 +61,38 @@
 //! # use zarrs::metadata_ext::codec::sharding::ShardingCodecConfigurationV1;
 //! # serde_json::from_str::<ShardingCodecConfigurationV1>(JSON).unwrap();
 //! ```
-//!
-//! ### Advanced Usage
-//!
-//! #### Retrieving Encoded Subchunks
-//! Encoded subchunk bytes can be retrieved manually with [`ShardingPartialDecoder`].
-//! 1. Downcast the bound array-to-bytes codec to [`ShardingCodecBound`],
-//! 2. create a storage partial decoder for the shard object,
-//! 3. construct the sharding partial decoder with [`ShardingPartialDecoder::new`] (or `async_new`), and
-//! 4. call [`ShardingPartialDecoder::retrieve_subchunk_encoded`] (or `async_retrieve_subchunk_encoded`) with subchunk indices local to the shard.
-//!
-//! See the `sharding_partial_decoder_retrieve_subchunk_encoded` test for an example.
 
 #[cfg(test)]
 mod indexer_tests;
 mod sharding_codec;
 mod sharding_codec_builder;
 mod sharding_options;
-#[cfg(feature = "async")]
-mod sharding_partial_decoder_async;
-mod sharding_partial_decoder_sync;
 mod sharding_partial_encode_planner;
-mod sharding_partial_encoder;
-#[cfg(feature = "async")]
-mod sharding_partial_encoder_async;
 mod sharding_planner;
 
-pub use sharding_partial_decoder_sync::ShardingPartialDecoder;
-
-use crate::IntoConcurrentLimitIterator;
 #[cfg(not(target_arch = "wasm32"))]
-use rayon::iter::{IntoParallelIterator, ParallelIterator};
+use rayon::iter::ParallelIterator;
 use smallvec::SmallVec;
+use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
-use std::collections::{BTreeMap, HashSet};
 use std::num::NonZeroU64;
 use std::ops::Range;
 use std::sync::Arc;
 use zarrs_chunk_grid::{ChunkGridTraits, IndexerIterator};
 use zarrs_codec::plan::{ByteSource, Reads};
-use zarrs_codec::{ArrayBytesMask, ComputeResources, CowBytes};
+use zarrs_codec::{ArrayBytesMask, ComputeResources, CowBytes, InvalidNumberOfElementsError};
+use zarrs_storage::byte_range::ByteRange;
 
+use crate::IntoConcurrentLimitIterator;
+
+#[cfg(test)]
+use crate::array::FillValue;
 use crate::array::array_bytes_internal::split_optional;
 use crate::array::chunk_grid::RegularBoundedChunkGrid;
-use crate::array::concurrency::{split_compute_resources, split_resources};
+use crate::array::concurrency::split_compute_resources;
 use crate::array::{
     ArrayBytes, ArrayIndices, BytesRepresentation, ChunkGrid, ChunkShape, CodecChain,
-    CodecChainBound, DataType, FillValue, Indexer, IndexerError, RecommendedConcurrency,
-    ravel_indices,
+    CodecChainBound, DataType, Indexer, IndexerError, RecommendedConcurrency, ravel_indices,
 };
 pub use sharding_codec::{ShardingCodec, ShardingCodecBound};
 pub use sharding_codec_builder::ShardingCodecBuilder;
@@ -116,14 +100,12 @@ pub(crate) use sharding_options::RequireDivisibleSubchunks;
 pub use sharding_options::{ShardingCodecOptions, SubchunkWriteOrder};
 use zarrs_codec::{
     ArrayCodecTraits, ArrayToBytesCodecTraits, ChunkGridDecoded, Codec, CodecError, CodecOptions,
-    CodecPluginV3, CodecTraitsV3, InvalidNumberOfElementsError, Resources,
-    SyncBytesPartialDecoderTraits,
+    CodecPluginV3, CodecTraitsV3,
 };
 use zarrs_metadata::v3::MetadataV3;
 pub use zarrs_metadata_ext::codec::sharding::{
     ShardingCodecConfiguration, ShardingCodecConfigurationV1, ShardingIndexLocation,
 };
-use zarrs_storage::byte_range::ByteRange;
 
 zarrs_plugin::impl_extension_aliases!(ShardingCodec, v3: "sharding_indexed");
 
@@ -179,7 +161,7 @@ impl CodecTraitsV3 for ShardingCodec {
 fn calculate_chunks_per_shard(
     shard_shape: &[NonZeroU64],
     subchunk_shape: &[NonZeroU64],
-) -> Result<ChunkShape, CodecError> {
+) -> Result<SmallVec<[NonZeroU64; 4]>, CodecError> {
     if shard_shape.len() != subchunk_shape.len() {
         return Err(CodecError::Other(format!(
             "subchunk shape {subchunk_shape:?} dimensionality does not match shard shape {shard_shape:?}"
@@ -203,16 +185,11 @@ fn subchunk_grid(
     )?)
 }
 
-/// Return the number of subchunks in a shard.
-fn num_subchunks(subchunk_grid: &RegularBoundedChunkGrid) -> usize {
-    usize::try_from(subchunk_grid.grid_shape().iter().product::<u64>()).unwrap()
-}
-
-fn sharding_index_shape(chunks_per_shard: &[NonZeroU64]) -> ChunkShape {
-    let mut index_shape = Vec::with_capacity(chunks_per_shard.len() + 1);
-    index_shape.extend(chunks_per_shard);
-    index_shape.push(unsafe { NonZeroU64::new_unchecked(2) });
-    ChunkShape::from(index_shape)
+fn sharding_index_shape(chunks_per_shard: &[NonZeroU64]) -> SmallVec<[NonZeroU64; 5]> {
+    let mut index_shape = SmallVec::with_capacity(chunks_per_shard.len() + 1);
+    index_shape.extend_from_slice(chunks_per_shard);
+    index_shape.push(const { NonZeroU64::new(2).unwrap() });
+    index_shape
 }
 
 /// Decoded shard index entries and the reported length of the stored shard, if known.
@@ -252,7 +229,7 @@ impl ShardingCodecBound {
             ShardingIndexLocation::End => ByteRange::Suffix(encoded_size),
         };
         Ok(ShardIndexLayout {
-            shape: shape.into_iter().collect(),
+            shape,
             encoded_size,
             byte_range,
         })
@@ -341,53 +318,6 @@ fn decode_shard_index(
         Ok(shard_index)
     } else {
         Err(shard_index_out_of_bounds())
-    }
-}
-
-fn get_index_byte_range(
-    index_shape: &[NonZeroU64],
-    index_codecs: &CodecChainBound,
-    index_location: ShardingIndexLocation,
-) -> Result<ByteRange, CodecError> {
-    let index_encoded_size = compute_index_encoded_size(index_codecs, index_shape)
-        .map_err(|e| CodecError::Other(e.to_string()))?;
-    Ok(match index_location {
-        ShardingIndexLocation::Start => ByteRange::FromStart(0, Some(index_encoded_size)),
-        ShardingIndexLocation::End => ByteRange::Suffix(index_encoded_size),
-    })
-}
-
-fn subchunk_byte_range(
-    shard_index: Option<&[u64]>,
-    subchunk_grid: &RegularBoundedChunkGrid,
-    chunk_indices: &[u64],
-) -> Result<Option<ByteRange>, CodecError> {
-    if let Some(shard_index) = shard_index {
-        let chunks_per_shard = subchunk_grid.grid_shape();
-        let shard_index_idx = ravel_indices(chunk_indices, chunks_per_shard).ok_or_else(|| {
-            CodecError::Other(format!(
-                "subchunk indices {chunk_indices:?} are out of bounds for chunks per shard {chunks_per_shard:?}"
-            ))
-        })?;
-        let shard_index_idx = usize::try_from(shard_index_idx).unwrap();
-        Ok(subchunk_offset_size(shard_index, shard_index_idx)
-            .map(|(offset, size)| ByteRange::FromStart(offset, Some(size))))
-    } else {
-        Ok(None)
-    }
-}
-
-/// Returns the byte offset and size of the subchunk at `subchunk_index` in a shard index.
-///
-/// Returns [`None`] if the subchunk is empty.
-/// The span of a subchunk in a shard index from [`decode_shard_index`] does not overflow.
-fn subchunk_offset_size(shard_index: &[u64], subchunk_index: usize) -> Option<(u64, u64)> {
-    let offset = shard_index[subchunk_index * 2];
-    let size = shard_index[subchunk_index * 2 + 1];
-    if offset == u64::MAX && size == u64::MAX {
-        None
-    } else {
-        Some((offset, size))
     }
 }
 
@@ -535,50 +465,6 @@ fn validate_subchunk_encoded_size(
     Ok(())
 }
 
-/// Map an invalid byte range error from reading a subchunk to a shard index error.
-fn subchunk_range_error(err: CodecError) -> CodecError {
-    if let CodecError::InvalidByteRangeError(_) = err {
-        shard_index_out_of_bounds()
-    } else {
-        err
-    }
-}
-
-/// Decode the encoded bytes of a whole subchunk with the inner codecs, or the fill value if they are missing.
-///
-/// This skips creating partial decoders for a read of a whole subchunk, as when decoding a whole shard.
-fn decode_whole_subchunk(
-    inner_codecs: &CodecChainBound,
-    subchunk_shape: &[NonZeroU64],
-    num_elements: u64,
-    bytes: Option<CowBytes<'_>>,
-    options: &CodecOptions,
-    resources: &Resources,
-) -> Result<ArrayBytes<'static>, CodecError> {
-    if let Some(bytes) = bytes {
-        Ok(inner_codecs
-            .decode(bytes, subchunk_shape, options, resources.compute())?
-            .into_owned())
-    } else {
-        let fill_value = inner_codecs
-            .fill_value()
-            .ok_or(CodecError::UndefinedFillValue)?;
-        Ok(ArrayBytes::new_fill_value(
-            inner_codecs.data_type(),
-            num_elements,
-            fill_value,
-        )?)
-    }
-}
-
-fn partial_decode_empty_shard<'a>(
-    data_type: &DataType,
-    fill_value: &FillValue,
-    indexer: &dyn crate::array::Indexer,
-) -> Result<ArrayBytes<'a>, CodecError> {
-    ArrayBytes::new_fill_value(data_type, indexer.len(), fill_value).map_err(CodecError::from)
-}
-
 /// Selected elements in one subchunk, in their original indexer order.
 struct SubchunkIndices {
     /// The shape of the subchunk, clipped to the shard shape.
@@ -681,14 +567,13 @@ impl Indexer for SubchunkIndices {
 /// Group a validated shard indexer by subchunk, retaining duplicate coordinates.
 ///
 /// Groups are ordered by raveled subchunk index.
-/// Returns an error if the indexer yields a number of elements other than its length.
 fn group_indices_by_subchunk(
     subchunk_grid: &RegularBoundedChunkGrid,
     subchunk_shape: &[NonZeroU64],
     indexer: &dyn Indexer,
 ) -> Result<BTreeMap<u64, SubchunkIndices>, CodecError> {
     let mut groups: BTreeMap<u64, SubchunkIndices> = BTreeMap::new();
-    let mut num_elements = 0;
+    let mut num_elements = 0usize;
     for (position, indices) in indexer.iter_indices().enumerate() {
         num_elements = position + 1;
         if indices.len() != subchunk_shape.len() {
@@ -959,21 +844,6 @@ fn subchunk_updates<'a>(
     }
 }
 
-fn retained_subchunks<T>(
-    shard_index: &[u64],
-    updated_subchunks: &[(u64, T)],
-) -> (Vec<u64>, Vec<ByteRange>) {
-    let updated: HashSet<u64> = updated_subchunks.iter().map(|(index, _)| *index).collect();
-    (0..shard_index.len() / 2)
-        .filter_map(|subchunk_index| {
-            let (offset, size) = subchunk_offset_size(shard_index, subchunk_index)?;
-            let subchunk_index = subchunk_index as u64;
-            (!updated.contains(&subchunk_index))
-                .then_some((subchunk_index, ByteRange::FromStart(offset, Some(size))))
-        })
-        .unzip()
-}
-
 fn missing_retained_subchunks() -> CodecError {
     CodecError::from("the shard is missing but its index references stored subchunks")
 }
@@ -1001,76 +871,6 @@ fn get_concurrent_target_and_resources(
     ))
 }
 
-fn get_concurrent_target_and_partial_resources(
-    inner_codecs: &CodecChainBound,
-    subchunk_shape: &[NonZeroU64],
-    num_subchunks: usize,
-    resources: &Resources,
-) -> Result<(usize, Resources), CodecError> {
-    Ok(split_resources(
-        resources,
-        &RecommendedConcurrency::new_maximum(num_subchunks),
-        &inner_codecs.recommended_concurrency(subchunk_shape)?,
-    ))
-}
-
-/// Returns `None` if there is no shard.
-fn decode_shard_index_partial_decoder(
-    input_handle: &(impl SyncBytesPartialDecoderTraits + ?Sized),
-    index_codecs: &CodecChainBound,
-    index_location: ShardingIndexLocation,
-    shard_shape: &[NonZeroU64],
-    subchunk_shape: &[NonZeroU64],
-    options: &CodecOptions,
-    resources: &Resources,
-) -> Result<Option<Vec<u64>>, CodecError> {
-    let chunks_per_shard = calculate_chunks_per_shard(shard_shape, subchunk_shape)?;
-    let index_shape = sharding_index_shape(&chunks_per_shard);
-    let index_byte_range = get_index_byte_range(&index_shape, index_codecs, index_location)?;
-    let encoded_shard_index = input_handle.partial_decode(index_byte_range, options, resources)?;
-    Ok(match encoded_shard_index {
-        Some(encoded_shard_index) => Some(decode_shard_index(
-            &encoded_shard_index,
-            &index_shape,
-            index_codecs,
-            index_location,
-            options,
-            resources.compute(),
-        )?),
-        None => None,
-    })
-}
-
-#[cfg(feature = "async")]
-/// Returns `None` if there is no shard.
-async fn decode_shard_index_async_partial_decoder(
-    input_handle: &(impl zarrs_codec::AsyncBytesPartialDecoderTraits + ?Sized),
-    index_codecs: &CodecChainBound,
-    index_location: ShardingIndexLocation,
-    shard_shape: &[NonZeroU64],
-    subchunk_shape: &[NonZeroU64],
-    options: &CodecOptions,
-    resources: &Resources,
-) -> Result<Option<Vec<u64>>, CodecError> {
-    let chunks_per_shard = calculate_chunks_per_shard(shard_shape, subchunk_shape)?;
-    let index_shape = sharding_index_shape(&chunks_per_shard);
-    let index_byte_range = get_index_byte_range(&index_shape, index_codecs, index_location)?;
-    let encoded_shard_index = input_handle
-        .partial_decode(index_byte_range, options, resources)
-        .await?;
-    Ok(match encoded_shard_index {
-        Some(encoded_shard_index) => Some(decode_shard_index(
-            &encoded_shard_index,
-            &index_shape,
-            index_codecs,
-            index_location,
-            options,
-            resources.compute(),
-        )?),
-        None => None,
-    })
-}
-
 #[cfg(test)]
 #[allow(clippy::cast_possible_truncation)]
 mod tests {
@@ -1079,8 +879,9 @@ mod tests {
     use zarrs_codec::ArrayToBytesCodecDecodeIntoExt as _;
 
     use super::*;
+    use crate::array::codec::SyncBytesPartialDecoderTraits;
     use crate::array::codec::bytes_to_bytes::test_unbounded::TestUnboundedCodec;
-    use crate::array::{ArrayBytes, ArraySubset, ChunkShapeTraits, data_type};
+    use crate::array::{ArrayBytes, ArraySubset, ChunkShapeTraits, Resources, data_type};
     use zarrs_chunk_grid::Indexer;
     use zarrs_codec::{
         BytesToBytesCodecTraits, CodecSpecificOptions, UnboundArrayToBytesCodecTraits,
@@ -2308,15 +2109,14 @@ mod tests {
             let subchunk_subset = ArraySubset::new_with_ranges(&[0..2, 2..4]);
             let updated_elements: Vec<u16> = vec![100, 101, 102, 103]; // New values for this subchunk
             let updated_bytes = crate::array::transmute_to_bytes_vec(updated_elements);
-            let partial_encoder = codec
-                .clone()
-                .partial_encoder(
-                    input_output_handle.clone(),
-                    &chunk_shape,
-                    &CodecOptions::default(),
-                    &Resources::default(),
-                )
-                .unwrap();
+            let partial_encoder = crate::array::codec::test_helpers::bound_a2b_partial_encoder(
+                codec.clone(),
+                input_output_handle.clone(),
+                &chunk_shape,
+                &CodecOptions::default(),
+                &Resources::default(),
+            )
+            .unwrap();
 
             partial_encoder
                 .partial_encode(
@@ -2400,5 +2200,285 @@ mod tests {
             )
             .unwrap();
         assert!(original_compacted.is_none());
+    }
+
+    #[test]
+    fn sharding_partial_encoder_size_held() {
+        let options = CodecOptions::default();
+        let shape: ChunkShape = vec![NonZeroU64::new(2).unwrap(), NonZeroU64::new(4).unwrap()];
+        let codec =
+            ShardingCodecBuilder::new(vec![NonZeroU64::new(2).unwrap(); 2], &data_type::uint8())
+                .build()
+                .with_context(
+                    data_type::uint8(),
+                    Some(FillValue::from(0u8)),
+                    &CodecSpecificOptions::default(),
+                )
+                .unwrap();
+        let elements: Vec<u8> = (1..=8).collect();
+        let shard_bytes = codec
+            .encode(
+                elements.into(),
+                &shape,
+                &options,
+                &ComputeResources::default(),
+            )
+            .unwrap()
+            .into_vec();
+        let handle = Arc::new(Mutex::new(Some(shard_bytes)));
+        let encoder = crate::array::codec::test_helpers::bound_a2b_partial_encoder(
+            codec,
+            handle.clone(),
+            &shape,
+            &options,
+            &Resources::default(),
+        )
+        .unwrap();
+        // Lazy: before any encode, only the handle bytes are held.
+        assert_eq!(
+            encoder.size_held(),
+            SyncBytesPartialDecoderTraits::size_held(handle.as_ref())
+        );
+        // After a partial encode, the encoder holds the input handle and the cached 2-subchunk index.
+        encoder
+            .partial_encode(
+                &ArraySubset::new_with_ranges(&[0..1, 0..1]),
+                &ArrayBytes::new_flen(vec![99u8]),
+                &options,
+                &Resources::default(),
+            )
+            .unwrap();
+        assert_eq!(
+            encoder.size_held(),
+            SyncBytesPartialDecoderTraits::size_held(handle.as_ref()) + 2 * 2 * size_of::<u64>()
+        );
+        // Erasing clears the cached index.
+        encoder.erase().unwrap();
+        assert_eq!(
+            encoder.size_held(),
+            SyncBytesPartialDecoderTraits::size_held(handle.as_ref())
+        );
+    }
+
+    #[test]
+    fn nested_sharding_partial_encode_preserves_untouched_inner_subchunks() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use zarrs_storage::store::MemoryStore;
+        use zarrs_storage::{StoreKey, SyncReadableStorageTraits, SyncWritableStorageTraits};
+
+        #[derive(Debug)]
+        struct DecodeCountingA2B {
+            inner: Arc<dyn ArrayToBytesCodecTraits>,
+            decodes: Arc<AtomicUsize>,
+            encodes: Arc<AtomicUsize>,
+        }
+
+        impl ArrayCodecTraits for DecodeCountingA2B {
+            fn as_any(&self) -> &dyn std::any::Any {
+                self
+            }
+            fn data_type(&self) -> &DataType {
+                self.inner.data_type()
+            }
+            fn fill_value(&self) -> Option<&FillValue> {
+                self.inner.fill_value()
+            }
+            fn recommended_concurrency(
+                &self,
+                shape: &[NonZeroU64],
+            ) -> Result<RecommendedConcurrency, CodecError> {
+                self.inner.recommended_concurrency(shape)
+            }
+        }
+
+        impl ArrayToBytesCodecTraits for DecodeCountingA2B {
+            fn into_dyn(self: Arc<Self>) -> Arc<dyn ArrayToBytesCodecTraits> {
+                self
+            }
+            fn encoded_representation(
+                &self,
+                shape: &[NonZeroU64],
+            ) -> Result<BytesRepresentation, CodecError> {
+                self.inner.encoded_representation(shape)
+            }
+            fn encode<'a>(
+                &self,
+                bytes: ArrayBytes<'a>,
+                shape: &[NonZeroU64],
+                options: &CodecOptions,
+                resources: &ComputeResources,
+            ) -> Result<CowBytes<'a>, CodecError> {
+                self.encodes.fetch_add(1, Ordering::SeqCst);
+                self.inner.encode(bytes, shape, options, resources)
+            }
+            fn decode<'a>(
+                &self,
+                bytes: CowBytes<'a>,
+                shape: &[NonZeroU64],
+                options: &CodecOptions,
+                resources: &ComputeResources,
+            ) -> Result<ArrayBytes<'a>, CodecError> {
+                self.decodes.fetch_add(1, Ordering::SeqCst);
+                self.inner.decode(bytes, shape, options, resources)
+            }
+        }
+
+        for location in [ShardingIndexLocation::Start, ShardingIndexLocation::End] {
+            let decodes = Arc::new(AtomicUsize::new(0));
+            let encodes = Arc::new(AtomicUsize::new(0));
+            let dt = data_type::uint8();
+            let fv = FillValue::from(0u8);
+            let bytes_bound = crate::array::codec::BytesCodec::little()
+                .with_context(
+                    dt.clone(),
+                    Some(fv.clone()),
+                    &CodecSpecificOptions::default(),
+                )
+                .unwrap();
+            let counting = Arc::new(DecodeCountingA2B {
+                inner: bytes_bound,
+                decodes: Arc::clone(&decodes),
+                encodes: Arc::clone(&encodes),
+            });
+            let leaf_chain = Arc::new(CodecChainBound::new(vec![], counting, vec![]).unwrap());
+            let index_chain = CodecChain::new(
+                vec![],
+                Arc::new(crate::array::codec::BytesCodec::little()),
+                vec![],
+            )
+            .with_context(
+                data_type::uint64(),
+                Some(FillValue::from(u64::MAX)),
+                &CodecSpecificOptions::default(),
+            )
+            .unwrap();
+
+            // Inner shard: 4 subchunks of size 2 inside an outer subchunk of size 8.
+            let inner_shard = Arc::new(ShardingCodecBound {
+                subchunk_shape: vec![NonZeroU64::new(2).unwrap()],
+                inner_codecs: leaf_chain,
+                fill_value: fv.clone(),
+                index_codecs: Arc::clone(&index_chain),
+                index_location: location,
+                options: ShardingCodecOptions::default(),
+                require_divisible_subchunks: false,
+            });
+            let inner_chain = Arc::new(CodecChainBound::new(vec![], inner_shard, vec![]).unwrap());
+
+            // Outer shard: 2 outer subchunks of size 8 inside a 16-element shard.
+            let outer_shard = Arc::new(ShardingCodecBound {
+                subchunk_shape: vec![NonZeroU64::new(8).unwrap()],
+                inner_codecs: inner_chain,
+                fill_value: fv.clone(),
+                index_codecs: index_chain,
+                index_location: location,
+                options: ShardingCodecOptions::default(),
+                require_divisible_subchunks: false,
+            });
+            let shape = vec![NonZeroU64::new(16).unwrap()];
+            let options = CodecOptions::default();
+
+            let store = Arc::new(MemoryStore::new());
+            let key = StoreKey::new("nested").unwrap();
+            let initial: Vec<u8> = (1..=16).collect();
+            let encoded = outer_shard
+                .encode(
+                    ArrayBytes::from(initial.clone()),
+                    &shape,
+                    &options,
+                    &ComputeResources::default(),
+                )
+                .unwrap();
+            store.set(&key, encoded).unwrap();
+
+            let handle = Arc::new((store.clone(), key.clone()));
+            let encoder = crate::array::codec::test_helpers::bound_a2b_partial_encoder(
+                outer_shard.clone(),
+                handle.clone(),
+                &shape,
+                &options,
+                &Resources::default(),
+            )
+            .unwrap();
+
+            // Update 1 element straddling inner subchunk 1 of outer subchunk 0 (elements 2..4).
+            // The other 3 inner subchunks of outer subchunk 0 (and all 4 of outer subchunk 1)
+            // must NOT be decoded or re-encoded!
+            decodes.store(0, Ordering::SeqCst);
+            encodes.store(0, Ordering::SeqCst);
+            encoder
+                .partial_encode(
+                    &ArraySubset::new_with_ranges(&[2..3]),
+                    &ArrayBytes::new_flen(vec![99u8]),
+                    &options,
+                    &Resources::default(),
+                )
+                .unwrap();
+            assert_eq!(decodes.load(Ordering::SeqCst), 1, "{location:?}");
+            assert_eq!(encodes.load(Ordering::SeqCst), 1, "{location:?}");
+
+            // Reading back through the encoder reuses the cached outer index and sees the update.
+            let mut expected = initial;
+            expected[2] = 99;
+            let got = encoder
+                .partial_decode(
+                    &ArraySubset::new_with_ranges(&[0..16]),
+                    &options,
+                    &Resources::default(),
+                )
+                .unwrap()
+                .into_fixed()
+                .unwrap();
+            assert_eq!(got.as_ref(), expected.as_slice(), "{location:?}");
+
+            // Fully overwriting inner subchunk 2 (elements 4..6) must do 0 decodes and 1 encode.
+            decodes.store(0, Ordering::SeqCst);
+            encodes.store(0, Ordering::SeqCst);
+            encoder
+                .partial_encode(
+                    &ArraySubset::new_with_ranges(&[4..6]),
+                    &ArrayBytes::new_flen(vec![77u8, 88u8]),
+                    &options,
+                    &Resources::default(),
+                )
+                .unwrap();
+            assert_eq!(decodes.load(Ordering::SeqCst), 0, "{location:?}");
+            assert_eq!(encodes.load(Ordering::SeqCst), 1, "{location:?}");
+            expected[4] = 77;
+            expected[5] = 88;
+            let decoded = outer_shard
+                .decode(
+                    store.get(&key).unwrap().unwrap().into(),
+                    &shape,
+                    &options,
+                    &ComputeResources::default(),
+                )
+                .unwrap()
+                .into_fixed()
+                .unwrap();
+            assert_eq!(decoded.as_ref(), expected.as_slice(), "{location:?}");
+
+            // Erasing an entire outer subchunk to fill value leaves the other outer subchunk intact.
+            encoder
+                .partial_encode(
+                    &ArraySubset::new_with_ranges(&[0..8]),
+                    &ArrayBytes::new_flen(vec![0u8; 8]),
+                    &options,
+                    &Resources::default(),
+                )
+                .unwrap();
+            expected[0..8].fill(0);
+            let decoded = outer_shard
+                .decode(
+                    store.get(&key).unwrap().unwrap().into(),
+                    &shape,
+                    &options,
+                    &ComputeResources::default(),
+                )
+                .unwrap()
+                .into_fixed()
+                .unwrap();
+            assert_eq!(decoded.as_ref(), expected.as_slice(), "{location:?}");
+        }
     }
 }

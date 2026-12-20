@@ -4,30 +4,29 @@
 #![cfg(all(feature = "crc32c", feature = "adler32", feature = "fletcher32"))]
 
 use std::error::Error;
-use std::num::NonZeroU64;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use ambisync::ambisync;
 use unsafe_cell_slice::UnsafeCellSlice;
 #[ambisync]
 use zarrs::array::cache::AsyncChunkCachePartialDecoder;
+use zarrs::array::codec::BytesCodec;
 use zarrs::array::codec::array_to_bytes::packbits::PackBitsCodec;
 use zarrs::array::codec::array_to_bytes::sharding::ShardingCodecBuilder;
 use zarrs::array::codec::bytes_to_bytes::adler32::{Adler32Codec, Adler32CodecConfiguration};
 use zarrs::array::codec::bytes_to_bytes::crc32c::{Crc32cCodec, Crc32cCodecConfiguration};
 use zarrs::array::codec::bytes_to_bytes::fletcher32::Fletcher32Codec;
-use zarrs::array::codec::{BytesCodec, VlenCodec};
 use zarrs::array::{
-    Array, ArrayBuilder, ArrayBytes, ArrayBytesFixedDisjointView, ArrayBytesTarget, ArrayCached,
-    ArrayError, ArraySubset, BytesToBytesCodec, CodecChain, FillValue, UnboundArrayToArrayCodec,
-    UnboundArrayToBytesCodec, data_type,
+    Array, ArrayBuilder, ArrayBytesFixedDisjointView, ArrayBytesTarget, ArrayCached, ArrayError,
+    ArraySubset, BytesToBytesCodec, CodecChain, FillValue, PlannedArrayPartialDecoder,
+    UnboundArrayToArrayCodec, UnboundArrayToBytesCodec, data_type,
 };
 #[ambisync]
-use zarrs_codec::AsyncArrayPartialDecoderDecodeIntoExt;
+use zarrs::array::{AsyncArrayPartialDecoder, AsyncArrayPartialDecoderDecodeIntoExt};
+use zarrs_codec::plan::ByteSource;
 use zarrs_codec::{
-    ArrayToBytesCodecTraits, BytesRepresentation, BytesToBytesCodecTraits, CodecChainBound,
-    CodecError, CodecOptions, CodecSpecificOptions, ComputeResources, CowBytes, Resources,
-    ValidateChecksums,
+    BytesToBytesCodecTraits, CodecError, CodecOptions, CodecSpecificOptions, ComputeResources,
+    CowBytes, Resources, SourceStep, ValidateChecksums,
 };
 use zarrs_metadata_ext::codec::packbits::PackBitsPaddingEncoding;
 use zarrs_storage::byte_range::ByteRange;
@@ -45,9 +44,6 @@ type MetricsStore = PerformanceMetricsStorageAdapter<MemoryStore>;
 
 /// An array and its store.
 type StoredArray = (Arc<MetricsStore>, Array<MetricsStore>);
-
-/// A codec chain and an encoded chunk.
-type ChainAndEncoded = (Arc<CodecChainBound>, Vec<u8>);
 
 fn codecs() -> Vec<Arc<dyn BytesToBytesCodecTraits>> {
     let mut codecs: Vec<Arc<dyn BytesToBytesCodecTraits>> = vec![Arc::new(Fletcher32Codec::new())];
@@ -189,21 +185,15 @@ fn corrupt_outer_checksum(codec: &dyn BytesToBytesCodecTraits, encoded: &mut [u8
     }
 }
 
+/// A partial decoder created under `Never` reads only the requested bytes (and a trailing checksum) unless a read validates checksums.
 #[test]
 fn unchecked_partial_decode_preserves_range_reads() -> TestResult {
     for codec in codecs() {
-        let store = Arc::new(PerformanceMetricsStorageAdapter::new(Arc::new(
-            MemoryStore::default(),
-        )));
-        let key = StoreKey::new("chunk")?;
-        let encoded = encoded(codec.as_ref());
-        store.set(&key, encoded.clone().into())?;
-        let decoder = codec.partial_decoder(
-            Arc::new((store.clone(), key)),
-            &BytesRepresentation::FixedSize(32),
-            &CodecOptions::default(),
-            &Resources::default(),
-        )?;
+        let (store, array) = checksum_array(None, codec.clone())?;
+        let encoded_len = store.get(&array.chunk_key(&[0])?)?.unwrap().len();
+        let decoder = array
+            .with_codec_options(options(ValidateChecksums::Never))
+            .partial_decoder(&[0], &Resources::default())?;
         for validate in [
             ValidateChecksums::Never,
             ValidateChecksums::Always,
@@ -214,23 +204,20 @@ fn unchecked_partial_decode_preserves_range_reads() -> TestResult {
             assert_eq!(
                 decoder
                     .partial_decode(
-                        ByteRange::FromStart(0, Some(2)),
-                        &CodecOptions::default().with_validate_checksums(validate),
+                        &ArraySubset::new_with_ranges(&[0..2]),
+                        &options(validate),
                         &Resources::default(),
                     )?
-                    .unwrap()
+                    .into_fixed()?
                     .as_ref(),
                 &[0, 1]
             );
             // A whole-chunk setting still lets a partial read strip the checksum.
-            assert_eq!(
-                store.bytes_read(),
-                if validate == ValidateChecksums::Always {
-                    encoded.len()
-                } else {
-                    2
-                }
-            );
+            if validate == ValidateChecksums::Always {
+                assert_eq!(store.bytes_read(), encoded_len, "{codec:?}");
+            } else {
+                assert!(store.bytes_read() < encoded_len, "{codec:?} {validate:?}");
+            }
         }
     }
     Ok(())
@@ -290,50 +277,11 @@ fn sharded_array_checksums() -> TestResult {
     Ok(())
 }
 
-#[test]
-fn whole_chunk_partial_decoder_overflowing_missing_chunk_returns_error() -> TestResult {
-    let shape = vec![
-        NonZeroU64::new(1 << 32).unwrap(),
-        NonZeroU64::new(1 << 32).unwrap(),
-    ];
-    let data_type = data_type::string();
-    let mut sharding = ShardingCodecBuilder::new(shape.clone(), &data_type);
-    sharding.array_to_bytes_codec(Arc::new(VlenCodec::default()));
-    let chain = CodecChain::new(
-        vec![],
-        sharding.build_arc(),
-        vec![Arc::new(Crc32cCodec::new())],
-    )
-    .with_context(
-        data_type,
-        Some(FillValue::from("")),
-        &CodecSpecificOptions::default(),
-    )?;
-    let options = CodecOptions::default().with_validate_checksums(ValidateChecksums::WholeChunks);
-    let decoder = chain.partial_decoder(
-        Arc::new(Mutex::new(None)),
-        &shape,
-        &options,
-        &Resources::default(),
-    )?;
-    let result = decoder.partial_decode(
-        &ArraySubset::new_with_shape(vec![1 << 32, 1 << 32]),
-        &options,
-        &Resources::default(),
-    );
-    assert!(matches!(result, Err(CodecError::Other(_))));
-    Ok(())
-}
-
-/// Codec chains with a cache forced above `codec`, each with an encoded chunk of `0..32` with its outer checksum corrupted.
+/// Arrays of `0..32` that read a whole chunk for any partial read, each with its outer checksum `codec` corrupted.
 ///
-/// An `IdentityCodec` without partial decoding forces an array cache above `packbits` or `sharding_indexed`, and `zstd` forces a bytes cache of the output of `codec`.
-fn forced_cache_encoded(codec: &BytesToBytesCodec) -> Result<Vec<ChainAndEncoded>, Box<dyn Error>> {
-    let shape = [nz(32)];
-    let data: Vec<u8> = (0..32).collect();
-    let identity: UnboundArrayToArrayCodec = Arc::new(IdentityCodec {
-        partial_decode: false,
-    });
+/// An `IdentityCodec` without partial decoding decodes the whole chunk of `packbits` or `sharding_indexed`, and `zstd` decodes the whole output of `codec`.
+fn whole_read_arrays(codec: &BytesToBytesCodec) -> Result<Vec<StoredArray>, Box<dyn Error>> {
+    let identity: UnboundArrayToArrayCodec = Arc::new(IdentityCodec);
     let sharding: UnboundArrayToBytesCodec =
         ShardingCodecBuilder::new(vec![nz(8)], &data_type::uint8()).build_arc();
     let mut codecs = vec![
@@ -347,84 +295,78 @@ fn forced_cache_encoded(codec: &BytesToBytesCodec) -> Result<Vec<ChainAndEncoded
         let zstd: BytesToBytesCodec = Arc::new(ZstdCodec::new(0, false));
         codecs.push((vec![], bytes, vec![zstd, codec.clone()]));
     }
-    let mut chains = Vec::with_capacity(codecs.len());
+    let mut arrays = Vec::with_capacity(codecs.len());
     for (a2a, a2b, b2b) in codecs {
-        let chain = CodecChain::new(a2a, a2b, b2b).with_context(
-            data_type::uint8(),
-            Some(FillValue::from(0u8)),
-            &CodecSpecificOptions::default(),
-        )?;
-        let mut encoded = chain
-            .encode(
-                ArrayBytes::from(data.clone()),
-                &shape,
-                &CodecOptions::default(),
-                &ComputeResources::default(),
-            )?
-            .into_vec();
-        corrupt_outer_checksum(codec.as_ref(), &mut encoded);
-        chains.push((chain, encoded));
+        let mut builder = ArrayBuilder::new(vec![32], vec![32], data_type::uint8(), 0u8);
+        builder
+            .array_to_array_codecs(a2a)
+            .array_to_bytes_codec(a2b)
+            .bytes_to_bytes_codecs(b2b);
+        let (store, array) = stored_array(&builder)?;
+        corrupt_chunk(&store, &array, |chunk| {
+            corrupt_outer_checksum(codec.as_ref(), chunk);
+        })?;
+        arrays.push((store, array));
     }
-    Ok(chains)
+    Ok(arrays)
 }
 
+/// Options belong to each read: an unchecked read must not disable later checks.
+///
+/// A partial decoder created under `Always` validates the chunk when it is created.
 #[ambisync::test]
-async fn async_partial_decode_checksums() {
+async fn async_partial_decode_checksums() -> TestResult {
     for codec in codecs() {
         for corrupt in [false, true] {
-            let mut encoded = encoded(codec.as_ref());
+            let (store, array) = checksum_array(None, codec.clone())?;
             if corrupt {
-                // Outside every requested range, whether the checksum is a prefix or suffix.
-                encoded[10] ^= 1;
+                // Outside every requested range.
+                corrupt_chunk(&store, &array, |chunk| corrupt_element(chunk, 10))?;
             }
-            let representation = BytesRepresentation::FixedSize(32);
-            for validate_on_create in [ValidateChecksums::Always, ValidateChecksums::Never] {
-                let decoder = codec
-                    .clone()
-                    .async_partial_decoder(
-                        Arc::new(CowBytes::from(encoded.clone())),
-                        &representation,
-                        &CodecOptions::default().with_validate_checksums(validate_on_create),
-                        &Resources::default(),
-                    )
-                    .await
-                    .unwrap();
-                // Options belong to the read: an unchecked read must not disable later checks.
+            for created in [ValidateChecksums::Always, ValidateChecksums::Never] {
+                let decoder = array
+                    .with_codec_options(options(created))
+                    .async_partial_decoder(&[0], &Resources::default())
+                    .await;
+                if corrupt && created == ValidateChecksums::Always {
+                    assert!(
+                        matches!(
+                            decoder,
+                            Err(ArrayError::CodecError(CodecError::InvalidChecksum))
+                        ),
+                        "{codec:?}"
+                    );
+                    continue;
+                }
+                let decoder = decoder?;
                 for validate in [
                     ValidateChecksums::Never,
                     ValidateChecksums::Always,
                     ValidateChecksums::WholeChunks,
                     ValidateChecksums::Always,
                 ] {
-                    let result = decoder
-                        .partial_decode_many(
-                            Box::new(
-                                [
-                                    ByteRange::FromStart(0, Some(2)),
-                                    ByteRange::Suffix(2),
-                                    ByteRange::FromStart(30, None),
-                                ]
-                                .into_iter(),
-                            ),
-                            &CodecOptions::default().with_validate_checksums(validate),
-                            &Resources::default(),
-                        )
-                        .await;
-                    if corrupt && validate == ValidateChecksums::Always {
-                        assert!(
-                            matches!(result, Err(CodecError::InvalidChecksum)),
-                            "{codec:?}"
-                        );
-                    } else {
-                        let values = result.unwrap().unwrap();
-                        assert_eq!(values[0].as_ref(), &[0, 1]);
-                        assert_eq!(values[1].as_ref(), &[30, 31]);
-                        assert_eq!(values[2].as_ref(), &[30, 31]);
+                    for (range, expected) in [(0..2, [0, 1]), (30..32, [30, 31])] {
+                        let result = decoder
+                            .partial_decode(
+                                &ArraySubset::new_with_ranges(&[range]),
+                                &options(validate),
+                                &Resources::default(),
+                            )
+                            .await;
+                        if corrupt && validate == ValidateChecksums::Always {
+                            assert!(
+                                matches!(result, Err(CodecError::InvalidChecksum)),
+                                "{codec:?}"
+                            );
+                        } else {
+                            assert_eq!(result?.into_fixed()?.as_ref(), &expected);
+                        }
                     }
                 }
             }
         }
     }
+    Ok(())
 }
 
 /// Under `WholeChunks`, a `bytes` chain reads only the requested bytes of a subset, and validates every whole-chunk read.
@@ -683,14 +625,24 @@ async fn async_whole_chunk_partial_decoder_missing_chunk() -> TestResult {
                         fill_value,
                         &CodecSpecificOptions::default(),
                     )?;
-            let decoder = chain
-                .async_partial_decoder(
-                    Arc::new((store.clone(), StoreKey::new("missing")?)),
+            let handle = Arc::new((store.clone(), StoreKey::new("missing")?));
+            let decoder: AsyncArrayPartialDecoder = Arc::new(ambisync::alt!(
+                sync => PlannedArrayPartialDecoder::prepare_sync(
+                    chain,
+                    handle,
+                    &shape,
+                    &whole_chunks,
+                    &Resources::default(),
+                )?,
+                async => PlannedArrayPartialDecoder::prepare_async(
+                    chain,
+                    handle,
                     &shape,
                     &whole_chunks,
                     &Resources::default(),
                 )
-                .await?;
+                .await?
+            ));
 
             let decoded = decoder
                 .partial_decode(&subset_all, &whole_chunks, &Resources::default())
@@ -818,36 +770,27 @@ async fn async_whole_chunks_validates_whole_subchunks() -> TestResult {
     Ok(())
 }
 
-/// A cache forced above an unvalidated checksum codec still validates checksums under `WholeChunks`.
+/// A partial decoder that reads the whole chunk anyway validates checksums under `WholeChunks`.
 #[ambisync::test]
 async fn async_whole_chunks_validates_forced_array_cache() -> TestResult {
-    let shape = [nz(32)];
-    let whole_chunks = options(ValidateChecksums::WholeChunks);
-    let never = options(ValidateChecksums::Never);
     for codec in codecs() {
-        for (chain, encoded) in forced_cache_encoded(&codec)? {
-            let err = chain
-                .clone()
-                .async_partial_decoder(
-                    Arc::new(CowBytes::from(encoded.clone())),
-                    &shape,
-                    &whole_chunks,
-                    &Resources::default(),
-                )
+        for (_store, array) in whole_read_arrays(&codec)? {
+            let err = array
+                .with_codec_options(options(ValidateChecksums::WholeChunks))
+                .async_partial_decoder(&[0], &Resources::default())
                 .await
                 .err();
             assert!(
-                matches!(err, Some(CodecError::InvalidChecksum)),
+                matches!(
+                    err,
+                    Some(ArrayError::CodecError(CodecError::InvalidChecksum))
+                ),
                 "{codec:?}: {err:?}"
             );
             assert!(
-                chain
-                    .async_partial_decoder(
-                        Arc::new(CowBytes::from(encoded)),
-                        &shape,
-                        &never,
-                        &Resources::default(),
-                    )
+                array
+                    .with_codec_options(options(ValidateChecksums::Never))
+                    .async_partial_decoder(&[0], &Resources::default())
                     .await
                     .is_ok(),
                 "{codec:?}"
@@ -857,46 +800,29 @@ async fn async_whole_chunks_validates_forced_array_cache() -> TestResult {
     Ok(())
 }
 
-/// Out-of-bounds partial reads under `WholeChunks`/`Never` must never leak raw checksum bytes.
-#[ambisync::test]
-async fn async_checksum_partial_decoder_rejects_out_of_bounds_ranges() {
+/// Out-of-bounds reads of a source with a stripped checksum must never leak raw checksum bytes.
+#[test]
+fn stripped_checksum_rejects_out_of_bounds_ranges() {
     for codec in codecs() {
-        let encoded = encoded(codec.as_ref());
-        for representation in [
-            BytesRepresentation::FixedSize(32),
-            BytesRepresentation::BoundedSize(32),
-            BytesRepresentation::UnboundedSize,
+        let SourceStep::Strip { prefix, suffix } = codec.source_step() else {
+            panic!("{codec:?} does not strip its checksum");
+        };
+        let source = ByteSource::memory(CowBytes::from(encoded(codec.as_ref())))
+            .strip(prefix, suffix)
+            .unwrap();
+        for range in [
+            ByteRange::FromStart(30, Some(6)),
+            ByteRange::FromStart(32, Some(4)),
+            ByteRange::FromStart(0, Some(36)),
+            ByteRange::FromStart(33, None),
+            ByteRange::Suffix(34),
+            ByteRange::Suffix(36),
+            ByteRange::Suffix(u64::MAX),
         ] {
-            for validate in [ValidateChecksums::WholeChunks, ValidateChecksums::Never] {
-                let options = CodecOptions::default().with_validate_checksums(validate);
-                let decoder = codec
-                    .clone()
-                    .async_partial_decoder(
-                        Arc::new(CowBytes::from(encoded.clone())),
-                        &representation,
-                        &options,
-                        &Resources::default(),
-                    )
-                    .await
-                    .unwrap();
-                for range in [
-                    ByteRange::FromStart(30, Some(6)),
-                    ByteRange::FromStart(32, Some(4)),
-                    ByteRange::FromStart(0, Some(36)),
-                    ByteRange::FromStart(33, None),
-                    ByteRange::Suffix(34),
-                    ByteRange::Suffix(36),
-                    ByteRange::Suffix(u64::MAX),
-                ] {
-                    assert!(
-                        decoder
-                            .partial_decode(range, &options, &Resources::default())
-                            .await
-                            .is_err(),
-                        "{codec:?} {representation:?} {validate:?} {range:?}"
-                    );
-                }
-            }
+            assert!(
+                source.read_inline(&[range], false).is_err(),
+                "{codec:?} {range:?}"
+            );
         }
     }
 }

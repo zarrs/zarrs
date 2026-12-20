@@ -1,6 +1,5 @@
 use std::num::NonZeroU64;
 use std::sync::Arc;
-use zarrs_codec::ArrayToArrayCodecDirectDecodeTraits;
 
 use zarrs_chunk_grid::ChunkGridCreateError;
 use zarrs_plugin::ZarrVersion;
@@ -14,14 +13,12 @@ use crate::array::{
     ArrayBytes, ArrayIndices, ArraySubset, ChunkGrid, ChunkShape, DataType, FillValue,
 };
 use zarrs_codec::{
-    ArrayBytesTarget, ArrayCodecTraits, ArrayToArrayCodecTraits, ChunkGridDecoded,
-    ChunkGridDecodedRef, ChunkGridEncoded, ChunkGridEncodedRef, CodecCreateError, CodecError,
-    CodecMetadataOptions, CodecOptions, CodecSpecificOptions, CodecTraits, ComputeResources,
-    PartialDecoderCapability, PartialEncoderCapability, RecommendedConcurrency, Resources,
-    SyncArrayPartialDecoderTraits, SyncArrayPartialEncoderTraits, UnboundArrayToArrayCodecTraits,
+    ArrayBytesTarget, ArrayCodecTraits, ArrayToArrayCodecDirectDecodeTraits,
+    ArrayToArrayCodecTraits, ChunkGridDecoded, ChunkGridDecodedRef, ChunkGridEncoded,
+    ChunkGridEncodedRef, CodecCreateError, CodecError, CodecMetadataOptions, CodecOptions,
+    CodecSpecificOptions, CodecTraits, ComputeResources, RecommendedConcurrency,
+    UnboundArrayToArrayCodecTraits,
 };
-#[cfg(feature = "async")]
-use zarrs_codec::{AsyncArrayPartialDecoderTraits, AsyncArrayPartialEncoderTraits};
 use zarrs_metadata::Configuration;
 use zarrs_metadata_ext::codec::transpose::TransposeCodecConfigurationV1;
 
@@ -75,6 +72,7 @@ impl TransposeCodecBound {
         }
         Ok(())
     }
+
     /// Return `true` if permuting an array of `shape` by `self.order` preserves element order.
     fn order_is_identity(&self, shape: &[u64]) -> bool {
         let mut prev = None;
@@ -113,22 +111,8 @@ impl CodecTraits for TransposeCodec {
         });
         Ok(Some(configuration.into()))
     }
-
-    fn partial_decoder_capability(&self, _options: &CodecOptions) -> PartialDecoderCapability {
-        PartialDecoderCapability {
-            partial_read: true,
-            partial_decode: true,
-        }
-    }
-
-    fn partial_encoder_capability(&self) -> PartialEncoderCapability {
-        PartialEncoderCapability {
-            partial_encode: true,
-        }
-    }
 }
 
-#[cfg_attr(feature = "async", maybe_send_sync::async_trait)]
 impl UnboundArrayToArrayCodecTraits for TransposeCodec {
     fn into_dyn(self: Arc<Self>) -> Arc<dyn UnboundArrayToArrayCodecTraits> {
         self as Arc<dyn UnboundArrayToArrayCodecTraits>
@@ -267,7 +251,6 @@ impl zarrs_codec::ArrayToArrayCodecGeometryTraits for TransposeCodecBound {
     }
 }
 
-#[cfg_attr(feature = "async", maybe_send_sync::async_trait)]
 impl ArrayToArrayCodecTraits for TransposeCodecBound {
     fn into_dyn(self: Arc<Self>) -> Arc<dyn ArrayToArrayCodecTraits> {
         self as Arc<dyn ArrayToArrayCodecTraits>
@@ -387,84 +370,12 @@ impl ArrayToArrayCodecTraits for TransposeCodecBound {
     fn as_partial_encoder(&self) -> Option<&dyn zarrs_codec::ArrayToArrayCodecPartialEncodeTraits> {
         Some(self)
     }
-
-    fn partial_decoder(
-        self: Arc<Self>,
-        input_handle: Arc<dyn SyncArrayPartialDecoderTraits>,
-        shape: &[NonZeroU64],
-        _options: &CodecOptions,
-        _resources: &Resources,
-    ) -> Result<Arc<dyn SyncArrayPartialDecoderTraits>, CodecError> {
-        Ok(Arc::new(
-            super::transpose_codec_partial::TransposeCodecPartial::new(
-                self.clone(),
-                input_handle,
-                shape,
-                &self.data_type,
-                self.order.0.clone(),
-            ),
-        ))
-    }
-
-    #[cfg(feature = "async")]
-    async fn async_partial_decoder(
-        self: Arc<Self>,
-        input_handle: Arc<dyn AsyncArrayPartialDecoderTraits>,
-        shape: &[NonZeroU64],
-        _options: &CodecOptions,
-        _resources: &Resources,
-    ) -> Result<Arc<dyn AsyncArrayPartialDecoderTraits>, CodecError> {
-        Ok(Arc::new(
-            super::transpose_codec_partial::TransposeCodecPartial::new(
-                self.clone(),
-                input_handle,
-                shape,
-                &self.data_type,
-                self.order.0.clone(),
-            ),
-        ))
-    }
-
-    fn partial_encoder(
-        self: Arc<Self>,
-        input_output_handle: Arc<dyn SyncArrayPartialEncoderTraits>,
-        shape: &[NonZeroU64],
-        _options: &CodecOptions,
-        _resources: &Resources,
-    ) -> Result<Arc<dyn SyncArrayPartialEncoderTraits>, CodecError> {
-        Ok(Arc::new(
-            super::transpose_codec_partial::TransposeCodecPartial::new(
-                self.clone(),
-                input_output_handle,
-                shape,
-                &self.data_type,
-                self.order.0.clone(),
-            ),
-        ))
-    }
-
-    #[cfg(feature = "async")]
-    async fn async_partial_encoder(
-        self: Arc<Self>,
-        input_output_handle: Arc<dyn AsyncArrayPartialEncoderTraits>,
-        shape: &[NonZeroU64],
-        _options: &CodecOptions,
-        _resources: &Resources,
-    ) -> Result<Arc<dyn AsyncArrayPartialEncoderTraits>, CodecError> {
-        Ok(Arc::new(
-            super::transpose_codec_partial::TransposeCodecPartial::new(
-                self.clone(),
-                input_output_handle,
-                shape,
-                &self.data_type,
-                self.order.0.clone(),
-            ),
-        ))
-    }
 }
 
-// SAFETY: `encoded_target` permutes the axes of `target`, so it addresses exactly the same data and mask elements.
-unsafe impl zarrs_codec::ArrayToArrayCodecDirectDecodeTraits for TransposeCodecBound {
+// SAFETY: `decode_into_direct` is the default decode and checked copy.
+// `encoded_target` permutes the axes of the target, which addresses the same elements.
+// `plan_decode_request` carries the request target in a `PassThrough` plan (with its axes permuted, which addresses the same elements) or a `Subarray` plan.
+unsafe impl ArrayToArrayCodecDirectDecodeTraits for TransposeCodecBound {
     fn encoded_target<'t>(
         &self,
         decoded_shape: &[NonZeroU64],
@@ -477,6 +388,7 @@ unsafe impl zarrs_codec::ArrayToArrayCodecDirectDecodeTraits for TransposeCodecB
         target.permuted_axes(&self.order.0)
     }
 }
+
 impl zarrs_codec::ArrayToArrayCodecPartialEncodeTraits for TransposeCodecBound {
     fn plan_partial_encode_request<'a>(
         &self,

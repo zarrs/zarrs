@@ -24,38 +24,30 @@
 //! {}
 //! ```
 
-use crate::array::codec::array_to_bytes::packbits::PackedRanges;
-use std::ops::Range;
-use zarrs_chunk_grid::{Indexer, IndexerError, IndexerIterator};
-use zarrs_codec::ArrayToArrayCodecDirectDecodeTraits;
-mod numcodecs_packbits_partial;
-
 use std::num::NonZeroU64;
+use std::ops::Range;
 use std::sync::Arc;
-use zarrs_chunk_grid::{ArrayIndices, ArraySubset, ChunkGrid};
+use zarrs_chunk_grid::{
+    ArrayIndices, ArraySubset, ChunkGrid, Indexer, IndexerError, IndexerIterator,
+};
 
 use zarrs_chunk_grid::ChunkGridCreateError;
 use zarrs_codec::{
-    ArrayBytes, ArrayBytesTarget, ArrayCodecTraits, ArrayToArrayCodecGeometryTraits,
-    ArrayToArrayCodecTraits, ArrayToBytesCodecDecodeIntoExt as _, ArrayToBytesCodecTraits,
-    BytesDecodeInput, ChunkGridDecoded, ChunkGridDecodedRef, ChunkGridEncoded, ChunkGridEncodedRef,
-    Codec, CodecCreateError, CodecError, CodecMetadataOptions, CodecOptions, CodecPluginV2,
-    CodecPluginV3, CodecSpecificOptions, CodecTraits, CodecTraitsV2, CodecTraitsV3,
-    ComputeResources, PartialDecoderCapability, PartialEncoderCapability, RecommendedConcurrency,
-    Resources, SyncArrayPartialDecoderTraits, SyncArrayPartialEncoderTraits,
+    ArrayBytes, ArrayBytesTarget, ArrayCodecTraits, ArrayToArrayCodecDirectDecodeTraits,
+    ArrayToArrayCodecGeometryTraits, ArrayToArrayCodecTraits, ArrayToBytesCodecDecodeIntoExt as _,
+    ArrayToBytesCodecTraits, BytesDecodeInput, ChunkGridDecoded, ChunkGridDecodedRef,
+    ChunkGridEncoded, ChunkGridEncodedRef, Codec, CodecCreateError, CodecError,
+    CodecMetadataOptions, CodecOptions, CodecPluginV2, CodecPluginV3, CodecSpecificOptions,
+    CodecTraits, CodecTraitsV2, CodecTraitsV3, ComputeResources, RecommendedConcurrency,
     UnboundArrayToArrayCodecTraits,
 };
-#[cfg(feature = "async")]
-use zarrs_codec::{AsyncArrayPartialDecoderTraits, AsyncArrayPartialEncoderTraits};
 use zarrs_metadata::Configuration;
 use zarrs_metadata::v2::MetadataV2;
 use zarrs_metadata::v3::MetadataV3;
 use zarrs_plugin::ZarrVersion;
 
-use numcodecs_packbits_partial::{NumcodecsPackBitsPartial, NumcodecsPackBitsPartialDecoder};
-
 use crate::array::codec::array_to_bytes::packbits::{
-    PackBitsBitOrder, PackBitsCodec, PackBitsCodecBound,
+    PackBitsBitOrder, PackBitsCodec, PackBitsCodecBound, PackedRanges,
 };
 use crate::array::data_type::{self, BoolDataType};
 use crate::array::{ChunkShape, DataType, FillValue};
@@ -117,19 +109,6 @@ impl CodecTraits for NumcodecsPackBitsCodec {
     ) -> Result<Option<Configuration>, CodecCreateError> {
         Ok(Some(Configuration::default()))
     }
-
-    fn partial_decoder_capability(&self, _options: &CodecOptions) -> PartialDecoderCapability {
-        PartialDecoderCapability {
-            partial_read: true,
-            partial_decode: true,
-        }
-    }
-
-    fn partial_encoder_capability(&self) -> PartialEncoderCapability {
-        PartialEncoderCapability {
-            partial_encode: false,
-        }
-    }
 }
 
 impl UnboundArrayToArrayCodecTraits for NumcodecsPackBitsCodec {
@@ -177,20 +156,6 @@ struct NumcodecsPackBitsCodecBound {
     packbits: Arc<PackBitsCodecBound>,
     encoded_data_type: DataType,
     encoded_fill_value: Option<FillValue>,
-}
-
-impl NumcodecsPackBitsCodecBound {
-    /// Adapt `input_handle` to the packed `uint8` array of an array with `shape` to bytes.
-    fn packed_handle<T: ?Sized>(
-        &self,
-        input_handle: Arc<T>,
-        shape: &[NonZeroU64],
-    ) -> Result<Arc<NumcodecsPackBitsPartial<T>>, CodecError> {
-        Ok(Arc::new(NumcodecsPackBitsPartial::new(
-            input_handle,
-            self.packbits.encoded_size(shape)?,
-        )))
-    }
 }
 
 impl ArrayCodecTraits for NumcodecsPackBitsCodecBound {
@@ -273,6 +238,7 @@ impl ArrayToArrayCodecGeometryTraits for NumcodecsPackBitsCodecBound {
         Ok(None)
     }
 }
+
 /// Index the packed bytes in request order, including any repeated bytes.
 struct PackedByteRanges {
     packed: Arc<PackedRanges>,
@@ -372,7 +338,6 @@ impl Indexer for PackedByteRanges {
     }
 }
 
-#[cfg_attr(feature = "async", maybe_send_sync::async_trait)]
 impl ArrayToArrayCodecTraits for NumcodecsPackBitsCodecBound {
     fn into_dyn(self: Arc<Self>) -> Arc<dyn ArrayToArrayCodecTraits> {
         self
@@ -461,80 +426,11 @@ impl ArrayToArrayCodecTraits for NumcodecsPackBitsCodecBound {
             },
         ))
     }
-
-    fn partial_decoder(
-        self: Arc<Self>,
-        input_handle: Arc<dyn SyncArrayPartialDecoderTraits>,
-        shape: &[NonZeroU64],
-        options: &CodecOptions,
-        resources: &Resources,
-    ) -> Result<Arc<dyn SyncArrayPartialDecoderTraits>, CodecError> {
-        let packed_handle = self.packed_handle(input_handle.clone(), shape)?;
-        let inner =
-            self.packbits
-                .clone()
-                .partial_decoder(packed_handle, shape, options, resources)?;
-        Ok(Arc::new(NumcodecsPackBitsPartialDecoder::new(
-            input_handle,
-            shape.to_vec(),
-            self,
-            inner,
-        )))
-    }
-
-    #[cfg(feature = "async")]
-    async fn async_partial_decoder(
-        self: Arc<Self>,
-        input_handle: Arc<dyn AsyncArrayPartialDecoderTraits>,
-        shape: &[NonZeroU64],
-        options: &CodecOptions,
-        resources: &Resources,
-    ) -> Result<Arc<dyn AsyncArrayPartialDecoderTraits>, CodecError> {
-        let packed_handle = self.packed_handle(input_handle.clone(), shape)?;
-        let inner = self
-            .packbits
-            .clone()
-            .async_partial_decoder(packed_handle, shape, options, resources)
-            .await?;
-        Ok(Arc::new(NumcodecsPackBitsPartialDecoder::new(
-            input_handle,
-            shape.to_vec(),
-            self,
-            inner,
-        )))
-    }
-
-    fn partial_encoder(
-        self: Arc<Self>,
-        input_handle: Arc<dyn SyncArrayPartialEncoderTraits>,
-        shape: &[NonZeroU64],
-        options: &CodecOptions,
-        resources: &Resources,
-    ) -> Result<Arc<dyn SyncArrayPartialEncoderTraits>, CodecError> {
-        let input_handle = self.packed_handle(input_handle, shape)?;
-        self.packbits
-            .clone()
-            .partial_encoder(input_handle, shape, options, resources)
-    }
-
-    #[cfg(feature = "async")]
-    async fn async_partial_encoder(
-        self: Arc<Self>,
-        input_handle: Arc<dyn AsyncArrayPartialEncoderTraits>,
-        shape: &[NonZeroU64],
-        options: &CodecOptions,
-        resources: &Resources,
-    ) -> Result<Arc<dyn AsyncArrayPartialEncoderTraits>, CodecError> {
-        let input_handle = self.packed_handle(input_handle, shape)?;
-        self.packbits
-            .clone()
-            .async_partial_encoder(input_handle, shape, options, resources)
-            .await
-    }
 }
 
 // SAFETY: `decode_into_direct` decodes with the trusted `packbits` array-to-bytes codec.
-unsafe impl zarrs_codec::ArrayToArrayCodecDirectDecodeTraits for NumcodecsPackBitsCodecBound {
+// `plan_decode_request` returns a `Mapped` plan that places the unpacked elements with `place_decoded`.
+unsafe impl ArrayToArrayCodecDirectDecodeTraits for NumcodecsPackBitsCodecBound {
     fn decode_into_direct(
         &self,
         bytes: ArrayBytes<'_>,
@@ -555,14 +451,14 @@ unsafe impl zarrs_codec::ArrayToArrayCodecDirectDecodeTraits for NumcodecsPackBi
 
 #[cfg(test)]
 mod tests {
-    use crate::array::ArrayIndices;
     use std::num::NonZeroU64;
     use std::sync::Arc;
 
+    use crate::array::Resources;
+    use crate::array::codec::SyncBytesPartialDecoderTraits;
     use zarrs_codec::{
         Codec, CodecCreateError, CodecMetadataOptions, CodecOptions, CodecSpecificOptions,
-        ComputeResources, CowBytes, Resources, SyncBytesPartialDecoderTraits,
-        UnboundArrayToArrayCodecTraits,
+        ComputeResources, CowBytes, UnboundArrayToArrayCodecTraits,
     };
     use zarrs_metadata::v2::MetadataV2;
     use zarrs_metadata::v3::MetadataV3;
@@ -570,7 +466,7 @@ mod tests {
 
     use super::NumcodecsPackBitsCodec;
     use crate::array::element::{Element, ElementOwned};
-    use crate::array::{ArraySubset, FillValue, data_type};
+    use crate::array::{ArrayIndices, ArraySubset, FillValue, data_type};
 
     /// Bytes are filled from the most significant bit, as in `numcodecs.PackBits`.
     #[test]
@@ -818,46 +714,6 @@ mod tests {
             .into_fixed()?
             .into_static();
         let input = Arc::new(CountingPartialDecoder(encoded, 0.into(), 0.into()));
-        {
-            use zarrs_codec::ArrayToBytesCodecTraits;
-            use zarrs_codec::plan::{
-                ByteSource, DecodeRequest, PlanIndexer, TaskTarget, TaskValue,
-            };
-            let chain = crate::array::codec::CodecChain::new(
-                vec![unbound_codec.clone()],
-                Arc::new(crate::array::codec::BytesCodec::default()),
-                vec![],
-            )
-            .with_context(
-                data_type::bool(),
-                Some(false.into()),
-                &Default::default(),
-            )?;
-            let coordinates = [[5u64, 4], [2, 1], [5, 4], [5, 5], [1, 0]];
-            let indices =
-                coordinates.map(|index| crate::array::ArrayIndices::from(index.as_slice()));
-            let task = chain.plan_decode(
-                ByteSource::external(),
-                &shape,
-                DecodeRequest {
-                    indexer: PlanIndexer::Borrowed(&indices),
-                    target: TaskTarget::Value,
-                },
-                &options,
-            )?;
-            let handle = CountingPartialDecoder(input.0.clone(), 0.into(), 0.into());
-            let TaskValue::Array(bytes) =
-                crate::array::codec::driver::drive(task, &handle, &options, &Resources::default())?
-            else {
-                panic!("expected decoded values")
-            };
-            assert_eq!(
-                bool::from_array_bytes(&data_type::bool(), bytes)?,
-                coordinates.map(|[r, c]| elements[(9 * r + c) as usize])
-            );
-            assert_eq!(handle.1.load(std::sync::atomic::Ordering::Relaxed), 1);
-            assert_eq!(handle.2.load(std::sync::atomic::Ordering::Relaxed), 0);
-        }
         let partial_decoder = crate::array::codec::test_helpers::a2a_partial_decoder(
             unbound_codec,
             data_type::bool(),
@@ -881,6 +737,16 @@ mod tests {
         );
         assert_eq!(input.1.load(std::sync::atomic::Ordering::Relaxed), 1);
         assert_eq!(input.2.load(std::sync::atomic::Ordering::Relaxed), 0);
+
+        // Disjoint runs can overlap in packed bytes and must retain the caller's order.
+        let coordinates = [[5u64, 4], [2, 1], [5, 4], [5, 5], [1, 0]];
+        let indices = coordinates.map(|index| ArrayIndices::from(index.as_slice()));
+        let decoded = partial_decoder.partial_decode(&indices, &options, &Resources::default())?;
+        let expected = coordinates.map(|[row, col]| elements[row as usize * 9 + col as usize]);
+        assert_eq!(
+            bool::from_array_bytes(&data_type::bool(), decoded)?,
+            expected
+        );
         Ok(())
     }
 }

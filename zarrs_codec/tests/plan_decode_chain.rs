@@ -491,7 +491,7 @@ fn decoded_decoder_path(target: ArrayBytesTarget<'_>) -> Result<(), CodecError> 
 
 fn a2a_whole_path(target: ArrayBytesTarget<'_>) -> Result<(), CodecError> {
     let chain = Arc::new(
-        bind(
+        CodecChainBound::new(
             vec![identity(uint16()) as ArrayToArrayCodec],
             raw(uint16()),
             vec![],
@@ -621,7 +621,7 @@ fn run_copy_rejects_optional_layout_mismatch_before_writing() {
 fn missing_chunk_through_array_to_array_places_outer_fill_value() {
     for fill_value in [Some(FillValue::new(7u16.to_ne_bytes().to_vec())), None] {
         let chain = Arc::new(
-            bind(
+            CodecChainBound::new(
                 vec![Arc::new(IdentityCodec {
                     data_type: uint16(),
                     fill_value: fill_value.clone(),
@@ -697,7 +697,7 @@ fn source_decoder_existence_follows_source_kind() {
 /// Decode the subset through mapped array-to-array codecs, outermost first, into a value.
 fn decode_mapped(ops: &[MappedOp]) -> Result<Vec<u16>, CodecError> {
     let chain = Arc::new(
-        bind(
+        CodecChainBound::new(
             ops.iter().copied().map(mapped).collect(),
             raw(uint16()),
             vec![],
@@ -728,7 +728,7 @@ fn decode_mapped(ops: &[MappedOp]) -> Result<Vec<u16>, CodecError> {
 /// Decode the subset through mapped array-to-array codecs, outermost first, into a target.
 fn decode_mapped_into(ops: &[MappedOp]) -> Result<Vec<u16>, CodecError> {
     let chain = Arc::new(
-        bind(
+        CodecChainBound::new(
             ops.iter().copied().map(mapped).collect(),
             raw(uint16()),
             vec![],
@@ -813,7 +813,8 @@ fn deferred_mapped_post_steps_propagate_errors_and_consumed_values() {
     assert!(err.to_string().contains("consumed"), "{err}");
 
     // An outermost step may complete with no value.
-    let chain = Arc::new(bind(vec![mapped(ConsumeNext)], raw(uint16()), vec![]).unwrap());
+    let chain =
+        Arc::new(CodecChainBound::new(vec![mapped(ConsumeNext)], raw(uint16()), vec![]).unwrap());
     let task = chain
         .plan_decode(
             ByteSource::memory(CowBytes::from(chunk())),
@@ -1133,7 +1134,7 @@ fn decode_into_sentinel(chain: &CodecChainBound) -> Vec<u16> {
 fn untrusted_array_to_bytes_decodes_into_targets() {
     let lying = Arc::new(LyingRawCodec(raw(uint16()), false));
     for array_to_array in [vec![], vec![identity(uint16()) as ArrayToArrayCodec]] {
-        let chain = bind(array_to_array, lying.clone(), vec![]).unwrap();
+        let chain = CodecChainBound::new(array_to_array, lying.clone(), vec![]).unwrap();
         assert_eq!(decode_into_sentinel(&chain), (0u16..16).collect::<Vec<_>>());
     }
     // Whole-chunk planned decodes into a target copy the decoded value too.
@@ -1152,7 +1153,7 @@ fn untrusted_array_to_bytes_decodes_into_targets() {
 #[test]
 fn forwarded_owned_decoder_plans_targeted_reads() {
     let forwarding = Arc::new(LyingRawCodec(raw(uint16()), true));
-    let chain = Arc::new(bind(vec![], forwarding, vec![]).unwrap());
+    let chain = Arc::new(CodecChainBound::new(vec![], forwarding, vec![]).unwrap());
     let options = CodecOptions::default();
     let source = ByteSource::memory(CowBytes::from(chunk()));
     let values = plan_into_sentinel(subset(), |request| {
@@ -1179,7 +1180,7 @@ fn untrusted_array_to_bytes_plans_decode_values_into_targets() {
     let lying = Arc::new(LyingRawCodec(raw(uint16()), false));
     assert!(lying.as_direct_decoder().is_some());
     assert!(lying.clone().try_into_direct_decoder().is_err());
-    let chain = Arc::new(bind(vec![], lying, vec![]).unwrap());
+    let chain = Arc::new(CodecChainBound::new(vec![], lying, vec![]).unwrap());
     let whole = ArraySubset::new_with_shape(SHAPE);
     let selection = subset();
     let output_shape = [selection.num_elements()];
@@ -1250,7 +1251,7 @@ fn untrusted_array_to_bytes_plans_decode_values_into_targets() {
 fn untrusted_array_to_bytes_encode_states_decode_values_into_targets() {
     let lying = Arc::new(LyingRawCodec(raw(uint16()), false));
     for array_to_array in [vec![], vec![identity(uint16()) as ArrayToArrayCodec]] {
-        let chain = Arc::new(bind(array_to_array, lying.clone(), vec![]).unwrap());
+        let chain = Arc::new(CodecChainBound::new(array_to_array, lying.clone(), vec![]).unwrap());
         let mut state = None;
         for _ in 0..2 {
             let task = Arc::clone(&chain)
@@ -1282,7 +1283,7 @@ fn untrusted_array_to_bytes_encode_states_decode_values_into_targets() {
 #[test]
 fn untrusted_array_to_array_decodes_values_into_targets() {
     let chain = Arc::new(
-        bind(
+        CodecChainBound::new(
             vec![Arc::new(LyingAddCodec::<false>) as ArrayToArrayCodec],
             Arc::new(RawCodec {
                 data_type: uint16(),
@@ -1310,110 +1311,4 @@ fn untrusted_array_to_array_decodes_values_into_targets() {
     }
 
     assert_eq!(decode_into_sentinel(&chain), (1u16..17).collect::<Vec<_>>());
-}
-#[derive(Debug)]
-struct Unbound(zarrs_codec::ArrayToBytesCodec);
-zarrs_plugin::impl_extension_aliases!(Unbound, v3: "test.unbound");
-impl zarrs_codec::CodecTraits for Unbound {
-    fn configuration(
-        &self,
-        _: zarrs_plugin::ZarrVersion,
-        _: &zarrs_codec::CodecMetadataOptions,
-    ) -> Result<Option<zarrs_metadata::Configuration>, zarrs_codec::CodecCreateError> {
-        Ok(None)
-    }
-
-    fn partial_decoder_capability(
-        &self,
-        _options: &zarrs_codec::CodecOptions,
-    ) -> zarrs_codec::PartialDecoderCapability {
-        zarrs_codec::PartialDecoderCapability {
-            partial_read: false,
-            partial_decode: false,
-        }
-    }
-    fn partial_encoder_capability(&self) -> zarrs_codec::PartialEncoderCapability {
-        zarrs_codec::PartialEncoderCapability {
-            partial_encode: false,
-        }
-    }
-}
-impl zarrs_codec::UnboundArrayToBytesCodecTraits for Unbound {
-    fn into_dyn(self: Arc<Self>) -> zarrs_codec::UnboundArrayToBytesCodec {
-        self
-    }
-    fn with_context(
-        &self,
-        _: DataType,
-        _: Option<FillValue>,
-        _: &zarrs_codec::CodecSpecificOptions,
-    ) -> Result<zarrs_codec::ArrayToBytesCodec, zarrs_codec::CodecCreateError> {
-        Ok(self.0.clone())
-    }
-}
-#[derive(Debug)]
-struct UnboundArray(zarrs_codec::ArrayToArrayCodec);
-zarrs_plugin::impl_extension_aliases!(UnboundArray, v3: "test.unbound_array");
-impl zarrs_codec::CodecTraits for UnboundArray {
-    fn configuration(
-        &self,
-        _: zarrs_plugin::ZarrVersion,
-        _: &zarrs_codec::CodecMetadataOptions,
-    ) -> Result<Option<zarrs_metadata::Configuration>, zarrs_codec::CodecCreateError> {
-        Ok(None)
-    }
-
-    fn partial_decoder_capability(
-        &self,
-        _options: &zarrs_codec::CodecOptions,
-    ) -> zarrs_codec::PartialDecoderCapability {
-        zarrs_codec::PartialDecoderCapability {
-            partial_read: false,
-            partial_decode: false,
-        }
-    }
-    fn partial_encoder_capability(&self) -> zarrs_codec::PartialEncoderCapability {
-        zarrs_codec::PartialEncoderCapability {
-            partial_encode: false,
-        }
-    }
-}
-impl zarrs_codec::UnboundArrayToArrayCodecTraits for UnboundArray {
-    fn into_dyn(self: Arc<Self>) -> zarrs_codec::UnboundArrayToArrayCodec {
-        self
-    }
-    fn with_context(
-        &self,
-        _: DataType,
-        _: Option<FillValue>,
-        _: &zarrs_codec::CodecSpecificOptions,
-    ) -> Result<zarrs_codec::ArrayToArrayCodec, zarrs_codec::CodecCreateError> {
-        Ok(self.0.clone())
-    }
-}
-
-fn bind(
-    array: Vec<ArrayToArrayCodec>,
-    bytes: zarrs_codec::ArrayToBytesCodec,
-    outer: Vec<zarrs_codec::BytesToBytesCodec>,
-) -> Result<CodecChainBound, zarrs_codec::CodecCreateError> {
-    let data_type = array
-        .first()
-        .map_or_else(|| bytes.data_type().clone(), |a| a.data_type().clone());
-    let fill = array
-        .first()
-        .map_or_else(|| bytes.fill_value().cloned(), |a| a.fill_value().cloned());
-    let chain = zarrs_codec::CodecChain::new(
-        array
-            .into_iter()
-            .map(|a| Arc::new(UnboundArray(a)) as zarrs_codec::UnboundArrayToArrayCodec)
-            .collect(),
-        Arc::new(Unbound(bytes)),
-        outer,
-    );
-    Ok(Arc::unwrap_or_clone(chain.with_context(
-        data_type,
-        fill,
-        &Default::default(),
-    )?))
 }

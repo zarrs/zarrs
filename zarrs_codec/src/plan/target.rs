@@ -1260,7 +1260,7 @@ mod tests {
         let TaskStep::Deferred(step) = task.into_step() else {
             panic!("expected a deferred task");
         };
-        let ctx = ComputeCtx::new(crate::ComputeResources::new(1));
+        let ctx = ComputeCtx::new(crate::ComputeResources::default());
         step.run(Reads::Missing, &ctx).map(|_| ())
     }
 

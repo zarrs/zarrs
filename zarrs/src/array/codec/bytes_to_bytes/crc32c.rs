@@ -146,7 +146,6 @@ mod tests {
         let codec_configuration: Crc32cCodecConfiguration = serde_json::from_str(JSON1).unwrap();
         let codec = Arc::new(Crc32cCodec::new_with_configuration(&codec_configuration));
 
-        let decoded_len = bytes.len();
         let encoded = codec
             .encode(
                 CowBytes::from(bytes),
@@ -155,68 +154,16 @@ mod tests {
             )
             .unwrap();
         let decoded_region = crate::array::ArraySubset::new_with_ranges(&[3..5]);
-        {
-            use crate::array::codec::driver::drive;
-            use crate::array::codec::{BytesCodec, CodecChain};
-            use zarrs_codec::ArrayToBytesCodecTraits;
-            use zarrs_codec::plan::{
-                ByteSource, DecodeRequest, PlanIndexer, TaskTarget, TaskValue,
-            };
-            let chain =
-                CodecChain::new(vec![], Arc::new(BytesCodec::default()), vec![codec.clone()])
-                    .with_context(
-                        crate::array::data_type::uint8(),
-                        Some(0u8.into()),
-                        &Default::default(),
-                    )
-                    .unwrap();
-            let read = |bytes: Vec<u8>, options: &CodecOptions| {
-                let task = chain
-                    .clone()
-                    .plan_decode(
-                        ByteSource::external(),
-                        &shape,
-                        DecodeRequest {
-                            indexer: PlanIndexer::Subset(decoded_region.clone()),
-                            target: TaskTarget::Value,
-                        },
-                        options,
-                    )
-                    .unwrap();
-                drive(task, &bytes, options, &Resources::default())
-            };
-            let TaskValue::Array(values) =
-                read(encoded.as_ref().to_vec(), &CodecOptions::default()).unwrap()
-            else {
-                panic!("expected decoded bytes")
-            };
-            assert_eq!(values.into_fixed().unwrap().as_ref(), &[3, 4]);
-            for len in 0..4 {
-                assert!(read(vec![0; len], &CodecOptions::default()).is_err());
-            }
-            // Only `Always` validates the checksum on a partial read.
-            let mut corrupt = encoded.as_ref().to_vec();
-            if let zarrs_codec::SourceStep::Strip { prefix: 0, .. } = codec.source_step() {
-                *corrupt.last_mut().unwrap() ^= 1;
-            } else {
-                corrupt[0] ^= 1;
-            }
-            for validate in [
-                zarrs_codec::ValidateChecksums::Always,
-                zarrs_codec::ValidateChecksums::WholeChunks,
-                zarrs_codec::ValidateChecksums::Never,
-            ] {
-                let options = CodecOptions::default().with_validate_checksums(validate);
-                assert_eq!(
-                    read(corrupt.clone(), &options).is_err(),
-                    validate == zarrs_codec::ValidateChecksums::Always,
-                    "{validate:?}"
-                );
-            }
+        let decoded_len = usize::try_from(shape[0].get()).unwrap();
+        let mut corrupt = encoded.to_vec();
+        if let zarrs_codec::SourceStep::Strip { prefix: 0, .. } = codec.source_step() {
+            *corrupt.last_mut().unwrap() ^= 1;
+        } else {
+            corrupt[0] ^= 1;
         }
         let input_handle = Arc::new(encoded);
         let partial_decoder = crate::array::codec::test_helpers::b2b_partial_decoder(
-            codec,
+            codec.clone(),
             crate::array::data_type::uint8(),
             Some(crate::array::FillValue::from(0u8)),
             input_handle,
@@ -225,6 +172,7 @@ mod tests {
             &Resources::default(),
         )
         .unwrap();
+        // `Always` validates the checksum when the partial decoder is created, so it holds the decoded chunk.
         assert_eq!(partial_decoder.size_held(), decoded_len);
         let decoded_partial_chunk = partial_decoder
             .partial_decode(
@@ -236,6 +184,43 @@ mod tests {
             .into_fixed()
             .unwrap();
         assert_eq!(decoded_partial_chunk.as_ref(), &[3, 4]);
+
+        let partial_decode = |input: Vec<u8>, validate: zarrs_codec::ValidateChecksums| {
+            let options = CodecOptions::default().with_validate_checksums(validate);
+            crate::array::codec::test_helpers::b2b_partial_decoder(
+                codec.clone(),
+                crate::array::data_type::uint8(),
+                Some(crate::array::FillValue::from(0u8)),
+                Arc::new(CowBytes::from(input)),
+                &shape,
+                &options,
+                &Resources::default(),
+            )
+            .and_then(|decoder| {
+                decoder
+                    .partial_decode(&decoded_region, &options, &Resources::default())
+                    .map(|_| ())
+            })
+        };
+        for validate in [
+            zarrs_codec::ValidateChecksums::Always,
+            zarrs_codec::ValidateChecksums::WholeChunks,
+            zarrs_codec::ValidateChecksums::Never,
+        ] {
+            // Corrupt chunk shorter than checksum size fails cleanly without underflow.
+            for short_len in 0..4usize {
+                assert!(
+                    partial_decode(vec![0u8; short_len], validate).is_err(),
+                    "{short_len} {validate:?}"
+                );
+            }
+            // Only `Always` validates the checksum on a partial read.
+            assert_eq!(
+                partial_decode(corrupt.clone(), validate).is_err(),
+                validate == zarrs_codec::ValidateChecksums::Always,
+                "{validate:?}"
+            );
+        }
     }
 
     #[cfg(feature = "async")]

@@ -78,13 +78,13 @@ pub use zarrs_codec::{
     BytesToBytesCodecTraits, ChunkGridDecoded, ChunkGridDecodedRef, Codec, CodecCreateError,
     CodecError, CodecMetadataOptions, CodecOptions, CodecSpecificOptions, CodecTraits,
     CodecTraitsV2, CodecTraitsV3, ComputeResources, CowBytes, IncompatibleOptionalMaskError,
-    RecommendedConcurrency, Resources, SyncArrayPartialDecoder,
-    SyncArrayPartialDecoderDecodeIntoExt, SyncArrayPartialDecoderSubchunkingTraits,
-    SyncArrayPartialDecoderTraits, SyncArrayPartialEncoder, SyncArrayPartialEncoderTraits,
-    SyncBytesPartialDecoder, SyncBytesPartialDecoderTraits, SyncBytesPartialEncoder,
-    SyncBytesPartialEncoderTraits, UnboundArrayToArrayCodec, UnboundArrayToArrayCodecTraits,
-    UnboundArrayToBytesCodec, UnboundArrayToBytesCodecTraits, ValidateChecksums,
-    WithOptionalMaskError, copy_fill_value_into, update_array_bytes,
+    RecommendedConcurrency, SyncArrayPartialDecoder, SyncArrayPartialDecoderDecodeIntoExt,
+    SyncArrayPartialDecoderSubchunkingTraits, SyncArrayPartialDecoderTraits,
+    SyncArrayPartialEncoder, SyncArrayPartialEncoderTraits, SyncBytesPartialDecoder,
+    SyncBytesPartialDecoderTraits, SyncBytesPartialEncoder, SyncBytesPartialEncoderTraits,
+    UnboundArrayToArrayCodec, UnboundArrayToArrayCodecTraits, UnboundArrayToBytesCodec,
+    UnboundArrayToBytesCodecTraits, ValidateChecksums, WithOptionalMaskError, copy_fill_value_into,
+    update_array_bytes,
 };
 #[cfg(feature = "async")]
 pub use zarrs_codec::{
@@ -127,6 +127,7 @@ pub use self::storage_transformer::{
     StorageTransformerChain, StorageTransformerCreateError, StorageTransformerTraits,
 };
 pub use self::tensor::{Tensor, TensorError};
+pub use zarrs_codec::Resources;
 
 /// Convert a [`ChunkShape`] reference to an [`ArrayShape`].
 #[must_use]

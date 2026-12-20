@@ -35,7 +35,6 @@
 // NOTE: Zarr implementations MAY provide users an option to choose a shuffle mode automatically based on the typesize or other information, but MUST record in the metadata the mode that is chosen.
 // TODO: Need to validate blosc typesize matches element size and also that endianness is specified if typesize > 1
 mod blosc_codec;
-mod blosc_partial_decoder;
 mod blosc_range_decoder;
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -192,7 +191,6 @@ mod tests {
             serde_json::from_str(JSON_VALID2).unwrap();
         let codec = Arc::new(BloscCodec::new_with_configuration(&codec_configuration).unwrap());
 
-        let decoded_len = bytes.len();
         let encoded = codec
             .encode(
                 CowBytes::from(bytes),
@@ -200,6 +198,7 @@ mod tests {
                 &ComputeResources::default(),
             )
             .unwrap();
+        let encoded_len = encoded.len();
         let decoded_region = ArraySubset::new_with_ranges(&[0..2, 1..2, 0..1]);
         let input_handle = Arc::new(encoded);
         let partial_decoder = crate::array::codec::test_helpers::b2b_partial_decoder(
@@ -212,7 +211,7 @@ mod tests {
             &Resources::default(),
         )
         .unwrap();
-        assert_eq!(partial_decoder.size_held(), decoded_len);
+        assert_eq!(partial_decoder.size_held(), encoded_len);
         let decoded = partial_decoder
             .partial_decode(
                 &decoded_region,
@@ -237,77 +236,6 @@ mod tests {
     #[test]
     #[cfg_attr(miri, ignore)]
     fn codec_blosc_partial_decode_unaligned() {
-        // The decoded size (21) is not a multiple of the typesize (4)
-        let bytes: Vec<u8> = (0..21).collect();
-        let bytes_representation = BytesRepresentation::FixedSize(bytes.len() as u64);
-        let codec_configuration: BloscCodecConfiguration = serde_json::from_str(
-            JSON_VALID1
-                .replace(r#""typesize": 2"#, r#""typesize": 4"#)
-                .as_str(),
-        )
-        .unwrap();
-        let codec = Arc::new(BloscCodec::new_with_configuration(&codec_configuration).unwrap());
-        let encoded = codec
-            .encode(
-                CowBytes::from(bytes.clone()),
-                &CodecOptions::default(),
-                &ComputeResources::default(),
-            )
-            .unwrap();
-        let partial_decoder = codec
-            .partial_decoder(
-                Arc::new(encoded),
-                &bytes_representation,
-                &CodecOptions::default(),
-                &Resources::default(),
-            )
-            .unwrap();
-        let decoded_regions = [
-            ByteRange::FromStart(0, None),
-            ByteRange::FromStart(4, Some(8)),
-            ByteRange::FromStart(1, Some(6)),
-            ByteRange::Suffix(5),
-            // Empty byte ranges aligned to the typesize
-            ByteRange::FromStart(0, Some(0)),
-            ByteRange::FromStart(8, Some(0)),
-        ];
-        let decoded = partial_decoder
-            .partial_decode_many(
-                Box::new(decoded_regions.into_iter()),
-                &CodecOptions::default(),
-                &Resources::default(),
-            )
-            .unwrap()
-            .unwrap();
-        assert_eq!(decoded[0].as_slice(), &bytes);
-        assert_eq!(decoded[1].as_slice(), &bytes[4..12]);
-        assert_eq!(decoded[2].as_slice(), &bytes[1..7]);
-        assert_eq!(decoded[3].as_slice(), &bytes[16..]);
-        assert!(decoded[4].is_empty());
-        assert!(decoded[5].is_empty());
-
-        // Byte ranges beyond the decoded size are an error
-        for byte_range in [
-            ByteRange::FromStart(18, Some(5)),
-            ByteRange::FromStart(16, Some(8)),
-            ByteRange::FromStart(22, None),
-            ByteRange::Suffix(22),
-            ByteRange::FromStart(1, Some(u64::MAX)),
-        ] {
-            assert!(matches!(
-                partial_decoder.partial_decode(
-                    byte_range,
-                    &CodecOptions::default(),
-                    &Resources::default()
-                ),
-                Err(CodecError::InvalidByteRangeError(_))
-            ));
-        }
-    }
-
-    #[test]
-    #[cfg_attr(miri, ignore)]
-    fn codec_blosc_planned_decode_unaligned() {
         // The decoded size (21) is not a multiple of the typesize (4)
         let bytes: Vec<u8> = (0..21).collect();
         let bytes_representation = BytesRepresentation::FixedSize(bytes.len() as u64);

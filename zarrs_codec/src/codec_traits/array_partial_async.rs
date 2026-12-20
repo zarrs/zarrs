@@ -185,16 +185,27 @@ impl<T: AsyncArrayPartialDecoderTraits + ?Sized> AsyncArrayPartialDecoderDecodeI
                 .partial_decode_into_direct(indexer, output_target, options, resources)
                 .await;
         }
-        if indexer.len() != output_target.num_elements() {
-            return Err(InvalidNumberOfElementsError::new(
-                indexer.len(),
-                output_target.num_elements(),
-            )
-            .into());
-        }
-        let decoded_value = self.partial_decode(indexer, options, resources).await?;
-        decode_into_array_bytes_target(self.data_type(), &decoded_value, output_target)
+        async_partial_decode_into_by_value(self, indexer, output_target, options, resources).await
     }
+}
+
+/// Partially decode `indexer` with `decoder` into a value, then copy it into `output_target`.
+pub(crate) async fn async_partial_decode_into_by_value<
+    T: AsyncArrayPartialDecoderTraits + ?Sized,
+>(
+    decoder: &T,
+    indexer: &dyn Indexer,
+    output_target: &mut ArrayBytesTarget<'_>,
+    options: &CodecOptions,
+    resources: &Resources,
+) -> Result<(), CodecError> {
+    if indexer.len() != output_target.num_elements() {
+        return Err(
+            InvalidNumberOfElementsError::new(indexer.len(), output_target.num_elements()).into(),
+        );
+    }
+    let decoded_value = decoder.partial_decode(indexer, options, resources).await?;
+    decode_into_array_bytes_target(decoder.data_type(), &decoded_value, output_target)
 }
 
 /// A shared asynchronous partial array encoder.

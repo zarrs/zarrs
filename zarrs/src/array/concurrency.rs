@@ -13,8 +13,9 @@
 //     Maximum,
 // }
 
+use crate::array::Resources;
+use zarrs_codec::ComputeResources;
 pub use zarrs_codec::RecommendedConcurrency;
-use zarrs_codec::{ComputeResources, Resources};
 
 /// Calculate the outer and inner concurrent limits given a concurrency target and their recommended concurrency.
 ///

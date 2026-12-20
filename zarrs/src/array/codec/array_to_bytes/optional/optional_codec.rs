@@ -4,9 +4,6 @@
 use std::mem::size_of;
 use std::num::NonZeroU64;
 use std::sync::Arc;
-use zarrs_codec::{
-    ArrayToBytesCodec, ArrayToBytesCodecDirectDecodeTraits, ArrayToBytesCodecDirectDecoder,
-};
 
 use zarrs_data_type::FillValue;
 use zarrs_plugin::ZarrVersion;
@@ -18,10 +15,10 @@ use crate::array::{
     ArrayBytes, ArrayBytesOffsets, BytesRepresentation, ChunkShapeTraits, CowBytes, DataType,
 };
 use zarrs_codec::{
-    ArrayBytesMask, ArrayCodecTraits, ArrayToBytesCodecTraits, CodecCreateError, CodecError,
+    ArrayBytesMask, ArrayCodecTraits, ArrayToBytesCodec, ArrayToBytesCodecDirectDecodeTraits,
+    ArrayToBytesCodecDirectDecoder, ArrayToBytesCodecTraits, CodecCreateError, CodecError,
     CodecMetadataOptions, CodecOptions, CodecSpecificOptions, CodecTraits, ComputeResources,
-    PartialDecoderCapability, PartialEncoderCapability, RecommendedConcurrency,
-    UnboundArrayToBytesCodecTraits,
+    RecommendedConcurrency, UnboundArrayToBytesCodecTraits,
 };
 use zarrs_metadata::Configuration;
 
@@ -275,23 +272,8 @@ impl CodecTraits for OptionalCodec {
         });
         Ok(Some(configuration.into()))
     }
-
-    fn partial_decoder_capability(&self, _options: &CodecOptions) -> PartialDecoderCapability {
-        // For now, disable partial decoding
-        PartialDecoderCapability {
-            partial_read: false,
-            partial_decode: false,
-        }
-    }
-
-    fn partial_encoder_capability(&self) -> PartialEncoderCapability {
-        PartialEncoderCapability {
-            partial_encode: false,
-        }
-    }
 }
 
-#[cfg_attr(feature = "async", maybe_send_sync::async_trait)]
 impl UnboundArrayToBytesCodecTraits for OptionalCodec {
     fn into_dyn(self: Arc<Self>) -> Arc<dyn UnboundArrayToBytesCodecTraits> {
         self as Arc<dyn UnboundArrayToBytesCodecTraits>
@@ -526,6 +508,9 @@ impl ArrayToBytesCodecTraits for OptionalCodecBound {
         self.data_codecs.supports_partial_decode()
     }
 }
+
+// SAFETY: `decode_into_direct` copies decoded elements with `decode_into_array_bytes_target`.
+// Planned and prepared decodes write targets only with zarrs_codec helpers that initialise them (`plan_decode_whole`, `place_decoded`, `place_fill_value`, `decode_into_array_bytes_target`).
 unsafe impl ArrayToBytesCodecDirectDecodeTraits for OptionalCodecBound {
     fn decode_into_direct(
         &self,

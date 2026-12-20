@@ -1,42 +1,40 @@
 //! An array to bytes codec formed by joining an array to array sequence, array to bytes, and bytes to bytes sequence of codecs.
 
 use crate::ArrayToBytesCodecDecodeIntoExt as _;
+use std::borrow::Cow;
 use std::num::NonZeroU64;
 use std::sync::Arc;
 
-use zarrs_chunk_grid::ChunkGridCreateError;
-use zarrs_plugin::ZarrVersion;
-
-mod array_partial_decoder_cache;
-mod bytes_partial_decoder_cache;
-mod whole_chunk_partial_decoder;
-use crate::{
-    ArrayBytes, ArrayBytesTarget, ArrayCodecTraits, ArrayToArrayCodec, ArrayToBytesCodec,
-    ArrayToBytesCodecSubchunkingTraits, ArrayToBytesCodecTraits, BytesDecodeInput,
-    BytesDecodeSource, BytesRepresentation, BytesToBytesCodec, ChunkGridDecoded,
-    ChunkGridDecodedRef, ChunkGridEncoded, Codec, CodecCreateError, CodecError,
-    CodecMetadataOptions, CodecOptions, CodecSpecificOptions, CodecTraits, ComputeResources,
-    CowBytes, PartialDecoderCapability, PartialEncoderCapability, RecommendedConcurrency,
-    Resources, SyncArrayPartialDecoder, SyncArrayPartialEncoder, SyncBytesPartialDecoder,
-    SyncBytesPartialEncoder, UnboundArrayToArrayCodec, UnboundArrayToBytesCodec,
-    UnboundArrayToBytesCodecTraits, ValidateChecksums, decode_into_array_bytes_target,
-};
-#[cfg(feature = "async")]
-use crate::{
-    AsyncArrayPartialDecoder, AsyncArrayPartialEncoder, AsyncBytesPartialDecoder,
-    AsyncBytesPartialEncoder,
-};
-use array_partial_decoder_cache::ArrayPartialDecoderCache;
-use bytes_partial_decoder_cache::BytesPartialDecoderCache;
-use whole_chunk_partial_decoder::WholeChunkPartialDecoder;
-use zarrs_chunk_grid::ChunkGrid;
+use zarrs_byte_range::ByteRange;
+use zarrs_chunk_grid::{ArraySubset, ChunkGrid, ChunkGridCreateError};
 use zarrs_data_type::{DataType, FillValue};
 use zarrs_metadata::v3::MetadataV3;
 use zarrs_metadata::{ChunkShape, Configuration};
+use zarrs_plugin::ZarrVersion;
 
+use crate::plan::decode::place_from_decoded;
 use crate::plan::{
-    ByteSource, DecodeRequest, PrepareDecode, PreparedDecoder, Task, TaskValue, place_decoded,
+    ArrayToArrayDecodePlan, ArrayToArrayEncodePlan, ByteSource, ByteSourceKind, ComputeCtx,
+    DecodeRequest, MappedDecodeFn, Outcome, PartialEncodeRequest, PartialEncodeState,
+    PartialEncodeStateTraits, PartialWriteMode, PlanIndexer, PrepareDecode, PreparedDecoder, Reads,
+    Task, TaskTarget, TaskValue, place_decoded, place_fill_value, plan_decode_whole,
+    plan_partial_encode_whole,
 };
+use crate::stream::BytePayload;
+use crate::{
+    ArrayBytes, ArrayBytesTarget, ArrayCodecTraits, ArrayToArrayCodec,
+    ArrayToArrayCodecDecodeIntoExt as _, ArrayToBytesCodec, ArrayToBytesCodecDirectDecodeTraits,
+    ArrayToBytesCodecDirectDecoder, ArrayToBytesCodecSubchunkingTraits, ArrayToBytesCodecTraits,
+    BytesDecodeInput, BytesDecodeSource, BytesRepresentation, BytesToBytesCodec, ChunkGridDecoded,
+    ChunkGridDecodedRef, ChunkGridEncoded, Codec, CodecCreateError, CodecError,
+    CodecMetadataOptions, CodecOptions, CodecSpecificOptions, CodecTraits, ComputeResources,
+    CowBytes, RecommendedConcurrency, SourceStep, UnboundArrayToArrayCodec,
+    UnboundArrayToBytesCodec, UnboundArrayToBytesCodecTraits, ValidateChecksums,
+    decode_into_array_bytes_target, update_array_bytes,
+};
+
+type ArrayRepresentations = Vec<(ChunkShape, DataType)>;
+type BytesRepresentations = Vec<BytesRepresentation>;
 
 /// How a read traverses each bytes-to-bytes codec of a [`CodecChainBound`], innermost first.
 type SourceSteps = smallvec::SmallVec<[SourceStep; 2]>;
@@ -92,7 +90,7 @@ fn plan_decode_untrusted<'a>(
     }
     let task = plan(DecodeRequest {
         indexer,
-        target: crate::plan::TaskTarget::Value,
+        target: TaskTarget::Value,
     })?;
     Ok(task.and_then_outcome(move |value, _ctx| match value {
         TaskValue::Array(bytes) => place_decoded(bytes, target),
@@ -135,23 +133,6 @@ impl PreparedDecoder for UntrustedPreparedDecoder {
         self.0.local_subchunk_grids()
     }
 }
-
-use crate::plan::decode::place_from_decoded;
-use crate::plan::{
-    ArrayToArrayDecodePlan, ArrayToArrayEncodePlan, ByteSourceKind, ComputeCtx, MappedDecodeFn,
-    Outcome, PartialEncodeRequest, PartialEncodeState, PartialEncodeStateTraits, PartialWriteMode,
-    PlanIndexer, Reads, TaskTarget, place_fill_value, plan_decode_whole, plan_partial_encode_whole,
-};
-use crate::stream::BytePayload;
-use crate::{
-    ArrayToArrayCodecDecodeIntoExt as _, ArrayToBytesCodecDirectDecoder, SourceStep,
-    update_array_bytes,
-};
-use std::borrow::Cow;
-use zarrs_byte_range::ByteRange;
-use zarrs_chunk_grid::ArraySubset;
-type ArrayRepresentations = Vec<(ChunkShape, DataType)>;
-type BytesRepresentations = Vec<BytesRepresentation>;
 
 /// A [`PartialEncodeState`] of an array-to-bytes codec that is not trusted to initialise targets.
 ///
@@ -448,7 +429,6 @@ impl ArrayToArrayPreparedDecoder {
     }
 
     /// Wrap `inner` with `array_to_array`, recording whether the outer chunk is known to be missing.
-    /// Wrap `inner` with `array_to_array`, recording whether the outer chunk is known to be missing.
     fn wrap_with_missing(
         array_to_array: &[ArrayToArrayCodec],
         array_representations: ArrayRepresentations,
@@ -617,13 +597,7 @@ fn validate_subchunk_grid_refines_chunk_grid(
     Ok(())
 }
 
-/// A codec chain is a sequence of array to array, a bytes to bytes, and a sequence of array to bytes codecs.
-///
-/// A codec chain partial decoder may insert a cache.
-/// For example, the output of the `blosc`/`gzip` codecs should be cached since they read and decode an entire chunk.
-/// If decoding (i.e. going backwards through a codec chain), then a cache may be inserted
-///    - following the last codec with `partial_decode` false, otherwise
-///    - preceding the first codec with `partial_decode` true and `partial_read` false.
+/// A codec chain is a sequence of array-to-array codecs, a single array-to-bytes codec, and a sequence of bytes-to-bytes codecs.
 #[derive(Debug, Clone)]
 pub struct CodecChain {
     array_to_array: Vec<UnboundArrayToArrayCodec>,
@@ -637,9 +611,6 @@ pub struct CodecChainBound {
     array_to_array: Vec<ArrayToArrayCodec>,
     array_to_bytes: ArrayToBytesCodec,
     bytes_to_bytes: Vec<BytesToBytesCodec>,
-    // The unbound array codecs report the partial decoder capability.
-    array_to_array_unbound: Vec<UnboundArrayToArrayCodec>,
-    array_to_bytes_unbound: UnboundArrayToBytesCodec,
 }
 
 impl CodecChain {
@@ -683,8 +654,6 @@ impl CodecChain {
             array_to_array,
             array_to_bytes,
             bytes_to_bytes,
-            array_to_array_unbound: self.array_to_array.clone(),
-            array_to_bytes_unbound: self.array_to_bytes.clone(),
         }))
     }
 
@@ -800,350 +769,7 @@ impl CodecChain {
     }
 }
 
-struct PartialDecoderCachePlan {
-    cache_index: Option<usize>,
-    /// Populate a temporary validating bytes cache before `array_to_bytes` when an array cache sits above an unvalidated bytes-to-bytes codec.
-    validate_bytes_before_array_cache: bool,
-    decodes_whole_chunk_reads: bool,
-    /// The options that populate bytes caches.
-    bytes_cache_options: CodecOptions,
-}
-
 impl CodecChainBound {
-    /// Return the index of the codec whose input a partial decoder caches, counting from the last bytes to bytes codec.
-    fn cache_index(&self, options: &CodecOptions) -> Option<usize> {
-        let capabilities = itertools::chain!(
-            self.bytes_to_bytes
-                .iter()
-                .rev()
-                .map(|codec| codec.partial_decoder_capability(options)),
-            std::iter::once(
-                self.array_to_bytes_unbound
-                    .partial_decoder_capability(options)
-            ),
-            self.array_to_array_unbound
-                .iter()
-                .rev()
-                .map(|codec| codec.partial_decoder_capability(options)),
-        );
-        let mut cache_index_must = None;
-        let mut cache_index_should = None;
-        for (codec_index, capability) in capabilities.enumerate() {
-            if !capability.partial_read {
-                cache_index_should = Some(codec_index);
-            }
-            if !capability.partial_decode {
-                cache_index_must = Some(codec_index + 1);
-            }
-        }
-        // `None` orders before `Some`
-        cache_index_must.max(cache_index_should)
-    }
-
-    /// Return whether any bytes-to-bytes codec changes partial decoder capability under the `always` options, which validate checksums.
-    fn has_unvalidated_bytes_to_bytes_codec(
-        &self,
-        options: &CodecOptions,
-        always: &CodecOptions,
-    ) -> bool {
-        self.bytes_to_bytes.iter().any(|codec| {
-            codec.partial_decoder_capability(options) != codec.partial_decoder_capability(always)
-        })
-    }
-
-    /// Return the cache plan of a partial decoder, and whether it decodes whole chunk reads with [`WholeChunkPartialDecoder`].
-    ///
-    /// With [`ValidateChecksums::WholeChunks`], a checksum codec partially decodes unless another codec forces a cache.
-    /// If one does, the cache reads the whole chunk anyway, so it is placed as with [`ValidateChecksums::Always`] to validate it.
-    /// When an array cache is placed above an unvalidated bytes-to-bytes codec, a temporary validating bytes cache runs before `array_to_bytes` so partial-range array codecs still trigger checksum validation.
-    /// Otherwise, whole chunk reads are decoded without partial decoders to validate them.
-    /// With [`ValidateChecksums::Never`], a decoder with an unvalidated checksum codec is also wrapped in [`WholeChunkPartialDecoder`] so later whole-chunk reads with stricter options still validate.
-    fn partial_decoder_cache(&self, options: &CodecOptions) -> PartialDecoderCachePlan {
-        let cache_index = self.cache_index(options);
-        let mut plan = PartialDecoderCachePlan {
-            cache_index,
-            validate_bytes_before_array_cache: false,
-            decodes_whole_chunk_reads: false,
-            bytes_cache_options: *options,
-        };
-        let validate_checksums = options.validate_checksums();
-        if validate_checksums == ValidateChecksums::Always {
-            return plan;
-        }
-        let always = options.with_validate_checksums(ValidateChecksums::Always);
-        let validated_cache_index = self.cache_index(&always);
-        let wraps = validated_cache_index != cache_index
-            || self.has_unvalidated_bytes_to_bytes_codec(options, &always);
-        if validate_checksums == ValidateChecksums::Never {
-            plan.decodes_whole_chunk_reads = wraps;
-            return plan;
-        }
-        // `WholeChunks`: a bytes cache reads the whole chunk, so it validates it.
-        plan.bytes_cache_options = always;
-        if cache_index.is_some() {
-            plan.cache_index = validated_cache_index;
-            plan.validate_bytes_before_array_cache = validated_cache_index
-                .is_some_and(|index| index > self.bytes_to_bytes.len())
-                && self.has_unvalidated_bytes_to_bytes_codec(options, &always);
-        } else {
-            plan.decodes_whole_chunk_reads = wraps;
-        }
-        plan
-    }
-
-    /// Returns `true` if a whole-chunk decode with `options` may bypass partial decoding of the bytes-to-bytes codecs.
-    ///
-    /// This is `false` if a bytes-to-bytes codec strips framing bytes that a whole-chunk read with `options` does not validate.
-    #[must_use]
-    pub fn can_decode_whole_directly(&self, options: &CodecOptions) -> bool {
-        options.validate_checksums().validate_whole_chunk() || !self.strips_framing()
-    }
-
-    /// Returns `true` if a bytes-to-bytes codec strips framing bytes (e.g. checksums) on a partial read.
-    fn strips_framing(&self) -> bool {
-        self.bytes_to_bytes
-            .iter()
-            .any(|codec| matches!(codec.source_step(), SourceStep::Strip { .. }))
-    }
-
-    /// Returns `true` if a partial read of the chunk reads all of its encoded bytes anyway.
-    fn reads_whole_input(&self) -> bool {
-        self.bytes_to_bytes
-            .iter()
-            .any(|codec| !matches!(codec.source_step(), SourceStep::Strip { .. }))
-            || !self.array_to_bytes.supports_partial_decode()
-            || self
-                .array_to_array
-                .iter()
-                .any(|codec| !codec.supports_partial_decode())
-    }
-
-    /// Returns `true` if a read with `options` validates checksums, where `whole` is whether it reads the whole chunk.
-    ///
-    /// [`ValidateChecksums::WholeChunks`] also validates a partial read that reads all of the encoded bytes of the chunk.
-    fn validates_checksums(&self, options: &CodecOptions, whole: bool) -> bool {
-        match options.validate_checksums() {
-            ValidateChecksums::Always => true,
-            ValidateChecksums::WholeChunks => whole || self.reads_whole_input(),
-            ValidateChecksums::Never => false,
-        }
-    }
-
-    /// Return how a read with `options` traverses each bytes-to-bytes codec, where `whole` is whether it reads the whole chunk.
-    ///
-    /// A codec that strips framing bytes is materialized instead if the read validates checksums, so that its decode validates them.
-    fn source_steps(&self, options: &CodecOptions, whole: bool) -> SourceSteps {
-        let validate = !self.bytes_to_bytes.is_empty() && self.validates_checksums(options, whole);
-        self.bytes_to_bytes
-            .iter()
-            .map(|codec| match codec.source_step() {
-                SourceStep::Strip { .. } if validate => SourceStep::Materialize,
-                step => step,
-            })
-            .collect()
-    }
-
-    /// Fold outer bytes-to-bytes codecs that need no read from `source`, stopping at the outermost
-    /// codec that requires materializing or decoding the full input.
-    fn fold_b2b_source<'a>(
-        &self,
-        mut source: ByteSource<'a>,
-        inner_shape: &[NonZeroU64],
-        steps: SourceSteps,
-    ) -> Result<FoldedB2B<'a>, CodecError> {
-        for idx in (0..steps.len()).rev() {
-            if let SourceStep::Strip { prefix, suffix } = steps[idx] {
-                source = source.strip(prefix, suffix)?;
-            } else {
-                return Ok(FoldedB2B::ReadAndFold {
-                    source,
-                    bytes_representations: self.get_bytes_representations(inner_shape)?,
-                    steps,
-                    from_idx: idx,
-                });
-            }
-        }
-        Ok(FoldedB2B::Direct(source))
-    }
-
-    /// Decode `raw` through `bytes_to_bytes[0..=from_idx]` from outermost to innermost into an
-    /// in-memory or range-decoded [`ByteSource`].
-    fn finish_b2b_fold<'a>(
-        &self,
-        mut bytes: CowBytes<'a>,
-        bytes_representations: &[BytesRepresentation],
-        steps: &[SourceStep],
-        from_idx: usize,
-        options: &CodecOptions,
-        resources: &ComputeResources,
-    ) -> Result<ByteSource<'a>, CodecError> {
-        let steps = steps.get(..=from_idx).ok_or_else(|| {
-            CodecError::Other("bytes-to-bytes fold index out of bounds".to_string())
-        })?;
-        let inner_materialize = steps.iter().position(|step| {
-            !matches!(step, SourceStep::Strip { .. } | SourceStep::RangeDecode(_))
-        });
-
-        let rem_end = if let Some(inner_mat) = inner_materialize {
-            for idx in (inner_mat..=from_idx).rev() {
-                if let SourceStep::Strip { prefix, suffix } = &steps[idx] {
-                    bytes = ByteSource::memory(bytes)
-                        .strip(*prefix, *suffix)?
-                        .into_memory()
-                        .ok_or_else(|| {
-                            CodecError::Other("stripped in-memory bytes left memory".to_string())
-                        })?;
-                } else {
-                    bytes = self.bytes_to_bytes[idx].decode(
-                        bytes,
-                        &bytes_representations[idx],
-                        options,
-                        resources,
-                    )?;
-                }
-            }
-            inner_mat
-        } else {
-            from_idx + 1
-        };
-
-        let mut source = ByteSource::memory(bytes);
-        for (idx, step) in steps.iter().enumerate().take(rem_end).rev() {
-            if let SourceStep::Strip { prefix, suffix } = *step {
-                source = source.strip(prefix, suffix)?;
-            } else if let SourceStep::RangeDecode(decoder) = step {
-                let Some(encoded) = source
-                    .read_inline(&[ByteRange::FromStart(0, None)], false)?
-                    .into_single()?
-                else {
-                    return Err(CodecError::Other(
-                        "expected in-memory bytes for range decoder".to_string(),
-                    ));
-                };
-                source = ByteSource::range_decoded(
-                    encoded,
-                    Arc::clone(decoder),
-                    bytes_representations[idx],
-                )?;
-            }
-        }
-        Ok(source)
-    }
-
-    /// Plan decoding `request` through the bytes-to-bytes and array-to-bytes stages of the chain,
-    /// where `inner_shape` is the decoded shape of `self.array_to_bytes`.
-    fn plan_decode_inner<'a>(
-        self: Arc<Self>,
-        source: ByteSource<'a>,
-        inner_shape: &[NonZeroU64],
-        request: DecodeRequest<'a>,
-        options: &CodecOptions,
-    ) -> Result<Task<'a>, CodecError> {
-        let steps = self.source_steps(options, request.indexer.is_whole(inner_shape));
-        match self.fold_b2b_source(source, inner_shape, steps)? {
-            FoldedB2B::Direct(inner_source) => {
-                self.plan_array_to_bytes(inner_source, inner_shape, request, options)
-            }
-            FoldedB2B::ReadAndFold {
-                source,
-                bytes_representations,
-                steps,
-                from_idx,
-            } => {
-                request.indexer.validate(inner_shape)?;
-                let shape_owned: smallvec::SmallVec<[NonZeroU64; 4]> =
-                    smallvec::SmallVec::from_slice(inner_shape);
-                let options = *options;
-                Ok(Task::read(
-                    source,
-                    [ByteRange::FromStart(0, None)],
-                    move |reads, ctx| {
-                        let Some(raw) = reads.into_single()? else {
-                            let fill_value = self
-                                .array_to_bytes
-                                .fill_value()
-                                .ok_or(CodecError::UndefinedFillValue)?;
-                            return place_fill_value(
-                                self.array_to_bytes.data_type(),
-                                fill_value,
-                                request,
-                            );
-                        };
-                        let inner_source = self.finish_b2b_fold(
-                            raw,
-                            &bytes_representations,
-                            &steps,
-                            from_idx,
-                            &options,
-                            ctx.resources(),
-                        )?;
-                        let next = self.plan_array_to_bytes(
-                            inner_source,
-                            &shape_owned,
-                            request,
-                            &options,
-                        )?;
-                        Ok(next.into_outcome())
-                    },
-                ))
-            }
-        }
-    }
-
-    /// Wrap the array-to-bytes codec's ready or planned prepared decoder for the array-to-array codecs.
-    fn wrap_prepare_a2a(
-        self: Arc<Self>,
-        prepare: PrepareDecode,
-        array_representations: ArrayRepresentations,
-        missing: bool,
-    ) -> PrepareDecode {
-        if self.array_to_array.is_empty() {
-            return prepare;
-        }
-        prepare.map_prepared(move |prepared| {
-            ArrayToArrayPreparedDecoder::wrap_with_missing(
-                &self.array_to_array,
-                array_representations,
-                prepared,
-                missing,
-            )
-        })
-    }
-
-    /// Plan decoding `request` with the array-to-bytes codec, withholding a target from it if it is
-    /// not trusted to initialise targets.
-    fn plan_array_to_bytes<'a>(
-        &self,
-        source: ByteSource<'a>,
-        shape: &[NonZeroU64],
-        request: DecodeRequest<'a>,
-        options: &CodecOptions,
-    ) -> Result<Task<'a>, CodecError> {
-        match self.array_to_bytes.clone().try_into_direct_decoder() {
-            Ok(decoder) => decoder.plan_decode(source, shape, request, options),
-            Err(codec) => plan_decode_untrusted(request, |request| {
-                codec.plan_decode(source, shape, request, options)
-            }),
-        }
-    }
-
-    /// Prepare the array-to-bytes codec, wrapping its prepared decoder if it is not trusted to
-    /// initialise targets.
-    fn prepare_array_to_bytes(
-        &self,
-        source: ByteSource<'static>,
-        shape: &[NonZeroU64],
-        options: &CodecOptions,
-    ) -> Result<PrepareDecode, CodecError> {
-        match self.array_to_bytes.clone().try_into_direct_decoder() {
-            Ok(decoder) => decoder.prepare_decode(source, shape, options),
-            Err(codec) => {
-                let prepare = codec.prepare_decode(source, shape, options)?;
-                Ok(prepare.map_prepared(|prepared| Arc::new(UntrustedPreparedDecoder(prepared))))
-            }
-        }
-    }
-
     fn get_array_representations(
         &self,
         shape: &[NonZeroU64],
@@ -1192,7 +818,6 @@ impl CodecChainBound {
         Ok(bytes)
     }
 
-    /// Decode through the byte codecs and the array-to-bytes codec.
     /// Encode `bytes` from the decoded representation of array-to-array codec `index` (or of the
     /// array-to-bytes codec if `index == self.array_to_array.len()`) through the remainder of the
     /// chain.
@@ -1564,6 +1189,41 @@ impl CodecChainBound {
             .decode_into(input, shape, target, options, resources)
     }
 
+    /// Plan decoding `request` with the array-to-bytes codec, withholding a target from it if it is
+    /// not trusted to initialise targets.
+    fn plan_array_to_bytes<'a>(
+        &self,
+        source: ByteSource<'a>,
+        shape: &[NonZeroU64],
+        request: DecodeRequest<'a>,
+        options: &CodecOptions,
+    ) -> Result<Task<'a>, CodecError> {
+        match self.array_to_bytes.clone().try_into_direct_decoder() {
+            Ok(decoder) => decoder.plan_decode(source, shape, request, options),
+            Err(codec) => plan_decode_untrusted(request, |request| {
+                codec.plan_decode(source, shape, request, options)
+            }),
+        }
+    }
+
+    /// Prepare the array-to-bytes codec, wrapping its prepared decoder if it is not trusted to
+    /// initialise targets.
+    fn prepare_array_to_bytes(
+        &self,
+        source: ByteSource<'static>,
+        shape: &[NonZeroU64],
+        options: &CodecOptions,
+    ) -> Result<PrepareDecode, CodecError> {
+        match self.array_to_bytes.clone().try_into_direct_decoder() {
+            Ok(decoder) => decoder.prepare_decode(source, shape, options),
+            Err(codec) => {
+                let prepare = codec.prepare_decode(source, shape, options)?;
+                Ok(prepare.map_prepared(|prepared| Arc::new(UntrustedPreparedDecoder(prepared))))
+            }
+        }
+    }
+
+    /// Plan a partial encode with the array-to-bytes codec, wrapping its encode state if it is not
     /// trusted to initialise targets.
     fn plan_partial_encode_array_to_bytes<'a>(
         &self,
@@ -1617,6 +1277,270 @@ impl CodecChainBound {
     pub fn bytes_to_bytes_codecs(&self) -> &[BytesToBytesCodec] {
         &self.bytes_to_bytes
     }
+
+    /// Returns `true` if a whole-chunk decode with `options` may bypass partial decoding of the bytes-to-bytes codecs.
+    ///
+    /// This is `false` if a bytes-to-bytes codec strips framing bytes that a whole-chunk read with `options` does not validate.
+    #[must_use]
+    pub fn can_decode_whole_directly(&self, options: &CodecOptions) -> bool {
+        options.validate_checksums().validate_whole_chunk() || !self.strips_framing()
+    }
+
+    /// Returns `true` if a bytes-to-bytes codec strips framing bytes (e.g. checksums) on a partial read.
+    fn strips_framing(&self) -> bool {
+        self.bytes_to_bytes
+            .iter()
+            .any(|codec| matches!(codec.source_step(), SourceStep::Strip { .. }))
+    }
+
+    /// Returns `true` if a partial read of the chunk reads all of its encoded bytes anyway.
+    fn reads_whole_input(&self) -> bool {
+        self.bytes_to_bytes
+            .iter()
+            .any(|codec| !matches!(codec.source_step(), SourceStep::Strip { .. }))
+            || !self.array_to_bytes.supports_partial_decode()
+            || self
+                .array_to_array
+                .iter()
+                .any(|codec| !codec.supports_partial_decode())
+    }
+
+    /// Returns `true` if a read with `options` validates checksums, where `whole` is whether it reads the whole chunk.
+    ///
+    /// [`ValidateChecksums::WholeChunks`] also validates a partial read that reads all of the encoded bytes of the chunk.
+    fn validates_checksums(&self, options: &CodecOptions, whole: bool) -> bool {
+        match options.validate_checksums() {
+            ValidateChecksums::Always => true,
+            ValidateChecksums::WholeChunks => whole || self.reads_whole_input(),
+            ValidateChecksums::Never => false,
+        }
+    }
+
+    /// Return how a read with `options` traverses each bytes-to-bytes codec, where `whole` is whether it reads the whole chunk.
+    ///
+    /// A codec that strips framing bytes is materialized instead if the read validates checksums, so that its decode validates them.
+    fn source_steps(&self, options: &CodecOptions, whole: bool) -> SourceSteps {
+        let validate = !self.bytes_to_bytes.is_empty() && self.validates_checksums(options, whole);
+        self.bytes_to_bytes
+            .iter()
+            .map(|codec| match codec.source_step() {
+                SourceStep::Strip { .. } if validate => SourceStep::Materialize,
+                step => step,
+            })
+            .collect()
+    }
+
+    /// Fold outer bytes-to-bytes codecs that need no read from `source`, stopping at the outermost
+    /// codec that requires materializing or decoding the full input.
+    fn fold_b2b_source<'a>(
+        &self,
+        mut source: ByteSource<'a>,
+        inner_shape: &[NonZeroU64],
+        steps: SourceSteps,
+    ) -> Result<FoldedB2B<'a>, CodecError> {
+        for idx in (0..steps.len()).rev() {
+            if let SourceStep::Strip { prefix, suffix } = steps[idx] {
+                source = source.strip(prefix, suffix)?;
+            } else {
+                return Ok(FoldedB2B::ReadAndFold {
+                    source,
+                    bytes_representations: self.get_bytes_representations(inner_shape)?,
+                    steps,
+                    from_idx: idx,
+                });
+            }
+        }
+        Ok(FoldedB2B::Direct(source))
+    }
+
+    /// Decode `raw` through `bytes_to_bytes[0..=from_idx]` from outermost to innermost into an
+    /// in-memory or range-decoded [`ByteSource`].
+    fn finish_b2b_fold<'a>(
+        &self,
+        mut bytes: CowBytes<'a>,
+        bytes_representations: &[BytesRepresentation],
+        steps: &[SourceStep],
+        from_idx: usize,
+        options: &CodecOptions,
+        resources: &ComputeResources,
+    ) -> Result<ByteSource<'a>, CodecError> {
+        let steps = steps.get(..=from_idx).ok_or_else(|| {
+            CodecError::Other("bytes-to-bytes fold index out of bounds".to_string())
+        })?;
+        let inner_materialize = steps.iter().position(|step| {
+            !matches!(step, SourceStep::Strip { .. } | SourceStep::RangeDecode(_))
+        });
+
+        let rem_end = if let Some(inner_mat) = inner_materialize {
+            for idx in (inner_mat..=from_idx).rev() {
+                if let SourceStep::Strip { prefix, suffix } = &steps[idx] {
+                    bytes = ByteSource::memory(bytes)
+                        .strip(*prefix, *suffix)?
+                        .into_memory()
+                        .ok_or_else(|| {
+                            CodecError::Other("stripped in-memory bytes left memory".to_string())
+                        })?;
+                } else {
+                    bytes = self.bytes_to_bytes[idx].decode(
+                        bytes,
+                        &bytes_representations[idx],
+                        options,
+                        resources,
+                    )?;
+                }
+            }
+            inner_mat
+        } else {
+            from_idx + 1
+        };
+
+        let mut source = ByteSource::memory(bytes);
+        for (idx, step) in steps.iter().enumerate().take(rem_end).rev() {
+            if let SourceStep::Strip { prefix, suffix } = *step {
+                source = source.strip(prefix, suffix)?;
+            } else if let SourceStep::RangeDecode(decoder) = step {
+                let Some(encoded) = source
+                    .read_inline(&[ByteRange::FromStart(0, None)], false)?
+                    .into_single()?
+                else {
+                    return Err(CodecError::Other(
+                        "expected in-memory bytes for range decoder".to_string(),
+                    ));
+                };
+                source = ByteSource::range_decoded(
+                    encoded,
+                    Arc::clone(decoder),
+                    bytes_representations[idx],
+                )?;
+            }
+        }
+        Ok(source)
+    }
+
+    /// Plan decoding `request` through the bytes-to-bytes and array-to-bytes stages of the chain,
+    /// where `inner_shape` is the decoded shape of `self.array_to_bytes`.
+    fn plan_decode_inner<'a>(
+        self: Arc<Self>,
+        source: ByteSource<'a>,
+        inner_shape: &[NonZeroU64],
+        request: DecodeRequest<'a>,
+        options: &CodecOptions,
+    ) -> Result<Task<'a>, CodecError> {
+        let steps = self.source_steps(options, request.indexer.is_whole(inner_shape));
+        match self.fold_b2b_source(source, inner_shape, steps)? {
+            FoldedB2B::Direct(inner_source) => {
+                self.plan_array_to_bytes(inner_source, inner_shape, request, options)
+            }
+            FoldedB2B::ReadAndFold {
+                source,
+                bytes_representations,
+                steps,
+                from_idx,
+            } => {
+                request.indexer.validate(inner_shape)?;
+                let shape_owned: smallvec::SmallVec<[NonZeroU64; 4]> =
+                    smallvec::SmallVec::from_slice(inner_shape);
+                let options = *options;
+                Ok(Task::read(
+                    source,
+                    [ByteRange::FromStart(0, None)],
+                    move |reads, ctx| {
+                        let Some(raw) = reads.into_single()? else {
+                            let fill_value = self
+                                .array_to_bytes
+                                .fill_value()
+                                .ok_or(CodecError::UndefinedFillValue)?;
+                            return place_fill_value(
+                                self.array_to_bytes.data_type(),
+                                fill_value,
+                                request,
+                            );
+                        };
+                        let inner_source = self.finish_b2b_fold(
+                            raw,
+                            &bytes_representations,
+                            &steps,
+                            from_idx,
+                            &options,
+                            ctx.resources(),
+                        )?;
+                        let next = self.plan_array_to_bytes(
+                            inner_source,
+                            &shape_owned,
+                            request,
+                            &options,
+                        )?;
+                        Ok(next.into_outcome())
+                    },
+                ))
+            }
+        }
+    }
+
+    /// Wrap the array-to-bytes codec's ready or planned prepared decoder for the array-to-array codecs.
+    fn wrap_prepare_a2a(
+        self: Arc<Self>,
+        prepare: PrepareDecode,
+        array_representations: ArrayRepresentations,
+        missing: bool,
+    ) -> PrepareDecode {
+        if self.array_to_array.is_empty() {
+            return prepare;
+        }
+        prepare.map_prepared(move |prepared| {
+            ArrayToArrayPreparedDecoder::wrap_with_missing(
+                &self.array_to_array,
+                array_representations,
+                prepared,
+                missing,
+            )
+        })
+    }
+
+    /// Create a new bound codec chain from already-bound codecs.
+    ///
+    /// # Errors
+    /// Returns a [`CodecCreateError`] if adjacent array codecs have mismatched data types or fill values.
+    pub fn new(
+        array_to_array: Vec<ArrayToArrayCodec>,
+        array_to_bytes: ArrayToBytesCodec,
+        bytes_to_bytes: Vec<BytesToBytesCodec>,
+    ) -> Result<Self, CodecCreateError> {
+        for pair in array_to_array.windows(2) {
+            if pair[0].encoded_data_type() != pair[1].data_type() {
+                return Err(CodecCreateError::Other(format!(
+                    "adjacent array-to-array codecs have mismatched data types: {:?} != {:?}",
+                    pair[0].encoded_data_type(),
+                    pair[1].data_type(),
+                )));
+            }
+            if pair[0].encoded_fill_value() != pair[1].fill_value() {
+                return Err(CodecCreateError::Other(
+                    "adjacent array-to-array codecs have mismatched fill values".to_string(),
+                ));
+            }
+        }
+        if let Some(last) = array_to_array.last() {
+            if last.encoded_data_type() != array_to_bytes.data_type() {
+                return Err(CodecCreateError::Other(format!(
+                    "array-to-array codec encoded data type {:?} does not match array-to-bytes data type {:?}",
+                    last.encoded_data_type(),
+                    array_to_bytes.data_type(),
+                )));
+            }
+            if last.encoded_fill_value() != array_to_bytes.fill_value() {
+                return Err(CodecCreateError::Other(
+                    "array-to-array codec encoded fill value does not match array-to-bytes fill value"
+                        .to_string(),
+                ));
+            }
+        }
+        Ok(Self {
+            array_to_array,
+            array_to_bytes,
+            bytes_to_bytes,
+        })
+    }
 }
 
 impl zarrs_plugin::ExtensionName for CodecChain {
@@ -1637,54 +1561,8 @@ impl CodecTraits for CodecChain {
     ) -> Result<Option<Configuration>, CodecCreateError> {
         Ok(None)
     }
-
-    fn partial_decoder_capability(&self, options: &CodecOptions) -> PartialDecoderCapability {
-        // All codecs in the chain must support partial decoding capabilities
-        itertools::chain!(
-            self.array_to_array
-                .iter()
-                .map(|codec| codec.partial_decoder_capability(options)),
-            std::iter::once(&self.array_to_bytes)
-                .map(|codec| codec.partial_decoder_capability(options)),
-            self.bytes_to_bytes
-                .iter()
-                .map(|codec| codec.partial_decoder_capability(options))
-        )
-        .fold(
-            PartialDecoderCapability {
-                partial_read: true,
-                partial_decode: true,
-            },
-            |acc, capability| PartialDecoderCapability {
-                partial_read: acc.partial_read && capability.partial_read,
-                partial_decode: acc.partial_decode && capability.partial_decode,
-            },
-        )
-    }
-
-    fn partial_encoder_capability(&self) -> PartialEncoderCapability {
-        // All codecs in the chain must support partial encoding capabilities
-        itertools::chain!(
-            self.array_to_array
-                .iter()
-                .map(|codec| codec.partial_encoder_capability()),
-            std::iter::once(&self.array_to_bytes).map(|codec| codec.partial_encoder_capability()),
-            self.bytes_to_bytes
-                .iter()
-                .map(|codec| codec.partial_encoder_capability())
-        )
-        .fold(
-            PartialEncoderCapability {
-                partial_encode: true,
-            },
-            |acc, capability| PartialEncoderCapability {
-                partial_encode: acc.partial_encode && capability.partial_encode,
-            },
-        )
-    }
 }
 
-#[cfg_attr(feature = "async", maybe_send_sync::async_trait)]
 impl UnboundArrayToBytesCodecTraits for CodecChain {
     fn into_dyn(self: Arc<Self>) -> UnboundArrayToBytesCodec {
         self as UnboundArrayToBytesCodec
@@ -1920,7 +1798,6 @@ impl CodecChainBound {
     }
 }
 
-#[ambisync::paired(async(flavor = async_trait(path = maybe_send_sync::async_trait)))]
 impl ArrayToBytesCodecTraits for CodecChainBound {
     fn into_dyn(self: Arc<Self>) -> ArrayToBytesCodec {
         self
@@ -2031,7 +1908,7 @@ impl ArrayToBytesCodecTraits for CodecChainBound {
         }
     }
 
-    fn as_direct_decoder(&self) -> Option<&dyn crate::ArrayToBytesCodecDirectDecodeTraits> {
+    fn as_direct_decoder(&self) -> Option<&dyn ArrayToBytesCodecDirectDecodeTraits> {
         Some(self)
     }
 
@@ -2352,168 +2229,14 @@ impl ArrayToBytesCodecTraits for CodecChainBound {
             && self.array_to_bytes.supports_partial_encode()
             && self.array_to_array_encode_partially()
     }
-
-    async fn async_partial_decoder(
-        self: Arc<Self>,
-        mut input_handle: AsyncBytesPartialDecoder,
-        shape: &[NonZeroU64],
-        options: &CodecOptions,
-        resources: &Resources,
-    ) -> Result<AsyncArrayPartialDecoder, CodecError> {
-        let (array_representations, bytes_representations) = self.get_representations(shape)?;
-        let PartialDecoderCachePlan {
-            cache_index,
-            validate_bytes_before_array_cache,
-            decodes_whole_chunk_reads,
-            bytes_cache_options,
-        } = self.partial_decoder_cache(options);
-        let whole_chunk_input_handle = decodes_whole_chunk_reads.then(|| input_handle.clone());
-        let mut codec_index = 0;
-        for (codec, bytes_representation) in std::iter::zip(
-            self.bytes_to_bytes.iter().rev(),
-            bytes_representations.iter().rev().skip(1),
-        ) {
-            if Some(codec_index) == cache_index {
-                input_handle = Arc::new(
-                    BytesPartialDecoderCache::async_new(
-                        &*input_handle,
-                        &bytes_cache_options,
-                        resources,
-                    )
-                    .await?,
-                );
-            }
-            codec_index += 1;
-            input_handle = codec
-                .clone()
-                .async_partial_decoder(input_handle, bytes_representation, options, resources)
-                .await?;
-        }
-
-        if Some(codec_index) == cache_index || validate_bytes_before_array_cache {
-            input_handle = Arc::new(
-                BytesPartialDecoderCache::async_new(
-                    &*input_handle,
-                    &bytes_cache_options,
-                    resources,
-                )
-                .await?,
-            );
-        }
-
-        let mut input_handle = {
-            let (shape, _data_type) = array_representations.last().unwrap();
-            codec_index += 1;
-            self.array_to_bytes
-                .clone()
-                .async_partial_decoder(input_handle, shape, options, resources)
-                .await?
-        };
-
-        for (codec, representations) in std::iter::zip(
-            self.array_to_array.iter().rev(),
-            array_representations.windows(2).rev(),
-        ) {
-            let [(shape, _), (encoded_shape, encoded_data_type)] = representations else {
-                unreachable!()
-            };
-            if Some(codec_index) == cache_index {
-                // The cache wraps the input handle, which decodes to this codec's encoded representation
-                input_handle = Arc::new(
-                    ArrayPartialDecoderCache::async_new(
-                        &*input_handle,
-                        encoded_shape.clone(),
-                        encoded_data_type.clone(),
-                        options,
-                        resources,
-                    )
-                    .await?,
-                );
-            }
-            codec_index += 1;
-            input_handle = codec
-                .clone()
-                .async_partial_decoder(input_handle, shape, options, resources)
-                .await?;
-        }
-
-        if Some(codec_index) == cache_index {
-            let (shape, data_type) = array_representations.first().unwrap();
-            input_handle = Arc::new(
-                ArrayPartialDecoderCache::async_new(
-                    &*input_handle,
-                    shape.clone(),
-                    data_type.clone(),
-                    options,
-                    resources,
-                )
-                .await?,
-            );
-        }
-
-        if let Some(whole_chunk_input_handle) = whole_chunk_input_handle {
-            input_handle = Arc::new(WholeChunkPartialDecoder::new(
-                whole_chunk_input_handle,
-                input_handle,
-                self,
-                shape.to_vec(),
-            ));
-        }
-
-        Ok(input_handle)
-    }
-
-    async fn async_partial_encoder(
-        self: Arc<Self>,
-        mut input_output_handle: AsyncBytesPartialEncoder,
-        shape: &[NonZeroU64],
-        options: &CodecOptions,
-        resources: &Resources,
-    ) -> Result<AsyncArrayPartialEncoder, CodecError> {
-        let (array_representations, bytes_representations) = self.get_representations(shape)?;
-
-        for (codec, bytes_representation) in std::iter::zip(
-            self.bytes_to_bytes.iter().rev(),
-            bytes_representations.iter().rev().skip(1),
-        ) {
-            input_output_handle = codec
-                .clone()
-                .async_partial_encoder(
-                    input_output_handle,
-                    bytes_representation,
-                    options,
-                    resources,
-                )
-                .await?;
-        }
-
-        let mut input_output_handle = self
-            .array_to_bytes
-            .clone()
-            .async_partial_encoder(
-                input_output_handle,
-                &array_representations.last().unwrap().0,
-                options,
-                resources,
-            )
-            .await?;
-
-        for (codec, (shape, _data_type)) in std::iter::zip(
-            self.array_to_array.iter().rev(),
-            array_representations.iter().rev().skip(1),
-        ) {
-            input_output_handle = codec
-                .clone()
-                .async_partial_encoder(input_output_handle, shape, options, resources)
-                .await?;
-        }
-
-        Ok(input_output_handle)
-    }
 }
 
-// SAFETY: the chain uses the returned direct decoder for each target transform and write, or copies the complete decoded value.
-unsafe impl crate::ArrayToBytesCodecDirectDecodeTraits for CodecChainBound {
+// SAFETY: a chain writes targets only through `ArrayToBytesCodecDecodeIntoExt::decode_into`, the
+// returned direct decoders of array-to-array codecs, `ArrayToArrayCodecDecodeIntoExt::decode_into`, through the encoded targets and plans of trusted
+// array-to-array codecs, and with zarrs_codec helpers that initialise every element of a target.
+// Targets are withheld from the planned and prepared decodes of untrusted codecs, and their decoded
+// values are copied into the targets instead.
+unsafe impl ArrayToBytesCodecDirectDecodeTraits for CodecChainBound {
     fn decode_into_direct(
         &self,
         input: BytesDecodeInput<'_>,
@@ -2655,4 +2378,309 @@ fn checked_shape_num_elements(shape: &[NonZeroU64]) -> Result<u64, CodecError> {
         .iter()
         .try_fold(1u64, |acc, v| acc.checked_mul(v.get()))
         .ok_or_else(|| CodecError::Other("chunk element count overflows u64".to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::num::NonZeroU64;
+    use std::sync::Arc;
+
+    use zarrs_data_type::{
+        DataType, DataTypeFillValueError, DataTypeFillValueMetadataError, DataTypeTraits,
+        FillValue, FixedDataTypeTraits,
+    };
+
+    use super::*;
+    use crate::{ArrayToArrayCodecGeometryIdentityTraits, ArrayToArrayCodecTraits};
+
+    #[derive(Debug)]
+    struct TestU8;
+    zarrs_plugin::impl_extension_aliases!(TestU8, v3: "test_u8");
+
+    impl DataTypeTraits for TestU8 {
+        fn into_data_type(self: Arc<Self>) -> DataType {
+            DataType::Fixed(self)
+        }
+
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+
+        fn configuration(&self, _version: ZarrVersion) -> Configuration {
+            Configuration::default()
+        }
+
+        fn fill_value(
+            &self,
+            metadata: &zarrs_metadata::FillValueMetadata,
+            _version: ZarrVersion,
+        ) -> Result<FillValue, DataTypeFillValueMetadataError> {
+            metadata
+                .as_bytes()
+                .filter(|b| b.len() == 1)
+                .map(FillValue::new)
+                .ok_or(DataTypeFillValueMetadataError)
+        }
+
+        fn metadata_fill_value(
+            &self,
+            fill_value: &FillValue,
+        ) -> Result<zarrs_metadata::FillValueMetadata, DataTypeFillValueError> {
+            (fill_value.size() == 1)
+                .then(|| fill_value.as_ne_bytes().to_vec().into())
+                .ok_or(DataTypeFillValueError)
+        }
+    }
+
+    impl FixedDataTypeTraits for TestU8 {
+        fn size(&self) -> usize {
+            1
+        }
+    }
+
+    #[derive(Debug)]
+    struct TestU16;
+    zarrs_plugin::impl_extension_aliases!(TestU16, v3: "test_u16");
+
+    impl DataTypeTraits for TestU16 {
+        fn into_data_type(self: Arc<Self>) -> DataType {
+            DataType::Fixed(self)
+        }
+
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+
+        fn configuration(&self, _version: ZarrVersion) -> Configuration {
+            Configuration::default()
+        }
+
+        fn fill_value(
+            &self,
+            metadata: &zarrs_metadata::FillValueMetadata,
+            _version: ZarrVersion,
+        ) -> Result<FillValue, DataTypeFillValueMetadataError> {
+            metadata
+                .as_bytes()
+                .filter(|b| b.len() == 2)
+                .map(FillValue::new)
+                .ok_or(DataTypeFillValueMetadataError)
+        }
+
+        fn metadata_fill_value(
+            &self,
+            fill_value: &FillValue,
+        ) -> Result<zarrs_metadata::FillValueMetadata, DataTypeFillValueError> {
+            (fill_value.size() == 2)
+                .then(|| fill_value.as_ne_bytes().to_vec().into())
+                .ok_or(DataTypeFillValueError)
+        }
+    }
+
+    impl FixedDataTypeTraits for TestU16 {
+        fn size(&self) -> usize {
+            2
+        }
+    }
+
+    #[derive(Debug)]
+    struct IdentityA2A {
+        data_type: DataType,
+        fill_value: Option<FillValue>,
+        encoded_data_type: DataType,
+        encoded_fill_value: Option<FillValue>,
+    }
+
+    impl ArrayCodecTraits for IdentityA2A {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+
+        fn data_type(&self) -> &DataType {
+            &self.data_type
+        }
+
+        fn fill_value(&self) -> Option<&FillValue> {
+            self.fill_value.as_ref()
+        }
+
+        fn recommended_concurrency(
+            &self,
+            _shape: &[NonZeroU64],
+        ) -> Result<RecommendedConcurrency, CodecError> {
+            Ok(RecommendedConcurrency::new_maximum(1))
+        }
+    }
+
+    impl ArrayToArrayCodecGeometryIdentityTraits for IdentityA2A {}
+
+    impl ArrayToArrayCodecTraits for IdentityA2A {
+        fn into_dyn(self: Arc<Self>) -> Arc<dyn ArrayToArrayCodecTraits> {
+            self
+        }
+
+        fn encoded_data_type(&self) -> &DataType {
+            &self.encoded_data_type
+        }
+
+        fn encoded_fill_value(&self) -> Option<&FillValue> {
+            self.encoded_fill_value.as_ref()
+        }
+
+        fn encode<'a>(
+            &self,
+            bytes: ArrayBytes<'a>,
+            _shape: &[NonZeroU64],
+            _options: &CodecOptions,
+            _resources: &ComputeResources,
+        ) -> Result<ArrayBytes<'a>, CodecError> {
+            Ok(bytes)
+        }
+
+        fn decode<'a>(
+            &self,
+            bytes: ArrayBytes<'a>,
+            _shape: &[NonZeroU64],
+            _options: &CodecOptions,
+            _resources: &ComputeResources,
+        ) -> Result<ArrayBytes<'a>, CodecError> {
+            Ok(bytes)
+        }
+    }
+
+    #[derive(Debug)]
+    struct RawA2B {
+        data_type: DataType,
+        fill_value: Option<FillValue>,
+    }
+
+    impl ArrayCodecTraits for RawA2B {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+
+        fn data_type(&self) -> &DataType {
+            &self.data_type
+        }
+
+        fn fill_value(&self) -> Option<&FillValue> {
+            self.fill_value.as_ref()
+        }
+
+        fn recommended_concurrency(
+            &self,
+            _shape: &[NonZeroU64],
+        ) -> Result<RecommendedConcurrency, CodecError> {
+            Ok(RecommendedConcurrency::new_maximum(1))
+        }
+    }
+
+    impl ArrayToBytesCodecTraits for RawA2B {
+        fn into_dyn(self: Arc<Self>) -> Arc<dyn ArrayToBytesCodecTraits> {
+            self
+        }
+
+        fn encoded_representation(
+            &self,
+            shape: &[NonZeroU64],
+        ) -> Result<BytesRepresentation, CodecError> {
+            let elems: u64 = shape.iter().map(|d| d.get()).product();
+            let elem_size = self.data_type.as_fixed().unwrap().size() as u64;
+            Ok(BytesRepresentation::FixedSize(elems * elem_size))
+        }
+
+        fn encode<'a>(
+            &self,
+            bytes: ArrayBytes<'a>,
+            _shape: &[NonZeroU64],
+            _options: &CodecOptions,
+            _resources: &ComputeResources,
+        ) -> Result<CowBytes<'a>, CodecError> {
+            Ok(bytes.into_fixed()?)
+        }
+
+        fn decode<'a>(
+            &self,
+            bytes: CowBytes<'a>,
+            _shape: &[NonZeroU64],
+            _options: &CodecOptions,
+            _resources: &ComputeResources,
+        ) -> Result<ArrayBytes<'a>, CodecError> {
+            Ok(ArrayBytes::Fixed(bytes))
+        }
+    }
+
+    #[test]
+    fn codec_chain_bound_new_validates_adjacent_codecs() {
+        let u8_dt = DataType::Fixed(Arc::new(TestU8));
+        let u16_dt = DataType::Fixed(Arc::new(TestU16));
+        let fv0 = Some(FillValue::from(0u8));
+        let fv1 = Some(FillValue::from(1u8));
+        let fv16 = Some(FillValue::from(0u16));
+
+        let a2a_u8 = Arc::new(IdentityA2A {
+            data_type: u8_dt.clone(),
+            fill_value: fv0.clone(),
+            encoded_data_type: u8_dt.clone(),
+            encoded_fill_value: fv0.clone(),
+        });
+        let a2a_u16 = Arc::new(IdentityA2A {
+            data_type: u16_dt.clone(),
+            fill_value: fv16.clone(),
+            encoded_data_type: u16_dt.clone(),
+            encoded_fill_value: fv16.clone(),
+        });
+        let a2a_u8_fv1 = Arc::new(IdentityA2A {
+            data_type: u8_dt.clone(),
+            fill_value: fv1.clone(),
+            encoded_data_type: u8_dt.clone(),
+            encoded_fill_value: fv1.clone(),
+        });
+        let a2b_u8 = Arc::new(RawA2B {
+            data_type: u8_dt.clone(),
+            fill_value: fv0.clone(),
+        });
+        let a2b_u16 = Arc::new(RawA2B {
+            data_type: u16_dt,
+            fill_value: fv16,
+        });
+        let a2b_u8_fv1 = Arc::new(RawA2B {
+            data_type: u8_dt,
+            fill_value: fv1,
+        });
+
+        // Valid chain round-trips cleanly.
+        let chain = CodecChainBound::new(vec![a2a_u8.clone()], a2b_u8.clone(), vec![]).unwrap();
+        let shape = [NonZeroU64::new(4).unwrap()];
+        let encoded = chain
+            .encode(
+                ArrayBytes::from(vec![1u8, 2, 3, 4]),
+                &shape,
+                &CodecOptions::default(),
+                &ComputeResources::default(),
+            )
+            .unwrap();
+        let decoded = chain
+            .decode(
+                encoded,
+                &shape,
+                &CodecOptions::default(),
+                &ComputeResources::default(),
+            )
+            .unwrap();
+        assert_eq!(decoded, ArrayBytes::from(vec![1u8, 2, 3, 4]));
+
+        // Mismatched a2a -> a2a data types or fill values fail.
+        assert!(
+            CodecChainBound::new(vec![a2a_u8.clone(), a2a_u16], a2b_u16.clone(), vec![]).is_err()
+        );
+        assert!(
+            CodecChainBound::new(vec![a2a_u8.clone(), a2a_u8_fv1], a2b_u8_fv1.clone(), vec![])
+                .is_err()
+        );
+
+        // Mismatched a2a -> a2b data types or fill values fail.
+        assert!(CodecChainBound::new(vec![a2a_u8.clone()], a2b_u16, vec![]).is_err());
+        assert!(CodecChainBound::new(vec![a2a_u8], a2b_u8_fv1, vec![]).is_err());
+    }
 }

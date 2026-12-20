@@ -51,21 +51,6 @@ impl CodecTraits for Producer {
     ) -> Result<Option<Configuration>, CodecCreateError> {
         Ok(None)
     }
-
-    fn partial_decoder_capability(
-        &self,
-        _options: &zarrs_codec::CodecOptions,
-    ) -> zarrs_codec::PartialDecoderCapability {
-        zarrs_codec::PartialDecoderCapability {
-            partial_read: false,
-            partial_decode: false,
-        }
-    }
-    fn partial_encoder_capability(&self) -> zarrs_codec::PartialEncoderCapability {
-        zarrs_codec::PartialEncoderCapability {
-            partial_encode: false,
-        }
-    }
 }
 
 impl Producer {
@@ -332,20 +317,6 @@ impl CodecTraits for PlacingReceiver {
         _: &CodecMetadataOptions,
     ) -> Result<Option<Configuration>, CodecCreateError> {
         Ok(None)
-    }
-    fn partial_decoder_capability(
-        &self,
-        _options: &zarrs_codec::CodecOptions,
-    ) -> zarrs_codec::PartialDecoderCapability {
-        zarrs_codec::PartialDecoderCapability {
-            partial_read: false,
-            partial_decode: false,
-        }
-    }
-    fn partial_encoder_capability(&self) -> zarrs_codec::PartialEncoderCapability {
-        zarrs_codec::PartialEncoderCapability {
-            partial_encode: false,
-        }
     }
 }
 

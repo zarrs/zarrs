@@ -184,16 +184,25 @@ impl<T: SyncArrayPartialDecoderTraits + ?Sized> SyncArrayPartialDecoderDecodeInt
         if let Some(decoder) = self.as_direct_decoder() {
             return decoder.partial_decode_into_direct(indexer, output_target, options, resources);
         }
-        if indexer.len() != output_target.num_elements() {
-            return Err(InvalidNumberOfElementsError::new(
-                indexer.len(),
-                output_target.num_elements(),
-            )
-            .into());
-        }
-        let decoded_value = self.partial_decode(indexer, options, resources)?;
-        decode_into_array_bytes_target(self.data_type(), &decoded_value, output_target)
+        partial_decode_into_by_value(self, indexer, output_target, options, resources)
     }
+}
+
+/// Partially decode `indexer` with `decoder` into a value, then copy it into `output_target`.
+pub(crate) fn partial_decode_into_by_value<T: SyncArrayPartialDecoderTraits + ?Sized>(
+    decoder: &T,
+    indexer: &dyn Indexer,
+    output_target: &mut ArrayBytesTarget<'_>,
+    options: &CodecOptions,
+    resources: &Resources,
+) -> Result<(), CodecError> {
+    if indexer.len() != output_target.num_elements() {
+        return Err(
+            InvalidNumberOfElementsError::new(indexer.len(), output_target.num_elements()).into(),
+        );
+    }
+    let decoded_value = decoder.partial_decode(indexer, options, resources)?;
+    decode_into_array_bytes_target(decoder.data_type(), &decoded_value, output_target)
 }
 
 /// A shared synchronous partial array encoder.

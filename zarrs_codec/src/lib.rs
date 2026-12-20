@@ -8,20 +8,15 @@
 //! Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in the work by you, as defined in the Apache-2.0 license, shall be dual licensed as above, without any additional terms or conditions.
 
 pub mod codec_chain;
-pub use codec_chain::{CodecChain, CodecChainBound};
-
 mod codec_specific_options;
 mod options;
 pub mod plan;
 mod resources;
 mod small_copy;
 pub mod stream;
+pub use codec_chain::{CodecChain, CodecChainBound};
 pub use codec_specific_options::CodecSpecificOptions;
 pub use resources::{ComputeResources, Resources};
-
-mod codec_partial_default;
-use codec_partial_default::BytesToBytesCodecPartialDefault;
-pub use codec_partial_default::CodecPartialDefault;
 
 mod array_bytes_fixed_disjoint_view;
 pub use array_bytes_fixed_disjoint_view::{
@@ -89,18 +84,12 @@ pub use array_bytes::{
     decode_into_array_bytes_target_elements, update_array_bytes,
 };
 
-mod byte_interval_partial_decoder;
-pub use byte_interval_partial_decoder::ByteIntervalPartialDecoder;
-
-mod map_byte_ranges;
-pub use map_byte_ranges::map_byte_ranges;
-
 use derive_more::derive::Display;
 pub use options::{CodecMetadataOptions, CodecOptions, ValidateChecksums};
 use thiserror::Error;
 pub use zarrs_byte_range as byte_range;
 use zarrs_byte_range::InvalidByteRangeError;
-use zarrs_metadata::{ArrayShape, ChunkShape, Configuration};
+use zarrs_metadata::{ArrayShape, Configuration};
 use zarrs_storage::StorageError;
 
 use std::sync::{Arc, LazyLock};
@@ -511,34 +500,6 @@ impl<'a> From<ArrayBytesFixedDisjointView<'a>> for ArrayBytesTarget<'a> {
     fn from(view: ArrayBytesFixedDisjointView<'a>) -> Self {
         Self::Fixed(view)
     }
-}
-
-/// Describes the partial decoding capabilities of a codec.
-///
-/// The capability describes:
-/// - `partial_read`: Whether the codec can perform partial reading from its input.
-/// - `partial_decode`: Whether the codec supports partial decoding decoding, or it must decode the entire input.
-///
-/// If `partial_read` is false and `partial_decode` is true, input should be cached for optimal performance.
-/// If `partial_decode` is false, a cache should be inserted after this codec in a codec chain partial decoder.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PartialDecoderCapability {
-    /// Whether the codec can perform partial reading from its input.
-    /// If false, the codec needs to read all input data before decoding.
-    pub partial_read: bool,
-    /// Whether the codec supports partial decoding operations.
-    /// If false, the codec needs to decode the entire input.
-    pub partial_decode: bool,
-}
-
-/// Describes the partial encoding capabilities of a codec.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PartialEncoderCapability {
-    /// Whether the codec supports partial encoding operations.
-    ///
-    /// If this returns `true`, the codec can efficiently handle partial encoding operations if supported by the parent codec or storage handle.
-    /// If this returns `false`, partial encoding will fall back to a full decode and encode operation.
-    pub partial_encode: bool,
 }
 
 mod chunk_grid_mapped {
@@ -1183,4 +1144,14 @@ pub fn write_copy_of_slice<'a>(
 pub unsafe fn slice_assume_init_mut(bytes: &mut [std::mem::MaybeUninit<u8>]) -> &mut [u8] {
     // SAFETY: `MaybeUninit<u8>` has the same layout as `u8`, and the caller guarantees the bytes are initialised.
     unsafe { &mut *(std::ptr::from_mut(bytes) as *mut [u8]) }
+}
+
+#[cfg(all(test, target_pointer_width = "64"))]
+mod tests {
+    use super::CodecError;
+
+    #[test]
+    fn codec_error_size() {
+        assert!(size_of::<CodecError>() <= 56);
+    }
 }

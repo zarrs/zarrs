@@ -63,7 +63,6 @@
 //! permutation when each concrete chunk grid is resolved.
 
 mod transpose_codec;
-mod transpose_codec_partial;
 
 use std::num::NonZeroU64;
 use std::sync::Arc;

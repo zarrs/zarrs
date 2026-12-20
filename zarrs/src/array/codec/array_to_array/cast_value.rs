@@ -9,7 +9,6 @@
 //! - `cast_value`
 
 mod cast_value_codec;
-mod cast_value_codec_partial;
 
 use std::sync::Arc;
 

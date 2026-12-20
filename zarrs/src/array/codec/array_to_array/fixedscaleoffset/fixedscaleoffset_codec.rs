@@ -1,6 +1,5 @@
 use std::mem::MaybeUninit;
 use std::sync::Arc;
-use zarrs_codec::ArrayToArrayCodecDirectDecodeTraits;
 
 use zarrs_plugin::{ExtensionAliasesV3, ZarrVersion};
 
@@ -13,10 +12,10 @@ use crate::convert::data_type_metadata_v2_to_v3;
 use std::num::NonZeroU64;
 use zarrs_codec::{
     ArrayBytes, ArrayBytesFixedDisjointView, ArrayBytesTarget, ArrayCodecTraits,
-    ArrayToArrayCodecGeometryIdentityTraits, ArrayToArrayCodecTraits, CodecCreateError, CodecError,
-    CodecMetadataOptions, CodecOptions, CodecSpecificOptions, CodecTraits, ComputeResources,
-    ExpectedOptionalBytesError, InvalidBytesLengthError, PartialDecoderCapability,
-    PartialEncoderCapability, RecommendedConcurrency, UnboundArrayToArrayCodecTraits,
+    ArrayToArrayCodecDirectDecodeTraits, ArrayToArrayCodecGeometryIdentityTraits,
+    ArrayToArrayCodecTraits, CodecCreateError, CodecError, CodecMetadataOptions, CodecOptions,
+    CodecSpecificOptions, CodecTraits, ComputeResources, ExpectedOptionalBytesError,
+    InvalidBytesLengthError, RecommendedConcurrency, UnboundArrayToArrayCodecTraits,
     decode_into_array_bytes_target,
 };
 use zarrs_metadata::Configuration;
@@ -146,20 +145,6 @@ impl CodecTraits for FixedScaleOffsetCodec {
             },
         );
         Ok(Some(configuration.into()))
-    }
-
-    fn partial_decoder_capability(&self, _options: &CodecOptions) -> PartialDecoderCapability {
-        // NOTE: the default array-to-array partial decoder supports partial read/decode
-        PartialDecoderCapability {
-            partial_read: true,
-            partial_decode: true,
-        }
-    }
-
-    fn partial_encoder_capability(&self) -> PartialEncoderCapability {
-        PartialEncoderCapability {
-            partial_encode: false, // TODO
-        }
     }
 }
 
@@ -457,7 +442,6 @@ fn encode_fill_value(
     ))
 }
 
-#[cfg_attr(feature = "async", maybe_send_sync::async_trait)]
 impl UnboundArrayToArrayCodecTraits for FixedScaleOffsetCodec {
     fn into_dyn(self: Arc<Self>) -> Arc<dyn UnboundArrayToArrayCodecTraits> {
         self as Arc<dyn UnboundArrayToArrayCodecTraits>
@@ -539,13 +523,33 @@ impl ArrayCodecTraits for FixedScaleOffsetCodecBound {
 
 impl ArrayToArrayCodecGeometryIdentityTraits for FixedScaleOffsetCodecBound {}
 
-#[cfg_attr(feature = "async", maybe_send_sync::async_trait)]
 impl ArrayToArrayCodecTraits for FixedScaleOffsetCodecBound {
     fn into_dyn(self: Arc<Self>) -> Arc<dyn ArrayToArrayCodecTraits> {
         self as Arc<dyn ArrayToArrayCodecTraits>
     }
+
     fn preserves_fill_value(&self) -> bool {
         self.preserves_fill_value
+    }
+
+    fn as_direct_decoder(&self) -> Option<&dyn ArrayToArrayCodecDirectDecodeTraits> {
+        Some(self)
+    }
+
+    fn supports_partial_decode(&self) -> bool {
+        true
+    }
+
+    fn plan_decode_request<'a>(
+        &self,
+        shape: &[NonZeroU64],
+        request: zarrs_codec::plan::DecodeRequest<'a>,
+    ) -> Result<zarrs_codec::plan::ArrayToArrayDecodePlan<'a>, CodecError> {
+        zarrs_codec::plan::plan_elementwise_decode_request(shape, request)
+    }
+
+    fn as_partial_encoder(&self) -> Option<&dyn zarrs_codec::ArrayToArrayCodecPartialEncodeTraits> {
+        Some(self)
     }
 
     fn encoded_data_type(&self) -> &DataType {
@@ -587,26 +591,8 @@ impl ArrayToArrayCodecTraits for FixedScaleOffsetCodecBound {
             self.encoded_element_type,
         )
     }
-
-    fn as_direct_decoder(&self) -> Option<&dyn ArrayToArrayCodecDirectDecodeTraits> {
-        Some(self)
-    }
-    fn supports_partial_decode(&self) -> bool {
-        true
-    }
-
-    fn plan_decode_request<'a>(
-        &self,
-        shape: &[NonZeroU64],
-        request: zarrs_codec::plan::DecodeRequest<'a>,
-    ) -> Result<zarrs_codec::plan::ArrayToArrayDecodePlan<'a>, CodecError> {
-        zarrs_codec::plan::plan_elementwise_decode_request(shape, request)
-    }
-
-    fn as_partial_encoder(&self) -> Option<&dyn zarrs_codec::ArrayToArrayCodecPartialEncodeTraits> {
-        Some(self)
-    }
 }
+
 impl zarrs_codec::ArrayToArrayCodecPartialEncodeTraits for FixedScaleOffsetCodecBound {
     fn plan_partial_encode_request<'a>(
         &self,
@@ -618,7 +604,8 @@ impl zarrs_codec::ArrayToArrayCodecPartialEncodeTraits for FixedScaleOffsetCodec
 }
 
 // SAFETY: `decode_into_direct` decodes every element of a fixed target with `decode_into_view` from a checked number of encoded elements, or copies decoded elements with `decode_into_array_bytes_target`.
-unsafe impl zarrs_codec::ArrayToArrayCodecDirectDecodeTraits for FixedScaleOffsetCodecBound {
+// `plan_decode_request` carries the request target to `decode_into_direct` in a `Subarray` plan, or initialises it in a `Mapped` plan with `decode_into_array_bytes_target`.
+unsafe impl ArrayToArrayCodecDirectDecodeTraits for FixedScaleOffsetCodecBound {
     fn decode_into_direct(
         &self,
         bytes: ArrayBytes<'_>,

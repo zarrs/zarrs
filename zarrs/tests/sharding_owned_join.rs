@@ -154,7 +154,12 @@ fn case(
     let shape = nz(SHARD_SHAPE);
     let options = CodecOptions::default();
     let encoded = codec
-        .encode(decoded.clone(), &shape, &options, &ComputeResources::new(1))
+        .encode(
+            decoded.clone(),
+            &shape,
+            &options,
+            &ComputeResources::default(),
+        )
         .unwrap()
         .into_vec();
     let PrepareDecode::Plan(task) = codec
@@ -168,13 +173,9 @@ fn case(
         panic!("expected a preparation plan");
     };
     // The source is in memory, so the handle is never read.
-    let TaskValue::Prepared(prepared) = driver::drive(
-        task,
-        &Vec::<u8>::new(),
-        &options,
-        &Resources::from(ComputeResources::new(1)),
-    )
-    .unwrap() else {
+    let TaskValue::Prepared(prepared) =
+        driver::drive(task, &Vec::<u8>::new(), &options, &Resources::default()).unwrap()
+    else {
         panic!("expected a prepared decoder");
     };
     let expected = decoded
@@ -240,7 +241,7 @@ fn hold_first_child<'a>(children: Children<'a>, ctx: &ComputeCtx) -> Outcome<'a>
 }
 
 fn check(case: &Case) {
-    let ctx = ComputeCtx::new(ComputeResources::new(1));
+    let ctx = ComputeCtx::new(ComputeResources::default());
     let options = CodecOptions::default();
     let num_elements = SUBSET.iter().map(|r| r.end - r.start).product::<u64>();
     let num_elements = usize::try_from(num_elements).unwrap();
@@ -265,13 +266,9 @@ fn check(case: &Case) {
         .clone()
         .plan_decode(request(TaskTarget::Value), &options)
         .unwrap();
-    let TaskValue::Array(bytes) = driver::drive(
-        task,
-        &Vec::<u8>::new(),
-        &options,
-        &Resources::from(ComputeResources::new(1)),
-    )
-    .unwrap() else {
+    let TaskValue::Array(bytes) =
+        driver::drive(task, &Vec::<u8>::new(), &options, &Resources::default()).unwrap()
+    else {
         panic!("expected an array value");
     };
     assert_eq!(bytes, case.expected);
@@ -306,13 +303,7 @@ fn check(case: &Case) {
             .clone()
             .plan_decode(request(TaskTarget::Into(buffers.target())), &options)
             .unwrap();
-        driver::drive(
-            task,
-            &Vec::<u8>::new(),
-            &options,
-            &Resources::from(ComputeResources::new(1)),
-        )
-        .unwrap();
+        driver::drive(task, &Vec::<u8>::new(), &options, &Resources::default()).unwrap();
     }
     assert_eq!(buffers.region(), case.expected);
 }

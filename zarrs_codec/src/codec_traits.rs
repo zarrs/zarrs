@@ -3,10 +3,7 @@ use zarrs_metadata::v2::MetadataV2;
 use zarrs_metadata::v3::MetadataV3;
 use zarrs_plugin::{ExtensionName, MaybeSend, MaybeSync, ZarrVersion};
 
-use crate::{
-    Codec, CodecCreateError, CodecMetadataOptions, CodecOptions, PartialDecoderCapability,
-    PartialEncoderCapability,
-};
+use crate::{Codec, CodecCreateError, CodecMetadataOptions};
 
 pub(crate) mod array;
 #[cfg(feature = "async")]
@@ -81,10 +78,4 @@ pub trait CodecTraits: ExtensionName + MaybeSend + MaybeSync {
     ) -> Result<Option<Configuration>, CodecCreateError> {
         self.configuration(ZarrVersion::V2, options)
     }
-
-    /// Returns the partial decoder capability of this codec.
-    fn partial_decoder_capability(&self, options: &CodecOptions) -> PartialDecoderCapability;
-
-    /// Returns the partial encoder capability of this codec.
-    fn partial_encoder_capability(&self) -> PartialEncoderCapability;
 }

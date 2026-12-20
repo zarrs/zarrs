@@ -3,7 +3,6 @@
 //! This is used in tests to validate behaviour for codecs with an unbounded encoded size.
 
 mod test_unbounded_codec;
-mod test_unbounded_partial_decoder;
 
 pub use test_unbounded_codec::TestUnboundedCodec;
 

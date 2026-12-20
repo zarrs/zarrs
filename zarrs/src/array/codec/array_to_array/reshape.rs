@@ -51,11 +51,10 @@
 //! The boxes are chunk or subchunk boundaries.
 //! A subchunk can be resolved when its linear span is an n-dimensional box in both representations.
 //! With some chunk grids, the global subchunk grid may not be fully resolvable.
-//! However, the local subchunk grid of an individual chunk can still be recovered via [`SyncArrayPartialDecoderSubchunkingTraits::local_subchunk_grid`](zarrs_codec::SyncArrayPartialDecoderSubchunkingTraits::local_subchunk_grid).
+//! However, the local subchunk grid of an individual chunk can still be recovered via [`SyncArrayPartialDecoderSubchunkingTraits::local_subchunk_grid`](crate::array::codec::SyncArrayPartialDecoderSubchunkingTraits::local_subchunk_grid).
 
 mod reshape_codec;
 mod reshape_codec_grid_mapping;
-mod reshape_codec_partial;
 
 use std::num::NonZeroU64;
 use std::sync::Arc;
@@ -142,6 +141,7 @@ enum ReshapedIndexer {
     Indices(Vec<ArrayIndices>),
 }
 
+#[cfg(test)]
 impl ReshapedIndexer {
     fn as_indexer(&self) -> &dyn Indexer {
         match self {
@@ -206,13 +206,12 @@ mod tests {
 
     use super::*;
     use crate::array::chunk_grid::{ChunkEdgeLengths, RectilinearChunkGrid, RegularChunkGrid};
-    use crate::array::codec::BytesCodec;
+    use crate::array::codec::{BytesCodec, SyncArrayPartialDecoderTraits};
     use crate::array::{ArrayBytes, ArraySubset, ChunkShapeTraits, DataType, FillValue, data_type};
     use zarrs_chunk_grid::ChunkGrid;
     use zarrs_codec::{
         ChunkGridDecoded, ChunkGridEncoded, CodecOptions, CodecSpecificOptions, ComputeResources,
-        SyncArrayPartialDecoderTraits, UnboundArrayToArrayCodecTraits,
-        UnboundArrayToBytesCodecTraits,
+        UnboundArrayToArrayCodecTraits, UnboundArrayToBytesCodecTraits,
     };
 
     #[test]
@@ -1060,24 +1059,13 @@ mod tests {
             .unwrap()
             .into_vec();
         let output = Arc::new(Mutex::new(Some(encoded_chunk)));
-        let input_output_handle = bytes_codec
-            .clone()
-            .partial_encoder(
-                output.clone(),
-                &encoded_shape,
-                &CodecOptions::default(),
-                &Resources::default(),
-            )
-            .unwrap();
-        let partial_encoder = codec
-            .clone()
-            .partial_encoder(
-                input_output_handle,
-                shape,
-                &CodecOptions::default(),
-                &Resources::default(),
-            )
-            .unwrap();
+        use crate::array::codec::SyncArrayPartialEncoderTraits;
+        let chain = Arc::new(
+            crate::array::CodecChainBound::new(vec![codec.clone()], bytes_codec.clone(), vec![])
+                .unwrap(),
+        );
+        let partial_encoder =
+            crate::array::SyncPlannedArrayPartialEncoder::new(chain, output.clone(), shape);
         assert!(partial_encoder.supports_partial_encode());
 
         let bytes = crate::array::transmute_to_bytes_vec(elements_partial_encode);

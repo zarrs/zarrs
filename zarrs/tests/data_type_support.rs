@@ -7,10 +7,10 @@ use std::sync::Arc;
 
 use unsafe_cell_slice::UnsafeCellSlice;
 use zarrs::array::codec::BytesCodec;
-use zarrs::array::{ArrayBytes, ArrayBytesFixedDisjointView, ArraySubset, data_type};
+use zarrs::array::{ArrayBytes, ArrayBytesFixedDisjointView, ArraySubset, Resources, data_type};
 use zarrs_codec::{
     ArrayToBytesCodecDecodeIntoExt as _, BytesDecodeInput, CodecOptions, CodecSpecificOptions,
-    ComputeResources, Resources, UnboundArrayToBytesCodecTraits,
+    ComputeResources, UnboundArrayToBytesCodecTraits,
 };
 use zarrs_data_type::codec_traits::bytes::{
     BytesCodecEndiannessMissingError, BytesDataTypeExt, BytesDataTypePlugin, BytesDataTypeTraits,
