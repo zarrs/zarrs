@@ -99,20 +99,20 @@ mod tests {
     struct OverreadingStore;
 
     impl SyncReadableStorageTraits for OverreadingStore {
-        fn get_partial_many<'a>(
-            &'a self,
-            _key: &StoreKey,
-            _byte_ranges: crate::byte_range::ByteRangeIterator<'a>,
-        ) -> Result<crate::SyncMaybeBytesIterator<'a>, crate::StorageError> {
-            unimplemented!()
-        }
-
         fn get_partial(
             &self,
             _key: &StoreKey,
             _byte_range: ByteRange,
         ) -> Result<crate::MaybeBytes, crate::StorageError> {
             Ok(Some(crate::Bytes::from_static(b"0123456789")))
+        }
+
+        fn get_partial_many<'a>(
+            &'a self,
+            _key: &StoreKey,
+            _byte_ranges: crate::byte_range::ByteRangeIterator<'a>,
+        ) -> Result<crate::SyncMaybeBytesIterator<'a>, crate::StorageError> {
+            unimplemented!()
         }
 
         fn size_key(&self, _key: &StoreKey) -> Result<Option<u64>, crate::StorageError> {

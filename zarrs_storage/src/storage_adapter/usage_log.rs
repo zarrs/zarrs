@@ -298,10 +298,6 @@ impl<TStorage: ?Sized + SyncWritableStorageTraits> SyncWritableStorageTraits
         result
     }
 
-    fn supports_set_partial(&self) -> bool {
-        self.storage.supports_set_partial()
-    }
-
     fn flush(&self) -> Result<(), StorageError> {
         let result = self.storage.flush();
         let logged = log_line(
@@ -311,6 +307,10 @@ impl<TStorage: ?Sized + SyncWritableStorageTraits> SyncWritableStorageTraits
         );
         result?;
         logged
+    }
+
+    fn supports_set_partial(&self) -> bool {
+        self.storage.supports_set_partial()
     }
 }
 
@@ -520,10 +520,6 @@ impl<TStorage: ?Sized + AsyncWritableStorageTraits> AsyncWritableStorageTraits
         result
     }
 
-    fn supports_set_partial(&self) -> bool {
-        self.storage.supports_set_partial()
-    }
-
     async fn flush(&self) -> Result<(), StorageError> {
         let result = self.storage.flush().await;
         let logged = log_line(
@@ -533,6 +529,10 @@ impl<TStorage: ?Sized + AsyncWritableStorageTraits> AsyncWritableStorageTraits
         );
         result?;
         logged
+    }
+
+    fn supports_set_partial(&self) -> bool {
+        self.storage.supports_set_partial()
     }
 }
 
@@ -581,11 +581,11 @@ mod tests {
         fn erase_prefix(&self, prefix: &StorePrefix) -> Result<(), StorageError> {
             SyncWritableStorageTraits::erase_prefix(&self.0, prefix)
         }
-        fn supports_set_partial(&self) -> bool {
-            true
-        }
         fn flush(&self) -> Result<(), StorageError> {
             Err(StorageError::Other("store flush failed".to_string()))
+        }
+        fn supports_set_partial(&self) -> bool {
+            true
         }
     }
 

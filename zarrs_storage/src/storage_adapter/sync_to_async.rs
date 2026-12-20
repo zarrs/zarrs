@@ -201,12 +201,12 @@ impl<
             .await
     }
 
-    fn supports_set_partial(&self) -> bool {
-        self.storage.supports_set_partial()
-    }
-
     async fn flush(&self) -> Result<(), StorageError> {
         let storage = self.storage.clone();
         self.spawn_blocking(move || storage.flush()).await
+    }
+
+    fn supports_set_partial(&self) -> bool {
+        self.storage.supports_set_partial()
     }
 }

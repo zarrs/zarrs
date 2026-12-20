@@ -32,20 +32,20 @@ impl<TStorage: ?Sized + SyncReadableStorageTraits> SyncReadableStorageTraits
         self.0.get(key)
     }
 
-    fn get_partial_many<'a>(
-        &'a self,
-        key: &StoreKey,
-        byte_ranges: ByteRangeIterator<'a>,
-    ) -> Result<SyncMaybeBytesIterator<'a>, StorageError> {
-        self.0.get_partial_many(key, byte_ranges)
-    }
-
     fn get_partial(
         &self,
         key: &StoreKey,
         byte_range: ByteRange,
     ) -> Result<MaybeBytes, StorageError> {
         self.0.get_partial(key, byte_range)
+    }
+
+    fn get_partial_many<'a>(
+        &'a self,
+        key: &StoreKey,
+        byte_ranges: ByteRangeIterator<'a>,
+    ) -> Result<SyncMaybeBytesIterator<'a>, StorageError> {
+        self.0.get_partial_many(key, byte_ranges)
     }
 
     fn size_key(&self, key: &super::StoreKey) -> Result<Option<u64>, super::StorageError> {
@@ -78,12 +78,12 @@ impl<TStorage: ?Sized + SyncListableStorageTraits> SyncListableStorageTraits
         self.0.list_dir(prefix)
     }
 
-    fn size_prefix(&self, prefix: &StorePrefix) -> Result<u64, StorageError> {
-        self.0.size_prefix(prefix)
-    }
-
     fn size(&self) -> Result<u64, super::StorageError> {
         self.0.size()
+    }
+
+    fn size_prefix(&self, prefix: &StorePrefix) -> Result<u64, StorageError> {
+        self.0.size_prefix(prefix)
     }
 }
 
@@ -118,12 +118,12 @@ impl<TStorage: ?Sized + SyncWritableStorageTraits> SyncWritableStorageTraits
         self.0.erase_prefix(prefix)
     }
 
-    fn supports_set_partial(&self) -> bool {
-        self.0.supports_set_partial()
-    }
-
     fn flush(&self) -> Result<(), StorageError> {
         self.0.flush()
+    }
+
+    fn supports_set_partial(&self) -> bool {
+        self.0.supports_set_partial()
     }
 }
 
@@ -176,12 +176,12 @@ impl<TStorage: ?Sized + AsyncListableStorageTraits> AsyncListableStorageTraits
         self.0.list_dir(prefix).await
     }
 
-    async fn size_prefix(&self, prefix: &super::StorePrefix) -> Result<u64, super::StorageError> {
-        self.0.size_prefix(prefix).await
-    }
-
     async fn size(&self) -> Result<u64, super::StorageError> {
         self.0.size().await
+    }
+
+    async fn size_prefix(&self, prefix: &super::StorePrefix) -> Result<u64, super::StorageError> {
+        self.0.size_prefix(prefix).await
     }
 }
 
@@ -214,12 +214,12 @@ impl<TStorage: ?Sized + AsyncWritableStorageTraits> AsyncWritableStorageTraits
         self.0.erase_prefix(prefix).await
     }
 
-    fn supports_set_partial(&self) -> bool {
-        self.0.supports_set_partial()
-    }
-
     async fn flush(&self) -> Result<(), StorageError> {
         self.0.flush().await
+    }
+
+    fn supports_set_partial(&self) -> bool {
+        self.0.supports_set_partial()
     }
 }
 

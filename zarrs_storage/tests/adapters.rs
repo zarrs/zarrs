@@ -207,13 +207,13 @@ fn adapters_forward_flush() {
         fn erase_prefix(&self, _prefix: &StorePrefix) -> Result<(), StorageError> {
             Ok(())
         }
-        fn supports_set_partial(&self) -> bool {
-            false
-        }
-
         fn flush(&self) -> Result<(), StorageError> {
             self.0.fetch_add(1, Ordering::SeqCst);
             Ok(())
+        }
+
+        fn supports_set_partial(&self) -> bool {
+            false
         }
     }
 
@@ -235,13 +235,13 @@ fn adapters_forward_flush() {
         async fn erase_prefix(&self, _prefix: &StorePrefix) -> Result<(), StorageError> {
             Ok(())
         }
-        fn supports_set_partial(&self) -> bool {
-            false
-        }
-
         async fn flush(&self) -> Result<(), StorageError> {
             self.0.fetch_add(1, Ordering::SeqCst);
             Ok(())
+        }
+
+        fn supports_set_partial(&self) -> bool {
+            false
         }
     }
 

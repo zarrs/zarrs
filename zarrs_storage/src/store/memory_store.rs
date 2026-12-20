@@ -68,16 +68,6 @@ impl SyncReadableStorageTraits for MemoryStore {
         Ok(data_map.get(key).cloned())
     }
 
-    fn get_partial_many<'a>(
-        &'a self,
-        key: &StoreKey,
-        byte_ranges: ByteRangeIterator<'a>,
-    ) -> Result<SyncMaybeBytesIterator<'a>, StorageError> {
-        Ok(self
-            .get_partial_many_iter(key, byte_ranges)?
-            .map(|iter| Box::new(iter) as _))
-    }
-
     fn get_partial(
         &self,
         key: &StoreKey,
@@ -91,6 +81,16 @@ impl SyncReadableStorageTraits for MemoryStore {
             .checked_range_usize(data.len())
             .ok_or_else(|| InvalidByteRangeError::new(byte_range, data.len() as u64))?;
         Ok(Some(data.slice(range)))
+    }
+
+    fn get_partial_many<'a>(
+        &'a self,
+        key: &StoreKey,
+        byte_ranges: ByteRangeIterator<'a>,
+    ) -> Result<SyncMaybeBytesIterator<'a>, StorageError> {
+        Ok(self
+            .get_partial_many_iter(key, byte_ranges)?
+            .map(|iter| Box::new(iter) as _))
     }
 
     fn size_key(&self, key: &StoreKey) -> Result<Option<u64>, StorageError> {
@@ -161,13 +161,13 @@ impl SyncWritableStorageTraits for MemoryStore {
         Ok(())
     }
 
-    fn supports_set_partial(&self) -> bool {
-        true
-    }
-
     /// Does nothing: an in-memory store has nothing to make durable.
     fn flush(&self) -> Result<(), StorageError> {
         Ok(())
+    }
+
+    fn supports_set_partial(&self) -> bool {
+        true
     }
 }
 
@@ -233,6 +233,14 @@ impl AsyncReadableStorageTraits for MemoryStore {
         SyncReadableStorageTraits::get(self, key)
     }
 
+    async fn get_partial<'a>(
+        &'a self,
+        key: &StoreKey,
+        byte_range: ByteRange,
+    ) -> Result<MaybeBytes, StorageError> {
+        SyncReadableStorageTraits::get_partial(self, key, byte_range)
+    }
+
     async fn get_partial_many<'a>(
         &'a self,
         key: &StoreKey,
@@ -243,14 +251,6 @@ impl AsyncReadableStorageTraits for MemoryStore {
         };
         let result: Vec<_> = iter.collect();
         Ok(Some(Box::pin(stream::iter(result))))
-    }
-
-    async fn get_partial<'a>(
-        &'a self,
-        key: &StoreKey,
-        byte_range: ByteRange,
-    ) -> Result<MaybeBytes, StorageError> {
-        SyncReadableStorageTraits::get_partial(self, key, byte_range)
     }
 
     async fn size_key(&self, key: &StoreKey) -> Result<Option<u64>, StorageError> {
@@ -294,13 +294,13 @@ impl AsyncWritableStorageTraits for MemoryStore {
         SyncWritableStorageTraits::erase_prefix(self, prefix)
     }
 
-    fn supports_set_partial(&self) -> bool {
-        true
-    }
-
     /// Does nothing: an in-memory store has nothing to make durable.
     async fn flush(&self) -> Result<(), StorageError> {
         Ok(())
+    }
+
+    fn supports_set_partial(&self) -> bool {
+        true
     }
 }
 

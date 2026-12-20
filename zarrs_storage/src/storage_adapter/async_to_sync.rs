@@ -136,11 +136,11 @@ impl<TStorage: ?Sized + AsyncWritableStorageTraits, TBlockOn: AsyncToSyncBlockOn
         self.block_on(self.storage.erase_prefix(prefix))
     }
 
-    fn supports_set_partial(&self) -> bool {
-        self.storage.supports_set_partial()
-    }
-
     fn flush(&self) -> Result<(), StorageError> {
         self.block_on(self.storage.flush())
+    }
+
+    fn supports_set_partial(&self) -> bool {
+        self.storage.supports_set_partial()
     }
 }
