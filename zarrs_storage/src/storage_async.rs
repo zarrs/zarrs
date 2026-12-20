@@ -27,19 +27,6 @@ pub trait AsyncReadableStorageTraits: MaybeSend + MaybeSync {
         self.get_partial(key, ByteRange::FromStart(0, None)).await
     }
 
-    /// Retrieve partial bytes from a list of byte ranges for a store key.
-    ///
-    /// Returns [`None`] if the key is not found.
-    ///
-    /// # Errors
-    ///
-    /// Returns a [`StorageError`] if there is an underlying storage error.
-    async fn get_partial_many<'a>(
-        &'a self,
-        key: &StoreKey,
-        byte_ranges: ByteRangeIterator<'a>,
-    ) -> Result<AsyncMaybeBytesIterator<'a>, StorageError>;
-
     /// Retrieve partial bytes from a single byte range for a store key.
     ///
     /// Returns [`None`] if the key is not found.
@@ -63,6 +50,19 @@ pub trait AsyncReadableStorageTraits: MaybeSend + MaybeSync {
             Ok(None)
         }
     }
+
+    /// Retrieve partial bytes from a list of byte ranges for a store key.
+    ///
+    /// Returns [`None`] if the key is not found.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`StorageError`] if there is an underlying storage error.
+    async fn get_partial_many<'a>(
+        &'a self,
+        key: &StoreKey,
+        byte_ranges: ByteRangeIterator<'a>,
+    ) -> Result<AsyncMaybeBytesIterator<'a>, StorageError>;
 
     /// Return the size in bytes of the value at `key`.
     ///
@@ -106,13 +106,6 @@ pub trait AsyncListableStorageTraits: MaybeSend + MaybeSync {
     ///
     async fn list_dir(&self, prefix: &StorePrefix) -> Result<StoreKeysPrefixes, StorageError>;
 
-    /// Return the size in bytes of all keys under `prefix`.
-    ///
-    /// # Errors
-    ///
-    /// Returns a `StorageError` if the store does not support `size()` or there is an underlying error with the store.
-    async fn size_prefix(&self, prefix: &StorePrefix) -> Result<u64, StorageError>;
-
     /// Return the size in bytes of the storage.
     ///
     /// # Errors
@@ -121,6 +114,13 @@ pub trait AsyncListableStorageTraits: MaybeSend + MaybeSync {
     async fn size(&self) -> Result<u64, StorageError> {
         self.size_prefix(&StorePrefix::root()).await
     }
+
+    /// Return the size in bytes of all keys under `prefix`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a `StorageError` if the store does not support `size()` or there is an underlying error with the store.
+    async fn size_prefix(&self, prefix: &StorePrefix) -> Result<u64, StorageError>;
 }
 
 /// Set partial values for an asynchronous store.
@@ -211,12 +211,6 @@ pub trait AsyncWritableStorageTraits: MaybeSend + MaybeSync {
     /// Returns a [`StorageError`] if there is an underlying storage error.
     async fn erase_prefix(&self, prefix: &StorePrefix) -> Result<(), StorageError>;
 
-    /// Returns whether this store supports partial writes.
-    ///
-    /// If this returns `true`, the store can efficiently handle `set_partial` and `set_partial_many` operations.
-    /// If this returns `false`, partial sets will fall back to a full read and write operation.
-    fn supports_set_partial(&self) -> bool;
-
     /// Make the writes that have returned durable at the store's destination.
     ///
     /// The asynchronous counterpart of
@@ -228,6 +222,12 @@ pub trait AsyncWritableStorageTraits: MaybeSend + MaybeSync {
     /// Returns a [`StorageError`] if a write could not be made durable.
     /// Writes since the last successful `flush` may then be lost.
     async fn flush(&self) -> Result<(), StorageError>;
+
+    /// Returns whether this store supports partial writes.
+    ///
+    /// If this returns `true`, the store can efficiently handle `set_partial` and `set_partial_many` operations.
+    /// If this returns `false`, partial sets will fall back to a full read and write operation.
+    fn supports_set_partial(&self) -> bool;
 }
 
 /// A supertrait of [`AsyncReadableStorageTraits`] and [`AsyncWritableStorageTraits`].
