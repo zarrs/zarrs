@@ -97,13 +97,6 @@ macro_rules! _impl_bytes_data_type_traits {
     ($marker:ty, 1) => {
         // Passthrough for single-byte components (no endianness conversion needed)
         impl $crate::codec_traits::bytes::BytesDataTypeTraits for $marker {
-            fn is_decode_passthrough(
-                &self,
-                _endianness: Option<::zarrs_metadata::Endianness>,
-            ) -> bool {
-                true
-            }
-
             fn encode<'a>(
                 &self,
                 bytes: $crate::CowBytes<'a>,
@@ -134,6 +127,13 @@ macro_rules! _impl_bytes_data_type_traits {
             {
                 Some(Ok(()))
             }
+
+            fn is_decode_passthrough(
+                &self,
+                _endianness: Option<::zarrs_metadata::Endianness>,
+            ) -> bool {
+                true
+            }
         }
         $crate::register_data_type_extension_codec!(
             $marker,
@@ -144,13 +144,6 @@ macro_rules! _impl_bytes_data_type_traits {
     ($marker:ty, $component_size:tt) => {
         // Multi-byte components need endianness handling
         impl $crate::codec_traits::bytes::BytesDataTypeTraits for $marker {
-            fn is_decode_passthrough(
-                &self,
-                endianness: Option<::zarrs_metadata::Endianness>,
-            ) -> bool {
-                endianness.is_some_and(::zarrs_metadata::Endianness::is_native)
-            }
-
             fn encode<'a>(
                 &self,
                 bytes: $crate::CowBytes<'a>,
@@ -202,6 +195,13 @@ macro_rules! _impl_bytes_data_type_traits {
                     }
                 }
                 Some(Ok(()))
+            }
+
+            fn is_decode_passthrough(
+                &self,
+                endianness: Option<::zarrs_metadata::Endianness>,
+            ) -> bool {
+                endianness.is_some_and(::zarrs_metadata::Endianness::is_native)
             }
         }
         $crate::register_data_type_extension_codec!(

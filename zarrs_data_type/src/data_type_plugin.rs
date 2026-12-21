@@ -143,6 +143,10 @@ mod tests {
             crate::DataType::Fixed(self)
         }
 
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+
         fn configuration(&self, _version: ZarrVersion) -> Configuration {
             Configuration::default()
         }
@@ -164,10 +168,6 @@ mod tests {
             } else {
                 Err(DataTypeFillValueError)
             }
-        }
-
-        fn as_any(&self) -> &dyn std::any::Any {
-            self
         }
     }
 
@@ -230,6 +230,10 @@ mod tests {
             DataType::Variable(self)
         }
 
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+
         fn configuration(&self, _version: ZarrVersion) -> Configuration {
             Configuration::default()
         }
@@ -247,10 +251,6 @@ mod tests {
             _fill_value: &FillValue,
         ) -> Result<FillValueMetadata, DataTypeFillValueError> {
             Ok(FillValueMetadata::Null)
-        }
-
-        fn as_any(&self) -> &dyn std::any::Any {
-            self
         }
     }
 
