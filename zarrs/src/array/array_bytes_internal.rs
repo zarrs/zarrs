@@ -190,7 +190,7 @@ pub(crate) fn extract_strided(
 
 /// The elements of `bytes` at a strided grid of element indices, in C order of the grid, gathered by a tiled copy.
 ///
-/// Returns [`None`] if `bytes` are not fixed-length (or optional fixed-length) elements of a supported size, or the grid addresses elements beyond `bytes`.
+/// Returns [`None`] if `bytes` are not fixed-length (or optional fixed-length) elements of a supported size, or the grid addresses elements beyond `bytes` or selects more elements than `bytes` holds.
 /// The caller falls back to [`ArrayBytes::extract_runs`], which reports the error.
 fn gather_strided(
     bytes: &ArrayBytes<'_>,
@@ -217,7 +217,7 @@ fn gather_strided(
 
 /// Gather the elements of `element_size` bytes at a strided grid of element indices of `bytes`, in C order of the grid.
 ///
-/// Returns [`None`] for an unsupported `element_size` or a grid addressing elements beyond `bytes`.
+/// Returns [`None`] for an unsupported `element_size`, or a grid addressing elements beyond `bytes` or selecting more elements than `bytes` holds.
 fn gather_strided_fixed(
     bytes: &[u8],
     element_size: usize,
@@ -229,6 +229,10 @@ fn gather_strided_fixed(
         usize::try_from(shape.iter().try_fold(1u64, |n, &s| n.checked_mul(s))?).ok()?;
     if num_elements == 0 {
         return Some(Vec::new());
+    }
+    // Grids that repeat elements (zero strides) can select more elements than `bytes` holds
+    if num_elements > bytes.len().checked_div(element_size)? {
+        return None;
     }
     // The grid is in bounds if its last element is, since strides are non-negative
     let last = std::iter::zip(shape, strides).try_fold(offset, |last, (&n, &stride)| {
@@ -251,6 +255,7 @@ fn gather_strided_fixed(
         .into_iter()
         .unzip();
 
+    // The grid selects at most the elements of `bytes`, so this does not overflow
     let mut dst = vec![0u8; num_elements * element_size];
     // SAFETY: the dimensions of one element are dropped, `dst` holds the elements of the grid, and `src` ends after the last element of the grid
     match element_size {
@@ -824,6 +829,33 @@ mod tests {
             extract_strided(&bytes, &uint8, 0, &[2, 1 << 63], &[0, 1]),
             Err(CodecError::Other(error)) if error == "the number of elements exceeds u64::MAX"
         ));
+        // Grids that repeat elements (zero strides) are rejected if they select more elements than the bytes hold
+        assert!(extract_strided(&bytes, &uint8, 0, &[100], &[0]).is_err());
+        assert!(gather_strided(&bytes, &uint8, 0, &[100], &[0]).is_none());
+        assert!(
+            extract_strided(
+                &ArrayBytes::new_flen(vec![0u8; 8]),
+                &data_type::uint64(),
+                0,
+                &[1 << 61],
+                &[0]
+            )
+            .is_err()
+        );
+        assert!(extract_strided(&bytes, &uint8, 0, &[1 << 40], &[0]).is_err());
+        // and gathered if they fit
+        let runs =
+            ContiguousLinearisedIndices::new_strided(0, [(2, 0), (3, 1)].into_iter()).unwrap();
+        let expected = bytes.extract_runs(&runs, &uint8).unwrap();
+        assert_eq!(expected, ArrayBytes::new_flen(vec![0u8, 1, 2, 0, 1, 2]));
+        assert_eq!(
+            extract_strided(&bytes, &uint8, 0, &[2, 3], &[0, 1]).unwrap(),
+            expected
+        );
+        assert_eq!(
+            gather_strided(&bytes, &uint8, 0, &[2, 3], &[0, 1]).unwrap(),
+            expected
+        );
         let string = data_type::string();
         let vlen = <String as crate::array::Element>::into_array_bytes(
             &string,
