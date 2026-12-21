@@ -13,6 +13,10 @@ impl zarrs_data_type::DataTypeTraits for FixedBytes {
         DataType::Fixed(self)
     }
 
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
     fn configuration(&self, _: zarrs_plugin::ZarrVersion) -> zarrs_metadata::Configuration {
         serde_json::Map::from_iter([("size".to_string(), self.0.into())]).into()
     }
@@ -30,10 +34,6 @@ impl zarrs_data_type::DataTypeTraits for FixedBytes {
         _: &FillValue,
     ) -> Result<zarrs_metadata::FillValueMetadata, DataTypeFillValueError> {
         Err(DataTypeFillValueError)
-    }
-
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
     }
 }
 

@@ -90,16 +90,16 @@ impl SyncArrayPartialDecoderSubchunkingTraits for ArrayPartialDecoderCache {
 }
 
 impl SyncArrayPartialDecoderTraits for ArrayPartialDecoderCache {
+    fn data_type(&self) -> &DataType {
+        &self.data_type
+    }
+
     fn exists(&self) -> Result<bool, StorageError> {
         Ok(true)
     }
 
     fn size_held(&self) -> usize {
         self.cache.size()
-    }
-
-    fn data_type(&self) -> &DataType {
-        &self.data_type
     }
 
     fn partial_decode(

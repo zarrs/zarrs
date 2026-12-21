@@ -232,10 +232,6 @@ impl<T: ?Sized> SyncArrayPartialEncoderTraits
 where
     T: SyncArrayPartialEncoderTraits,
 {
-    fn erase(&self) -> Result<(), super::CodecError> {
-        self.input_output_handle.erase()
-    }
-
     fn partial_encode(
         &self,
         indexer: &dyn Indexer,
@@ -311,6 +307,10 @@ where
                 resources,
             )
         }
+    }
+
+    fn erase(&self) -> Result<(), super::CodecError> {
+        self.input_output_handle.erase()
     }
 
     fn supports_partial_encode(&self) -> bool {
@@ -391,10 +391,6 @@ impl<T: ?Sized> SyncArrayPartialEncoderTraits
 where
     T: SyncBytesPartialEncoderTraits,
 {
-    fn erase(&self) -> Result<(), super::CodecError> {
-        self.input_output_handle.erase()
-    }
-
     fn partial_encode(
         &self,
         indexer: &dyn Indexer,
@@ -462,6 +458,10 @@ where
         }
     }
 
+    fn erase(&self) -> Result<(), super::CodecError> {
+        self.input_output_handle.erase()
+    }
+
     fn supports_partial_encode(&self) -> bool {
         false
     }
@@ -518,10 +518,6 @@ impl<T: ?Sized> SyncBytesPartialEncoderTraits
 where
     T: SyncBytesPartialEncoderTraits,
 {
-    fn erase(&self) -> Result<(), super::CodecError> {
-        self.input_output_handle.erase()
-    }
-
     fn encode(
         &self,
         bytes: CowBytes<'_>,
@@ -570,6 +566,10 @@ where
             .encode(bytes_encoded, options, resources)
     }
 
+    fn erase(&self) -> Result<(), super::CodecError> {
+        self.input_output_handle.erase()
+    }
+
     fn supports_partial_encode(&self) -> bool {
         false
     }
@@ -603,16 +603,16 @@ impl<T: ?Sized> AsyncArrayPartialDecoderTraits
 where
     T: AsyncArrayPartialDecoderTraits,
 {
+    fn data_type(&self) -> &super::DataType {
+        self.decoded_representation.data_type()
+    }
+
     async fn exists(&self) -> Result<bool, StorageError> {
         self.input_output_handle.exists().await
     }
 
     fn size_held(&self) -> usize {
         self.input_output_handle.size_held()
-    }
-
-    fn data_type(&self) -> &super::DataType {
-        self.decoded_representation.data_type()
     }
 
     async fn partial_decode<'a>(
@@ -669,10 +669,6 @@ impl<T: ?Sized> AsyncArrayPartialEncoderTraits
 where
     T: AsyncArrayPartialEncoderTraits,
 {
-    async fn erase(&self) -> Result<(), super::CodecError> {
-        self.input_output_handle.erase().await
-    }
-
     async fn partial_encode(
         &self,
         indexer: &dyn Indexer,
@@ -744,6 +740,10 @@ where
                 .partial_encode(&array_subset_all, &encoded_value, &inner_options, resources)
                 .await
         }
+    }
+
+    async fn erase(&self) -> Result<(), super::CodecError> {
+        self.input_output_handle.erase().await
     }
 
     fn supports_partial_encode(&self) -> bool {
@@ -821,10 +821,6 @@ impl<T: ?Sized> AsyncArrayPartialEncoderTraits
 where
     T: AsyncBytesPartialEncoderTraits,
 {
-    async fn erase(&self) -> Result<(), super::CodecError> {
-        self.input_output_handle.erase().await
-    }
-
     async fn partial_encode(
         &self,
         indexer: &dyn Indexer,
@@ -893,6 +889,10 @@ where
         }
     }
 
+    async fn erase(&self) -> Result<(), super::CodecError> {
+        self.input_output_handle.erase().await
+    }
+
     fn supports_partial_encode(&self) -> bool {
         false
     }
@@ -953,10 +953,6 @@ impl<T: ?Sized> AsyncBytesPartialEncoderTraits
 where
     T: AsyncBytesPartialEncoderTraits,
 {
-    async fn erase(&self) -> Result<(), super::CodecError> {
-        self.input_output_handle.erase().await
-    }
-
     async fn encode(
         &self,
         bytes: CowBytes<'_>,
@@ -1005,6 +1001,10 @@ where
         self.input_output_handle
             .encode(bytes_encoded, options, resources)
             .await
+    }
+
+    async fn erase(&self) -> Result<(), super::CodecError> {
+        self.input_output_handle.erase().await
     }
 
     fn supports_partial_encode(&self) -> bool {

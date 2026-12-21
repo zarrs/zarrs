@@ -239,10 +239,6 @@ impl<TStorage: AsyncReadableStorageTraits + 'static> AsyncBytesPartialDecoderTra
 impl<TStorage: AsyncReadableWritableStorageTraits + 'static> AsyncBytesPartialEncoderTraits
     for (TStorage, StoreKey)
 {
-    async fn erase(&self) -> Result<(), CodecError> {
-        Ok(self.0.erase(&self.1).await?)
-    }
-
     async fn encode(
         &self,
         bytes: CowBytes<'_>,
@@ -265,6 +261,10 @@ impl<TStorage: AsyncReadableWritableStorageTraits + 'static> AsyncBytesPartialEn
             .0
             .set_partial_many(&self.1, Box::new(offset_values))
             .await?)
+    }
+
+    async fn erase(&self) -> Result<(), CodecError> {
+        Ok(self.0.erase(&self.1).await?)
     }
 
     fn supports_partial_encode(&self) -> bool {

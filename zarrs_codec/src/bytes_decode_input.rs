@@ -158,6 +158,14 @@ mod tests {
     }
 
     impl CodecTraits for Producer {
+        fn configuration(
+            &self,
+            _: ZarrVersion,
+            _: &CodecMetadataOptions,
+        ) -> Result<Option<zarrs_metadata::Configuration>, CodecCreateError> {
+            Ok(None)
+        }
+
         fn partial_decoder_capability(&self, _options: &CodecOptions) -> PartialDecoderCapability {
             PartialDecoderCapability {
                 partial_read: false,
@@ -169,25 +177,17 @@ mod tests {
                 partial_encode: false,
             }
         }
-
-        fn configuration(
-            &self,
-            _: ZarrVersion,
-            _: &CodecMetadataOptions,
-        ) -> Result<Option<zarrs_metadata::Configuration>, CodecCreateError> {
-            Ok(None)
-        }
     }
 
     impl BytesToBytesCodecTraits for Producer {
+        fn into_dyn(self: Arc<Self>) -> Arc<dyn BytesToBytesCodecTraits> {
+            self
+        }
         fn recommended_concurrency(
             &self,
             _: &BytesRepresentation,
         ) -> Result<RecommendedConcurrency, CodecError> {
             Ok(RecommendedConcurrency::new_maximum(1))
-        }
-        fn into_dyn(self: Arc<Self>) -> Arc<dyn BytesToBytesCodecTraits> {
-            self
         }
         fn encoded_representation(&self, repr: &BytesRepresentation) -> BytesRepresentation {
             *repr

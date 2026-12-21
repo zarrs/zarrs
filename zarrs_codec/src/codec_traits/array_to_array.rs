@@ -184,21 +184,6 @@ where
         Ok(decoded_shape.to_vec())
     }
 
-    fn encoded_chunk_grid(
-        &self,
-        decoded_chunk_grid: ChunkGridDecodedRef<'_>,
-    ) -> Result<ChunkGridEncoded, ChunkGridCreateError> {
-        Ok(decoded_chunk_grid.into())
-    }
-
-    fn decoded_subchunk_grid(
-        &self,
-        _decoded_chunk_grid: ChunkGridDecodedRef<'_>,
-        encoded_subchunk_grid: ChunkGridEncodedRef<'_>,
-    ) -> Result<ChunkGridDecoded, ChunkGridCreateError> {
-        Ok(encoded_subchunk_grid.into())
-    }
-
     fn encoded_element_indices(
         &self,
         decoded_shape: &[NonZeroU64],
@@ -215,6 +200,21 @@ where
     ) -> Result<Option<ArraySubset>, CodecError> {
         validate_chunk_subset(decoded_shape, decoded_subset)?;
         Ok(Some(decoded_subset.clone()))
+    }
+
+    fn encoded_chunk_grid(
+        &self,
+        decoded_chunk_grid: ChunkGridDecodedRef<'_>,
+    ) -> Result<ChunkGridEncoded, ChunkGridCreateError> {
+        Ok(decoded_chunk_grid.into())
+    }
+
+    fn decoded_subchunk_grid(
+        &self,
+        _decoded_chunk_grid: ChunkGridDecodedRef<'_>,
+        encoded_subchunk_grid: ChunkGridEncodedRef<'_>,
+    ) -> Result<ChunkGridDecoded, ChunkGridCreateError> {
+        Ok(encoded_subchunk_grid.into())
     }
 
     fn decoded_local_subchunk_grid(

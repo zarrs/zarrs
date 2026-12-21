@@ -739,8 +739,21 @@ impl ArrayToBytesCodecTraits for CodecChainBound {
         self
     }
 
-    fn as_subchunking(&self) -> Option<&dyn ArrayToBytesCodecSubchunkingTraits> {
-        self.array_to_bytes.as_subchunking().map(|_| self as _)
+    fn encoded_representation(
+        &self,
+        shape: &[NonZeroU64],
+    ) -> Result<BytesRepresentation, CodecError> {
+        let mut bytes_representation = if self.array_to_array.is_empty() {
+            self.array_to_bytes.encoded_representation(shape)?
+        } else {
+            let array_representations = self.get_array_representations(shape)?;
+            self.array_to_bytes
+                .encoded_representation(&array_representations.last().unwrap().0)?
+        };
+        for codec in &self.bytes_to_bytes {
+            bytes_representation = codec.encoded_representation(&bytes_representation);
+        }
+        Ok(bytes_representation)
     }
 
     fn encode<'a>(
@@ -792,10 +805,6 @@ impl ArrayToBytesCodecTraits for CodecChainBound {
         self.decode_from(0, &array_representations, bytes, options, resources)
     }
 
-    fn as_direct_decoder(&self) -> Option<&dyn crate::ArrayToBytesCodecDirectDecodeTraits> {
-        Some(self)
-    }
-
     fn compact<'a>(
         &self,
         bytes: CowBytes<'a>,
@@ -833,6 +842,14 @@ impl ArrayToBytesCodecTraits for CodecChainBound {
         } else {
             Ok(None)
         }
+    }
+
+    fn as_direct_decoder(&self) -> Option<&dyn crate::ArrayToBytesCodecDirectDecodeTraits> {
+        Some(self)
+    }
+
+    fn as_subchunking(&self) -> Option<&dyn ArrayToBytesCodecSubchunkingTraits> {
+        self.array_to_bytes.as_subchunking().map(|_| self as _)
     }
 
     async fn async_partial_decoder(
@@ -991,22 +1008,6 @@ impl ArrayToBytesCodecTraits for CodecChainBound {
         }
 
         Ok(input_output_handle)
-    }
-    fn encoded_representation(
-        &self,
-        shape: &[NonZeroU64],
-    ) -> Result<BytesRepresentation, CodecError> {
-        let mut bytes_representation = if self.array_to_array.is_empty() {
-            self.array_to_bytes.encoded_representation(shape)?
-        } else {
-            let array_representations = self.get_array_representations(shape)?;
-            self.array_to_bytes
-                .encoded_representation(&array_representations.last().unwrap().0)?
-        };
-        for codec in &self.bytes_to_bytes {
-            bytes_representation = codec.encoded_representation(&bytes_representation);
-        }
-        Ok(bytes_representation)
     }
 }
 

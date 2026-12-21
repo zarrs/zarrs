@@ -225,11 +225,6 @@ impl SyncBytesPartialDecoderTraits for Mutex<Option<Vec<u8>>> {
 }
 
 impl SyncBytesPartialEncoderTraits for Mutex<Option<Vec<u8>>> {
-    fn erase(&self) -> Result<(), CodecError> {
-        *self.lock().unwrap() = None;
-        Ok(())
-    }
-
     fn encode(
         &self,
         bytes: CowBytes<'_>,
@@ -257,6 +252,11 @@ impl SyncBytesPartialEncoderTraits for Mutex<Option<Vec<u8>>> {
             output[offset..offset + value.len()].copy_from_slice(&value);
         }
         *v = Some(output);
+        Ok(())
+    }
+
+    fn erase(&self) -> Result<(), CodecError> {
+        *self.lock().unwrap() = None;
         Ok(())
     }
 
@@ -302,10 +302,6 @@ impl<TStorage: SyncReadableStorageTraits + 'static> SyncBytesPartialDecoderTrait
 impl<Tstorage: SyncReadableWritableStorageTraits + 'static> SyncBytesPartialEncoderTraits
     for (Tstorage, StoreKey)
 {
-    fn erase(&self) -> Result<(), CodecError> {
-        Ok(self.0.erase(&self.1)?)
-    }
-
     fn encode(
         &self,
         bytes: CowBytes<'_>,
@@ -325,6 +321,10 @@ impl<Tstorage: SyncReadableWritableStorageTraits + 'static> SyncBytesPartialEnco
             .into_iter()
             .map(|(offset, bytes)| (offset, bytes.into_static()));
         Ok(self.0.set_partial_many(&self.1, Box::new(offset_values))?)
+    }
+
+    fn erase(&self) -> Result<(), CodecError> {
+        Ok(self.0.erase(&self.1)?)
     }
 
     fn supports_partial_encode(&self) -> bool {
