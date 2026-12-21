@@ -645,6 +645,24 @@ fn read_range(
 }
 
 impl SyncReadableStorageTraits for SyncFilesystemStore {
+    fn get_partial(
+        &self,
+        key: &StoreKey,
+        byte_range: ByteRange,
+    ) -> Result<MaybeBytes, StorageError> {
+        #[cfg(target_os = "linux")]
+        if self.inner.options.direct_io {
+            return self
+                .get_partial_many_direct_io(key, Box::new([byte_range].into_iter()))?
+                .map(|mut bytes| bytes.next().expect("one byte range"))
+                .transpose();
+        }
+        let Some(handle) = self.open_or_cached(key)? else {
+            return Ok(None);
+        };
+        read_range(&handle.file, handle.size, byte_range).map(Some)
+    }
+
     fn get_partial_many<'a>(
         &'a self,
         key: &StoreKey,
@@ -667,24 +685,6 @@ impl SyncReadableStorageTraits for SyncFilesystemStore {
             .collect::<Vec<_>>();
 
         Ok(Some(Box::new(out.into_iter())))
-    }
-
-    fn get_partial(
-        &self,
-        key: &StoreKey,
-        byte_range: ByteRange,
-    ) -> Result<MaybeBytes, StorageError> {
-        #[cfg(target_os = "linux")]
-        if self.inner.options.direct_io {
-            return self
-                .get_partial_many_direct_io(key, Box::new([byte_range].into_iter()))?
-                .map(|mut bytes| bytes.next().expect("one byte range"))
-                .transpose();
-        }
-        let Some(handle) = self.open_or_cached(key)? else {
-            return Ok(None);
-        };
-        read_range(&handle.file, handle.size, byte_range).map(Some)
     }
 
     fn size_key(&self, key: &StoreKey) -> Result<Option<u64>, StorageError> {
@@ -733,12 +733,12 @@ impl SyncWritableStorageTraits for SyncFilesystemStore {
         )?)
     }
 
-    fn supports_set_partial(&self) -> bool {
-        true
-    }
-
     fn flush(&self) -> Result<(), StorageError> {
         Ok(self.inner.flush.flush()?)
+    }
+
+    fn supports_set_partial(&self) -> bool {
+        true
     }
 }
 
