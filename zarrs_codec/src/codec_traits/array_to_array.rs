@@ -50,6 +50,33 @@ pub trait ArrayToArrayCodecGeometryTraits: ArrayCodecTraits {
     /// Returns a [`CodecError`] if the `decoded_shape` is not supported by this codec.
     fn encoded_shape(&self, decoded_shape: &[NonZeroU64]) -> Result<ChunkShape, CodecError>;
 
+    /// Map element `decoded_element_indices` in a decoded chunk of `decoded_shape` to their indices in the encoded chunk.
+    ///
+    /// Returns [`None`] if the codec does not map individual elements (e.g. `numcodecs.packbits`).
+    /// Implementations can use [`validate_chunk_element_indices`] to bounds-check `decoded_element_indices`.
+    ///
+    /// # Errors
+    /// Returns a [`CodecError`] if `decoded_shape` is invalid or `decoded_element_indices` are out of bounds of `decoded_shape`.
+    fn encoded_element_indices(
+        &self,
+        decoded_shape: &[NonZeroU64],
+        decoded_element_indices: &[u64],
+    ) -> Result<Option<ArrayIndices>, CodecError>;
+
+    /// Map `decoded_subset` of a decoded chunk of `decoded_shape` to the subset of the encoded chunk containing the exact same elements.
+    ///
+    /// Returns [`None`] if the elements of `decoded_subset` do not form an axis-aligned rectangular
+    /// subset in the encoded chunk, or if the codec does not map individual elements.
+    /// Implementations can use [`validate_chunk_subset`] to validate `decoded_subset`.
+    ///
+    /// # Errors
+    /// Returns a [`CodecError`] if `decoded_shape` is invalid or `decoded_subset` is empty or out of bounds of `decoded_shape`.
+    fn encoded_subset(
+        &self,
+        decoded_shape: &[NonZeroU64],
+        decoded_subset: &ArraySubset,
+    ) -> Result<Option<ArraySubset>, CodecError>;
+
     /// Map a chunk grid from the decoded representation to the encoded representation.
     ///
     /// [`ChunkGridEncoded::ChunkLocal`] indicates that the codec can
@@ -107,32 +134,6 @@ pub trait ArrayToArrayCodecGeometryTraits: ArrayCodecTraits {
             })
             .collect()
     }
-
-    /// Map element `decoded_element_indices` in a decoded chunk of `decoded_shape` to their indices in the encoded chunk.
-    ///
-    /// Returns [`None`] if the codec does not map individual elements (e.g. `numcodecs.packbits`).
-    /// Implementations can use [`validate_chunk_element_indices`] to bounds-check `decoded_element_indices`.
-    ///
-    /// # Errors
-    /// Returns a [`CodecError`] if `decoded_shape` is invalid or `decoded_element_indices` are out of bounds of `decoded_shape`.
-    fn encoded_element_indices(
-        &self,
-        decoded_shape: &[NonZeroU64],
-        decoded_element_indices: &[u64],
-    ) -> Result<Option<ArrayIndices>, CodecError>;
-    /// Map `decoded_subset` of a decoded chunk of `decoded_shape` to the subset of the encoded chunk containing the exact same elements.
-    ///
-    /// Returns [`None`] if the elements of `decoded_subset` do not form an axis-aligned rectangular
-    /// subset in the encoded chunk, or if the codec does not map individual elements.
-    /// Implementations can use [`validate_chunk_subset`] to validate `decoded_subset`.
-    ///
-    /// # Errors
-    /// Returns a [`CodecError`] if `decoded_shape` is invalid or `decoded_subset` is empty or out of bounds of `decoded_shape`.
-    fn encoded_subset(
-        &self,
-        decoded_shape: &[NonZeroU64],
-        decoded_subset: &ArraySubset,
-    ) -> Result<Option<ArraySubset>, CodecError>;
 }
 
 /// Check that `element_indices` are in bounds of a chunk of `shape`.
@@ -342,28 +343,6 @@ pub trait ArrayToArrayCodecTraits: ArrayToArrayCodecGeometryTraits + core::fmt::
         )))
     }
 
-    /// Initialise a partial encoder.
-    ///
-    /// # Errors
-    /// Returns a [`CodecError`] if initialisation fails.
-    fn partial_encoder(
-        self: Arc<Self>,
-        input_output_handle: SyncArrayPartialEncoder,
-        shape: &[NonZeroU64],
-        options: &CodecOptions,
-        resources: &Resources,
-    ) -> Result<SyncArrayPartialEncoder, CodecError> {
-        _ = options;
-        _ = resources;
-        Ok(Arc::new(ArrayToArrayCodecPartialDefault::new(
-            input_output_handle,
-            shape.to_vec(),
-            self.data_type().clone(),
-            self.fill_value().cloned(),
-            self.into_dyn(),
-        )))
-    }
-
     #[cfg(feature = "async")]
     /// Initialise an asynchronous partial decoder.
     ///
@@ -380,6 +359,28 @@ pub trait ArrayToArrayCodecTraits: ArrayToArrayCodecGeometryTraits + core::fmt::
         _ = resources;
         Ok(Arc::new(ArrayToArrayCodecPartialDefault::new(
             input_handle,
+            shape.to_vec(),
+            self.data_type().clone(),
+            self.fill_value().cloned(),
+            self.into_dyn(),
+        )))
+    }
+
+    /// Initialise a partial encoder.
+    ///
+    /// # Errors
+    /// Returns a [`CodecError`] if initialisation fails.
+    fn partial_encoder(
+        self: Arc<Self>,
+        input_output_handle: SyncArrayPartialEncoder,
+        shape: &[NonZeroU64],
+        options: &CodecOptions,
+        resources: &Resources,
+    ) -> Result<SyncArrayPartialEncoder, CodecError> {
+        _ = options;
+        _ = resources;
+        Ok(Arc::new(ArrayToArrayCodecPartialDefault::new(
+            input_output_handle,
             shape.to_vec(),
             self.data_type().clone(),
             self.fill_value().cloned(),
