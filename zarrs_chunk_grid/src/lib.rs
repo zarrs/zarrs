@@ -284,6 +284,18 @@ pub unsafe trait ChunkGridTraits:
         dimension: usize,
     ) -> Result<Vec<NonZeroU64>, IncompatibleDimensionError>;
 
+    /// The origin of the chunk at `chunk_indices`.
+    ///
+    /// Returns [`None`] if the chunk at `chunk_indices` is fully out of bounds (its origin would fall entirely past the array extent in at least one dimension).
+    /// Partially out-of-bounds edge chunks that still overlap the array return [`Some`].
+    ///
+    /// # Errors
+    /// Returns [`IncompatibleDimensionalityError`] if the length of `chunk_indices` do not match the dimensionality of the chunk grid.
+    fn chunk_origin(
+        &self,
+        chunk_indices: &[u64],
+    ) -> Result<Option<ArrayIndices>, IncompatibleDimensionalityError>;
+
     /// The shape of the chunk at `chunk_indices`.
     ///
     /// Returns [`None`] if the chunk at `chunk_indices` is out of bounds (fully past the array extent).
@@ -305,18 +317,6 @@ pub unsafe trait ChunkGridTraits:
         &self,
         chunk_indices: &[u64],
     ) -> Result<Option<ArrayShape>, IncompatibleDimensionalityError>;
-
-    /// The origin of the chunk at `chunk_indices`.
-    ///
-    /// Returns [`None`] if the chunk at `chunk_indices` is fully out of bounds (its origin would fall entirely past the array extent in at least one dimension).
-    /// Partially out-of-bounds edge chunks that still overlap the array return [`Some`].
-    ///
-    /// # Errors
-    /// Returns [`IncompatibleDimensionalityError`] if the length of `chunk_indices` do not match the dimensionality of the chunk grid.
-    fn chunk_origin(
-        &self,
-        chunk_indices: &[u64],
-    ) -> Result<Option<ArrayIndices>, IncompatibleDimensionalityError>;
 
     /// Return the [`ArraySubset`] of the chunk at `chunk_indices`.
     ///
@@ -394,26 +394,6 @@ pub unsafe trait ChunkGridTraits:
         array_indices: &[u64],
     ) -> Result<Option<ArrayIndices>, IncompatibleDimensionalityError>;
 
-    /// Check if array indices are in-bounds.
-    ///
-    /// Ensures array indices are within the array shape.
-    #[must_use]
-    fn array_indices_inbounds(&self, array_indices: &[u64]) -> bool {
-        array_indices.len() == self.dimensionality()
-            && std::iter::zip(array_indices, self.array_shape())
-                .all(|(&index, &shape)| index < shape)
-    }
-
-    /// Check if chunk indices are in-bounds.
-    ///
-    /// Ensures chunk grid indices are within the chunk grid shape.
-    #[must_use]
-    fn chunk_indices_inbounds(&self, chunk_indices: &[u64]) -> bool {
-        chunk_indices.len() == self.dimensionality()
-            && std::iter::zip(chunk_indices, self.grid_shape())
-                .all(|(&index, &shape)| index < shape)
-    }
-
     /// Return an array subset indicating the chunks intersecting the given `region`.
     ///
     /// Returns [`None`] if the intersecting chunks cannot be determined.
@@ -442,6 +422,26 @@ pub unsafe trait ChunkGridTraits:
             }
             None => Ok(Some(ArraySubset::new_empty(self.dimensionality()))),
         }
+    }
+
+    /// Check if array indices are in-bounds.
+    ///
+    /// Ensures array indices are within the array shape.
+    #[must_use]
+    fn array_indices_inbounds(&self, array_indices: &[u64]) -> bool {
+        array_indices.len() == self.dimensionality()
+            && std::iter::zip(array_indices, self.array_shape())
+                .all(|(&index, &shape)| index < shape)
+    }
+
+    /// Check if chunk indices are in-bounds.
+    ///
+    /// Ensures chunk grid indices are within the chunk grid shape.
+    #[must_use]
+    fn chunk_indices_inbounds(&self, chunk_indices: &[u64]) -> bool {
+        chunk_indices.len() == self.dimensionality()
+            && std::iter::zip(chunk_indices, self.grid_shape())
+                .all(|(&index, &shape)| index < shape)
     }
 
     /// Return a serial iterator over the chunk indices of the chunk grid.

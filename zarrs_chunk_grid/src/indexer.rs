@@ -150,6 +150,36 @@ pub trait Indexer: MaybeSend + MaybeSync {
     #[must_use]
     fn output_shape(&self) -> Vec<u64>;
 
+    /// Validate the indexer against an array with `array_shape`.
+    ///
+    /// An indexer is in-bounds if every index it references is within `array_shape`.
+    /// An empty indexer references no indices, so it is in-bounds of any `array_shape` with a
+    /// matching dimensionality.
+    ///
+    /// # Errors
+    /// Returns [`IndexerError`] if the `array_shape` has an incompatible dimensionality or does not encapsulate the indices, or if the length of the indexer exceeds [`u64::MAX`].
+    fn validate(&self, array_shape: &[u64]) -> Result<(), IndexerError>;
+
+    /// Return the indexer as an [`ArraySubsetTraits`].
+    ///
+    /// Returns [`None`] if the indexer does not represent a contiguous array subset.
+    fn as_array_subset(&self) -> Option<&dyn ArraySubsetTraits> {
+        None
+    }
+
+    /// Returns true if the indexer references every element of an array with `array_shape` exactly once, in C order.
+    ///
+    /// The indexer is then equivalent to the whole array, so callers may use bytes for the indexer as the bytes of the whole array.
+    /// An indexer that references every element in another order (e.g. a permutation) must return false.
+    ///
+    /// The default implementation only recognises indexers that represent an array subset (see [`Indexer::as_array_subset`]), and is otherwise false.
+    /// A false result is conservative: callers may still assume that some elements are not referenced.
+    #[must_use]
+    fn covers_array(&self, array_shape: &[u64]) -> bool {
+        self.as_array_subset()
+            .is_some_and(|subset| subset.is_whole(array_shape))
+    }
+
     /// Returns an iterator over the indices of elements.
     fn iter_indices(&self) -> Box<dyn IndexerIterator<Item = ArrayIndices>>;
 
@@ -188,36 +218,6 @@ pub trait Indexer: MaybeSend + MaybeSync {
             },
         );
         Ok(Box::new(byte_ranges))
-    }
-
-    /// Validate the indexer against an array with `array_shape`.
-    ///
-    /// An indexer is in-bounds if every index it references is within `array_shape`.
-    /// An empty indexer references no indices, so it is in-bounds of any `array_shape` with a
-    /// matching dimensionality.
-    ///
-    /// # Errors
-    /// Returns [`IndexerError`] if the `array_shape` has an incompatible dimensionality or does not encapsulate the indices, or if the length of the indexer exceeds [`u64::MAX`].
-    fn validate(&self, array_shape: &[u64]) -> Result<(), IndexerError>;
-
-    /// Return the indexer as an [`ArraySubsetTraits`].
-    ///
-    /// Returns [`None`] if the indexer does not represent a contiguous array subset.
-    fn as_array_subset(&self) -> Option<&dyn ArraySubsetTraits> {
-        None
-    }
-
-    /// Returns true if the indexer references every element of an array with `array_shape` exactly once, in C order.
-    ///
-    /// The indexer is then equivalent to the whole array, so callers may use bytes for the indexer as the bytes of the whole array.
-    /// An indexer that references every element in another order (e.g. a permutation) must return false.
-    ///
-    /// The default implementation only recognises indexers that represent an array subset (see [`Indexer::as_array_subset`]), and is otherwise false.
-    /// A false result is conservative: callers may still assume that some elements are not referenced.
-    #[must_use]
-    fn covers_array(&self, array_shape: &[u64]) -> bool {
-        self.as_array_subset()
-            .is_some_and(|subset| subset.is_whole(array_shape))
     }
 }
 
