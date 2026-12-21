@@ -10,19 +10,6 @@ pub struct BytesCodecEndiannessMissingError;
 
 /// Traits for a data type supporting the `bytes` codec.
 pub trait BytesDataTypeTraits: std::fmt::Debug {
-    /// Returns whether decoding with `endianness` is the identity on the encoded bytes.
-    ///
-    /// An implementation returning `true` guarantees that, for every valid input, the decoded
-    /// bytes are the encoded bytes unchanged (i.e. already in native in-memory byte order), with
-    /// no validation or transformation of values.
-    /// The `bytes` codec may then skip [`decode`](Self::decode) and use its input directly.
-    ///
-    /// The default implementation is conservative and returns `false`.
-    #[allow(unused_variables)]
-    fn is_decode_passthrough(&self, endianness: Option<Endianness>) -> bool {
-        false
-    }
-
     /// Encode the bytes of a fixed-size data type to a specified endianness for the `bytes` codec.
     ///
     /// Returns the input bytes unmodified for fixed-size data where endianness is not applicable
@@ -67,6 +54,19 @@ pub trait BytesDataTypeTraits: std::fmt::Debug {
         endianness: Option<Endianness>,
     ) -> Option<Result<(), BytesCodecEndiannessMissingError>> {
         None
+    }
+
+    /// Returns whether decoding with `endianness` is the identity on the encoded bytes.
+    ///
+    /// An implementation returning `true` guarantees that, for every valid input, the decoded
+    /// bytes are the encoded bytes unchanged (i.e. already in native in-memory byte order), with
+    /// no validation or transformation of values.
+    /// The `bytes` codec may then skip [`decode`](Self::decode) and use its input directly.
+    ///
+    /// The default implementation is conservative and returns `false`.
+    #[allow(unused_variables)]
+    fn is_decode_passthrough(&self, endianness: Option<Endianness>) -> bool {
+        false
     }
 }
 
