@@ -66,6 +66,19 @@ pub trait AsyncArrayWriteOps: ArrayOps {
         resources: &Resources,
     ) -> Result<(), ArrayError>;
 
+    /// Store `encoded_chunk_bytes` at `chunk_indices`.
+    ///
+    /// # Safety
+    /// The responsibility is on the caller to ensure the chunk is encoded correctly.
+    ///
+    /// # Errors
+    /// Returns [`StorageError`] if there is an underlying store error.
+    async unsafe fn async_store_encoded_chunk(
+        &self,
+        chunk_indices: &[u64],
+        encoded_chunk_bytes: CowBytes<'_>,
+    ) -> Result<(), ArrayError>;
+
     /// Erase the chunk at `chunk_indices`.
     ///
     /// Succeeds if the chunk does not exist.
@@ -82,18 +95,5 @@ pub trait AsyncArrayWriteOps: ArrayOps {
         &self,
         chunks: &dyn Indexer,
         resources: &Resources,
-    ) -> Result<(), ArrayError>;
-
-    /// Store `encoded_chunk_bytes` at `chunk_indices`.
-    ///
-    /// # Safety
-    /// The responsibility is on the caller to ensure the chunk is encoded correctly.
-    ///
-    /// # Errors
-    /// Returns [`StorageError`] if there is an underlying store error.
-    async unsafe fn async_store_encoded_chunk(
-        &self,
-        chunk_indices: &[u64],
-        encoded_chunk_bytes: CowBytes<'_>,
     ) -> Result<(), ArrayError>;
 }

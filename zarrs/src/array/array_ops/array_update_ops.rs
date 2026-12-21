@@ -81,10 +81,6 @@ pub trait AsyncArrayUpdateOps: AsyncArrayReadOps + AsyncArrayWriteOps {
         resources: &Resources,
     ) -> Result<bool, ArrayError>;
 
-    /// Return a read-only instantiation of the array.
-    #[sync_name(readable)]
-    fn async_readable(&self) -> Array<dyn AsyncReadableStorageTraits>;
-
     /// Initialises a partial encoder for the chunk at `chunk_indices`.
     ///
     /// Only one partial encoder should be created for a chunk at a time because:
@@ -100,4 +96,8 @@ pub trait AsyncArrayUpdateOps: AsyncArrayReadOps + AsyncArrayWriteOps {
         chunk_indices: &[u64],
         resources: &Resources,
     ) -> Result<AsyncArrayPartialEncoder, ArrayError>;
+
+    /// Return a read-only instantiation of the array.
+    #[sync_name(readable)]
+    fn async_readable(&self) -> Array<dyn AsyncReadableStorageTraits>;
 }

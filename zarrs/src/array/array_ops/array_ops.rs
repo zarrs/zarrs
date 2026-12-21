@@ -34,6 +34,41 @@ pub trait ArrayOps {
     /// Get the array dimensionality.
     fn dimensionality(&self) -> usize;
 
+    /// Get the dimension names.
+    ///
+    /// Dimension names are part of Zarr V3 array metadata (`dimension_names`).
+    /// Zarr V2 has no dimension names, so this is `None` for a Zarr V2 array unless set with [`ArrayMutOps::set_dimension_names`].
+    /// Names set on a Zarr V2 array are not persisted: they are only serialised if the array is migrated to Zarr V3 (with [`Array::to_v3`] or [`MetadataConvertVersion::V3`](crate::config::MetadataConvertVersion::V3)).
+    ///
+    /// # Zarr V2 conventions
+    /// Some conventions store Zarr V2 dimension names in attributes.
+    /// `zarrs` does not interpret them.
+    /// - [`xarray`](https://docs.xarray.dev/en/stable/internals/zarr-encoding-spec.html): the `_ARRAY_DIMENSIONS` array attribute is a list of names, one per dimension.
+    /// - [OME-NGFF/OME-Zarr](https://ngff.openmicroscopy.org/) images describe axes in the `multiscales` attribute of the image group rather than on each array:
+    ///   - 0.1 and 0.2: image arrays are 5D with the order `t`, `c`, `z`, `y`, `x`.
+    ///   - 0.3: `axes` is a list of names from `t`, `c`, `z`, `y`, `x`, also repeated in the group's `_ARRAY_DIMENSIONS` attribute.
+    ///   - 0.4: `axes` is a list of objects, each with a `name`.
+    ///   - 0.5 (Zarr V3) requires each array's `dimension_names` to match the `axes` names.
+    ///
+    /// To migrate a Zarr V2 array that follows the `xarray` convention to Zarr V3, move `_ARRAY_DIMENSIONS` into the dimension names.
+    /// This matches what `xarray` writes for Zarr V3 arrays.
+    /// ```rust,no_run
+    /// # use std::sync::Arc;
+    /// # use zarrs::array::{Array, ArrayMutOps};
+    /// # let store = Arc::new(zarrs::storage::store::MemoryStore::new());
+    /// let mut array = Array::open(store, "/temperature")?.to_v3()?;
+    /// if let Some(names) = array.attributes_mut().remove("_ARRAY_DIMENSIONS") {
+    ///     let names: Vec<Option<String>> = serde_json::from_value(names)?;
+    ///     array.set_dimension_names(Some(names))?;
+    /// }
+    /// array.store_metadata()?;
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    fn dimension_names(&self) -> &Option<Vec<DimensionName>>;
+
+    /// Get the attributes.
+    fn attributes(&self) -> &serde_json::Map<String, serde_json::Value>;
+
     /// Get the codecs.
     fn codecs(&self) -> Arc<CodecChain>;
 
@@ -48,6 +83,20 @@ pub trait ArrayOps {
 
     /// Get the storage transformers.
     fn storage_transformers(&self) -> &StorageTransformerChain;
+
+    /// Return the underlying array metadata.
+    fn metadata(&self) -> &ArrayMetadata;
+
+    /// Return the array metadata in the form that [`Array::store_metadata`] writes.
+    ///
+    /// Unlike [`metadata`](ArrayOps::metadata), which borrows the metadata as it was stored or
+    /// constructed, this applies [`metadata_options`](ArrayOps::metadata_options): it may inject
+    /// `zarrs` provenance attributes, convert between Zarr versions, and rewrite aliased
+    /// extension names.
+    fn metadata_opt(&self) -> ArrayMetadata;
+
+    /// Create an array builder matching the parameters of this array.
+    fn builder(&self) -> ArrayBuilder;
 
     /// Get the codec options used by the array operations.
     ///
@@ -84,12 +133,6 @@ pub trait ArrayOps {
     /// [`ArrayMutOps::set_element_order`] where the array is owned.
     fn element_order(&self) -> ElementOrder;
 
-    /// Return this array configured to decode into and encode from elements in `element_order`.
-    #[must_use]
-    fn with_element_order(&self, element_order: ElementOrder) -> Self
-    where
-        Self: Sized;
-
     /// Return this array configured to use `codec_options` for its operations.
     ///
     /// Prefer deriving once and reusing the result over deriving per operation.
@@ -110,54 +153,11 @@ pub trait ArrayOps {
     where
         Self: Sized;
 
-    /// Get the dimension names.
-    ///
-    /// Dimension names are part of Zarr V3 array metadata (`dimension_names`).
-    /// Zarr V2 has no dimension names, so this is `None` for a Zarr V2 array unless set with [`ArrayMutOps::set_dimension_names`].
-    /// Names set on a Zarr V2 array are not persisted: they are only serialised if the array is migrated to Zarr V3 (with [`Array::to_v3`] or [`MetadataConvertVersion::V3`](crate::config::MetadataConvertVersion::V3)).
-    ///
-    /// # Zarr V2 conventions
-    /// Some conventions store Zarr V2 dimension names in attributes.
-    /// `zarrs` does not interpret them.
-    /// - [`xarray`](https://docs.xarray.dev/en/stable/internals/zarr-encoding-spec.html): the `_ARRAY_DIMENSIONS` array attribute is a list of names, one per dimension.
-    /// - [OME-NGFF/OME-Zarr](https://ngff.openmicroscopy.org/) images describe axes in the `multiscales` attribute of the image group rather than on each array:
-    ///   - 0.1 and 0.2: image arrays are 5D with the order `t`, `c`, `z`, `y`, `x`.
-    ///   - 0.3: `axes` is a list of names from `t`, `c`, `z`, `y`, `x`, also repeated in the group's `_ARRAY_DIMENSIONS` attribute.
-    ///   - 0.4: `axes` is a list of objects, each with a `name`.
-    ///   - 0.5 (Zarr V3) requires each array's `dimension_names` to match the `axes` names.
-    ///
-    /// To migrate a Zarr V2 array that follows the `xarray` convention to Zarr V3, move `_ARRAY_DIMENSIONS` into the dimension names.
-    /// This matches what `xarray` writes for Zarr V3 arrays.
-    /// ```rust,no_run
-    /// # use std::sync::Arc;
-    /// # use zarrs::array::{Array, ArrayMutOps};
-    /// # let store = Arc::new(zarrs::storage::store::MemoryStore::new());
-    /// let mut array = Array::open(store, "/temperature")?.to_v3()?;
-    /// if let Some(names) = array.attributes_mut().remove("_ARRAY_DIMENSIONS") {
-    ///     let names: Vec<Option<String>> = serde_json::from_value(names)?;
-    ///     array.set_dimension_names(Some(names))?;
-    /// }
-    /// array.store_metadata()?;
-    /// # Ok::<(), Box<dyn std::error::Error>>(())
-    /// ```
-    fn dimension_names(&self) -> &Option<Vec<DimensionName>>;
-
-    /// Get the attributes.
-    fn attributes(&self) -> &serde_json::Map<String, serde_json::Value>;
-
-    /// Return the underlying array metadata.
-    fn metadata(&self) -> &ArrayMetadata;
-
-    /// Return the array metadata in the form that [`Array::store_metadata`] writes.
-    ///
-    /// Unlike [`metadata`](ArrayOps::metadata), which borrows the metadata as it was stored or
-    /// constructed, this applies [`metadata_options`](ArrayOps::metadata_options): it may inject
-    /// `zarrs` provenance attributes, convert between Zarr versions, and rewrite aliased
-    /// extension names.
-    fn metadata_opt(&self) -> ArrayMetadata;
-
-    /// Create an array builder matching the parameters of this array.
-    fn builder(&self) -> ArrayBuilder;
+    /// Return this array configured to decode into and encode from elements in `element_order`.
+    #[must_use]
+    fn with_element_order(&self, element_order: ElementOrder) -> Self
+    where
+        Self: Sized;
 
     /// Return the shape of the chunk grid (i.e., the number of chunks).
     fn chunk_grid_shape(&self) -> &[u64];
@@ -247,9 +247,6 @@ pub trait ArrayOps {
     #[allow(clippy::missing_errors_doc)]
     fn chunk_shape(&self, chunk_indices: &[u64]) -> Result<ChunkShape, ArrayError>;
 
-    /// Return an array subset that spans the entire array.
-    fn subset_all(&self) -> ArraySubset;
-
     /// Return the shape of the chunk at `chunk_indices` as `usize` values.
     ///
     /// # Errors
@@ -259,6 +256,9 @@ pub trait ArrayOps {
     /// Panics if any component of the chunk shape exceeds [`usize::MAX`].
     #[allow(clippy::missing_errors_doc)]
     fn chunk_shape_usize(&self, chunk_indices: &[u64]) -> Result<Vec<usize>, ArrayError>;
+
+    /// Return an array subset that spans the entire array.
+    fn subset_all(&self) -> ArraySubset;
 
     /// Return the array subset of the chunk at `chunk_indices`.
     ///
