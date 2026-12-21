@@ -289,6 +289,31 @@ impl ArrayToBytesCodecTraits for PcodecCodecBound {
         self as Arc<dyn ArrayToBytesCodecTraits>
     }
 
+    fn encoded_representation(
+        &self,
+        shape: &[NonZeroU64],
+    ) -> Result<BytesRepresentation, CodecError> {
+        let num_elements = shape.num_elements_usize() * self.elements_per_element;
+
+        let size = match self.element_type {
+            PcodecElementType::U16 | PcodecElementType::I16 | PcodecElementType::F16 => {
+                file_size::<u16>(num_elements, &self.chunk_config.paging_spec)
+                    .map_err(|err| CodecError::from(err.to_string()))?
+            }
+            PcodecElementType::U32 | PcodecElementType::I32 | PcodecElementType::F32 => {
+                file_size::<u32>(num_elements, &self.chunk_config.paging_spec)
+                    .map_err(|err| CodecError::from(err.to_string()))?
+            }
+            PcodecElementType::U64 | PcodecElementType::I64 | PcodecElementType::F64 => {
+                file_size::<u64>(num_elements, &self.chunk_config.paging_spec)
+                    .map_err(|err| CodecError::from(err.to_string()))?
+            }
+        };
+        Ok(BytesRepresentation::BoundedSize(
+            u64::try_from(size).unwrap(),
+        ))
+    }
+
     fn encode<'a>(
         &self,
         bytes: ArrayBytes<'a>,
@@ -352,31 +377,6 @@ impl ArrayToBytesCodecTraits for PcodecCodecBound {
 
     fn as_direct_decoder(&self) -> Option<&dyn zarrs_codec::ArrayToBytesCodecDirectDecodeTraits> {
         Some(self)
-    }
-
-    fn encoded_representation(
-        &self,
-        shape: &[NonZeroU64],
-    ) -> Result<BytesRepresentation, CodecError> {
-        let num_elements = shape.num_elements_usize() * self.elements_per_element;
-
-        let size = match self.element_type {
-            PcodecElementType::U16 | PcodecElementType::I16 | PcodecElementType::F16 => {
-                file_size::<u16>(num_elements, &self.chunk_config.paging_spec)
-                    .map_err(|err| CodecError::from(err.to_string()))?
-            }
-            PcodecElementType::U32 | PcodecElementType::I32 | PcodecElementType::F32 => {
-                file_size::<u32>(num_elements, &self.chunk_config.paging_spec)
-                    .map_err(|err| CodecError::from(err.to_string()))?
-            }
-            PcodecElementType::U64 | PcodecElementType::I64 | PcodecElementType::F64 => {
-                file_size::<u64>(num_elements, &self.chunk_config.paging_spec)
-                    .map_err(|err| CodecError::from(err.to_string()))?
-            }
-        };
-        Ok(BytesRepresentation::BoundedSize(
-            u64::try_from(size).unwrap(),
-        ))
     }
 }
 

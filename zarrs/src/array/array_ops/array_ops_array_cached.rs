@@ -44,6 +44,16 @@ impl<TStorage: ?Sized, C: ?Sized> ArrayOps for ArrayCached<TStorage, C> {
     }
 
     #[allow(clippy::must_use_candidate)]
+    pub fn dimension_names(&self) -> &Option<Vec<DimensionName>> {
+        self.array().dimension_names()
+    }
+
+    #[allow(clippy::must_use_candidate)]
+    pub fn attributes(&self) -> &serde_json::Map<String, serde_json::Value> {
+        self.array().attributes()
+    }
+
+    #[allow(clippy::must_use_candidate)]
     pub fn codecs(&self) -> Arc<CodecChain> {
         self.array().codecs()
     }
@@ -66,6 +76,21 @@ impl<TStorage: ?Sized, C: ?Sized> ArrayOps for ArrayCached<TStorage, C> {
     #[allow(clippy::must_use_candidate)]
     pub fn storage_transformers(&self) -> &StorageTransformerChain {
         self.array().storage_transformers()
+    }
+
+    #[allow(clippy::must_use_candidate)]
+    pub fn metadata(&self) -> &ArrayMetadata {
+        self.array().metadata()
+    }
+
+    #[allow(clippy::must_use_candidate)]
+    pub fn metadata_opt(&self) -> ArrayMetadata {
+        self.array().metadata_opt()
+    }
+
+    #[allow(clippy::must_use_candidate)]
+    pub fn builder(&self) -> ArrayBuilder {
+        self.array().builder()
     }
 
     #[allow(clippy::must_use_candidate)]
@@ -94,13 +119,6 @@ impl<TStorage: ?Sized, C: ?Sized> ArrayOps for ArrayCached<TStorage, C> {
     }
 
     #[allow(clippy::must_use_candidate, clippy::return_self_not_must_use)]
-    pub fn with_element_order(&self, element_order: ElementOrder) -> Self {
-        self.map_array(|array| {
-            array.set_element_order(element_order);
-        })
-    }
-
-    #[allow(clippy::must_use_candidate, clippy::return_self_not_must_use)]
     pub fn with_codec_options(&self, codec_options: CodecOptions) -> Self {
         self.map_array(|array| {
             array.set_codec_options(codec_options);
@@ -124,29 +142,11 @@ impl<TStorage: ?Sized, C: ?Sized> ArrayOps for ArrayCached<TStorage, C> {
         })
     }
 
-    #[allow(clippy::must_use_candidate)]
-    pub fn dimension_names(&self) -> &Option<Vec<DimensionName>> {
-        self.array().dimension_names()
-    }
-
-    #[allow(clippy::must_use_candidate)]
-    pub fn attributes(&self) -> &serde_json::Map<String, serde_json::Value> {
-        self.array().attributes()
-    }
-
-    #[allow(clippy::must_use_candidate)]
-    pub fn metadata(&self) -> &ArrayMetadata {
-        self.array().metadata()
-    }
-
-    #[allow(clippy::must_use_candidate)]
-    pub fn metadata_opt(&self) -> ArrayMetadata {
-        self.array().metadata_opt()
-    }
-
-    #[allow(clippy::must_use_candidate)]
-    pub fn builder(&self) -> ArrayBuilder {
-        self.array().builder()
+    #[allow(clippy::must_use_candidate, clippy::return_self_not_must_use)]
+    pub fn with_element_order(&self, element_order: ElementOrder) -> Self {
+        self.map_array(|array| {
+            array.set_element_order(element_order);
+        })
     }
 
     #[allow(clippy::must_use_candidate)]
@@ -205,14 +205,14 @@ impl<TStorage: ?Sized, C: ?Sized> ArrayOps for ArrayCached<TStorage, C> {
         self.array().chunk_shape(chunk_indices)
     }
 
-    #[allow(clippy::must_use_candidate)]
-    pub fn subset_all(&self) -> ArraySubset {
-        self.array().subset_all()
-    }
-
     #[allow(clippy::missing_errors_doc)]
     pub fn chunk_shape_usize(&self, chunk_indices: &[u64]) -> Result<Vec<usize>, ArrayError> {
         self.array().chunk_shape_usize(chunk_indices)
+    }
+
+    #[allow(clippy::must_use_candidate)]
+    pub fn subset_all(&self) -> ArraySubset {
+        self.array().subset_all()
     }
 
     #[allow(clippy::missing_errors_doc)]

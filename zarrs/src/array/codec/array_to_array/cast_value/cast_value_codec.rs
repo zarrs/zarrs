@@ -317,17 +317,6 @@ impl ArrayToArrayCodecTraits for CastValueCodecBound {
         Ok(Arc::new(self.partial(input_handle)?))
     }
 
-    fn partial_encoder(
-        self: Arc<Self>,
-        input_output_handle: Arc<dyn SyncArrayPartialEncoderTraits>,
-        _shape: &[NonZeroU64],
-        _options: &CodecOptions,
-        _resources: &Resources,
-    ) -> Result<Arc<dyn SyncArrayPartialEncoderTraits>, CodecError> {
-        self.validate_partial_handle_data_type(input_output_handle.data_type())?;
-        Ok(Arc::new(self.partial(input_output_handle)?))
-    }
-
     #[cfg(feature = "async")]
     async fn async_partial_decoder(
         self: Arc<Self>,
@@ -338,6 +327,17 @@ impl ArrayToArrayCodecTraits for CastValueCodecBound {
     ) -> Result<Arc<dyn AsyncArrayPartialDecoderTraits>, CodecError> {
         self.validate_partial_handle_data_type(input_handle.data_type())?;
         Ok(Arc::new(self.partial(input_handle)?))
+    }
+
+    fn partial_encoder(
+        self: Arc<Self>,
+        input_output_handle: Arc<dyn SyncArrayPartialEncoderTraits>,
+        _shape: &[NonZeroU64],
+        _options: &CodecOptions,
+        _resources: &Resources,
+    ) -> Result<Arc<dyn SyncArrayPartialEncoderTraits>, CodecError> {
+        self.validate_partial_handle_data_type(input_output_handle.data_type())?;
+        Ok(Arc::new(self.partial(input_output_handle)?))
     }
 
     #[cfg(feature = "async")]
@@ -738,6 +738,10 @@ mod tests {
             DataType::Fixed(self)
         }
 
+        fn as_any(&self) -> &dyn Any {
+            self
+        }
+
         fn configuration(&self, _version: ZarrVersion) -> Configuration {
             Configuration::default()
         }
@@ -755,10 +759,6 @@ mod tests {
             _fill_value: &FillValue,
         ) -> Result<FillValueMetadata, DataTypeFillValueError> {
             Ok(FillValueMetadata::Null)
-        }
-
-        fn as_any(&self) -> &dyn Any {
-            self
         }
     }
 

@@ -169,6 +169,13 @@ impl ArrayToBytesCodecTraits for ZfpyCodecBound {
         self as Arc<dyn ArrayToBytesCodecTraits>
     }
 
+    fn encoded_representation(
+        &self,
+        shape: &[NonZeroU64],
+    ) -> Result<BytesRepresentation, CodecError> {
+        self.inner.encoded_representation(shape)
+    }
+
     fn encode<'a>(
         &self,
         bytes: ArrayBytes<'a>,
@@ -213,12 +220,5 @@ impl ArrayToBytesCodecTraits for ZfpyCodecBound {
             .clone()
             .async_partial_decoder(input_handle, shape, options, resources)
             .await
-    }
-
-    fn encoded_representation(
-        &self,
-        shape: &[NonZeroU64],
-    ) -> Result<BytesRepresentation, CodecError> {
-        self.inner.encoded_representation(shape)
     }
 }

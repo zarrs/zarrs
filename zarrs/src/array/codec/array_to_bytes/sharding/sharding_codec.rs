@@ -432,8 +432,30 @@ impl ArrayToBytesCodecTraits for ShardingCodecBound {
         self as Arc<dyn ArrayToBytesCodecTraits>
     }
 
-    fn as_subchunking(&self) -> Option<&dyn ArrayToBytesCodecSubchunkingTraits> {
-        Some(self)
+    fn encoded_representation(
+        &self,
+        shape: &[NonZeroU64],
+    ) -> Result<BytesRepresentation, CodecError> {
+        // Get the maximum size of encoded chunks
+        let chunk_bytes_representation = self.inner_codecs.encoded_representation(shape)?;
+
+        match chunk_bytes_representation {
+            BytesRepresentation::BoundedSize(size) | BytesRepresentation::FixedSize(size) => {
+                let chunks_per_shard =
+                    calculate_chunks_per_shard(shape, self.subchunk_shape.as_slice())?;
+                let index_encoded_size = compute_index_encoded_size(
+                    self.index_codecs.as_ref(),
+                    &sharding_index_shape(chunks_per_shard.as_slice()),
+                )?;
+                let shard_size = Self::encoded_shard_bounded_size(
+                    index_encoded_size,
+                    size,
+                    chunks_per_shard.as_slice(),
+                );
+                Ok(BytesRepresentation::BoundedSize(shard_size))
+            }
+            BytesRepresentation::UnboundedSize => Ok(BytesRepresentation::UnboundedSize),
+        }
     }
 
     fn encode<'a>(
@@ -609,6 +631,10 @@ impl ArrayToBytesCodecTraits for ShardingCodecBound {
         Some(self)
     }
 
+    fn as_subchunking(&self) -> Option<&dyn ArrayToBytesCodecSubchunkingTraits> {
+        Some(self)
+    }
+
     fn partial_decoder(
         self: Arc<Self>,
         input_handle: Arc<dyn SyncBytesPartialDecoderTraits>,
@@ -696,32 +722,6 @@ impl ArrayToBytesCodecTraits for ShardingCodecBound {
             )
             .await?,
         ))
-    }
-
-    fn encoded_representation(
-        &self,
-        shape: &[NonZeroU64],
-    ) -> Result<BytesRepresentation, CodecError> {
-        // Get the maximum size of encoded chunks
-        let chunk_bytes_representation = self.inner_codecs.encoded_representation(shape)?;
-
-        match chunk_bytes_representation {
-            BytesRepresentation::BoundedSize(size) | BytesRepresentation::FixedSize(size) => {
-                let chunks_per_shard =
-                    calculate_chunks_per_shard(shape, self.subchunk_shape.as_slice())?;
-                let index_encoded_size = compute_index_encoded_size(
-                    self.index_codecs.as_ref(),
-                    &sharding_index_shape(chunks_per_shard.as_slice()),
-                )?;
-                let shard_size = Self::encoded_shard_bounded_size(
-                    index_encoded_size,
-                    size,
-                    chunks_per_shard.as_slice(),
-                );
-                Ok(BytesRepresentation::BoundedSize(shard_size))
-            }
-            BytesRepresentation::UnboundedSize => Ok(BytesRepresentation::UnboundedSize),
-        }
     }
 }
 

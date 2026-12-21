@@ -249,12 +249,12 @@ impl<T: SyncWritableStorageTraits> SyncWritableStorageTraits for FailingWritesSt
         self.storage.erase_prefix(prefix)
     }
 
-    fn supports_set_partial(&self) -> bool {
-        self.storage.supports_set_partial()
-    }
-
     fn flush(&self) -> Result<(), StorageError> {
         self.storage.flush()
+    }
+
+    fn supports_set_partial(&self) -> bool {
+        self.storage.supports_set_partial()
     }
 }
 

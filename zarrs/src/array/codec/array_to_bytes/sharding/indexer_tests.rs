@@ -198,9 +198,6 @@ impl SyncArrayPartialDecoderTraits for CountingDecoder<dyn SyncArrayPartialDecod
     fn size_held(&self) -> usize {
         self.inner.size_held()
     }
-    fn supports_partial_decode(&self) -> bool {
-        self.inner.supports_partial_decode()
-    }
     fn partial_decode(
         &self,
         indexer: &dyn Indexer,
@@ -209,6 +206,9 @@ impl SyncArrayPartialDecoderTraits for CountingDecoder<dyn SyncArrayPartialDecod
     ) -> Result<ArrayBytes<'_>, CodecError> {
         self.counts.batch_sizes.lock().unwrap().push(indexer.len());
         self.inner.partial_decode(indexer, options, resources)
+    }
+    fn supports_partial_decode(&self) -> bool {
+        self.inner.supports_partial_decode()
     }
 }
 
@@ -224,9 +224,6 @@ impl AsyncArrayPartialDecoderTraits for CountingDecoder<dyn AsyncArrayPartialDec
     fn size_held(&self) -> usize {
         self.inner.size_held()
     }
-    fn supports_partial_decode(&self) -> bool {
-        self.inner.supports_partial_decode()
-    }
     async fn partial_decode<'a>(
         &'a self,
         indexer: &dyn Indexer,
@@ -241,6 +238,9 @@ impl AsyncArrayPartialDecoderTraits for CountingDecoder<dyn AsyncArrayPartialDec
         let result = self.inner.partial_decode(indexer, options, resources).await;
         self.counts.active.fetch_sub(1, Ordering::SeqCst);
         result
+    }
+    fn supports_partial_decode(&self) -> bool {
+        self.inner.supports_partial_decode()
     }
 }
 
@@ -633,12 +633,12 @@ fn group_indices_by_subchunk_rejects_invalid_custom_indexer_without_panicking() 
             2
         }
 
-        fn output_shape(&self) -> Vec<u64> {
-            vec![self.coords.len() as u64]
-        }
-
         fn len(&self) -> u64 {
             self.coords.len() as u64
+        }
+
+        fn output_shape(&self) -> Vec<u64> {
+            vec![self.coords.len() as u64]
         }
 
         fn validate(&self, _array_shape: &[u64]) -> Result<(), IndexerError> {

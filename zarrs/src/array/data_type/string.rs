@@ -14,12 +14,16 @@ zarrs_plugin::impl_extension_aliases!(StringDataType,
 impl zarrs_data_type::VariableDataTypeTraits for StringDataType {}
 
 impl zarrs_data_type::DataTypeTraits for StringDataType {
-    fn configuration(&self, _version: zarrs_plugin::ZarrVersion) -> zarrs_metadata::Configuration {
-        zarrs_metadata::Configuration::default()
-    }
-
     fn into_data_type(self: std::sync::Arc<Self>) -> zarrs_data_type::DataType {
         zarrs_data_type::DataType::Variable(self)
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn configuration(&self, _version: zarrs_plugin::ZarrVersion) -> zarrs_metadata::Configuration {
+        zarrs_metadata::Configuration::default()
     }
 
     fn fill_value(
@@ -49,10 +53,6 @@ impl zarrs_data_type::DataTypeTraits for StringDataType {
         let s = std::str::from_utf8(fill_value.as_ne_bytes())
             .map_err(|_| zarrs_data_type::DataTypeFillValueError)?;
         Ok(zarrs_metadata::FillValueMetadata::from(s))
-    }
-
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
     }
 
     fn compatible_element_types(&self) -> &'static [std::any::TypeId] {

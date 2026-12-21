@@ -371,6 +371,13 @@ impl ArrayToBytesCodecTraits for PackBitsCodecBound {
         self as Arc<dyn ArrayToBytesCodecTraits>
     }
 
+    fn encoded_representation(
+        &self,
+        shape: &[NonZeroU64],
+    ) -> Result<BytesRepresentation, CodecError> {
+        Ok(BytesRepresentation::FixedSize(self.encoded_size(shape)?))
+    }
+
     fn encode<'a>(
         &self,
         bytes: ArrayBytes<'a>,
@@ -466,13 +473,6 @@ impl ArrayToBytesCodecTraits for PackBitsCodecBound {
             shape.to_vec(),
             self,
         )))
-    }
-
-    fn encoded_representation(
-        &self,
-        shape: &[NonZeroU64],
-    ) -> Result<BytesRepresentation, CodecError> {
-        Ok(BytesRepresentation::FixedSize(self.encoded_size(shape)?))
     }
 }
 

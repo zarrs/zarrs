@@ -178,6 +178,13 @@ macro_rules! vlen_v2_codec {
                 self as Arc<dyn ArrayToBytesCodecTraits>
             }
 
+            fn encoded_representation(
+                &self,
+                shape: &[std::num::NonZeroU64],
+            ) -> Result<BytesRepresentation, CodecError> {
+                self.inner.encoded_representation(shape)
+            }
+
             fn encode<'a>(
                 &self,
                 bytes: ArrayBytes<'a>,
@@ -208,16 +215,6 @@ macro_rules! vlen_v2_codec {
                 self.inner.clone().partial_decoder(input_handle, shape, options, resources)
             }
 
-            fn partial_encoder(
-                self: Arc<Self>,
-                input_output_handle: Arc<dyn SyncBytesPartialEncoderTraits>,
-                shape: &[std::num::NonZeroU64],
-                options: &CodecOptions,
-                resources: &Resources,
-            ) -> Result<Arc<dyn SyncArrayPartialEncoderTraits>, CodecError> {
-                self.inner.clone().partial_encoder(input_output_handle, shape, options, resources)
-            }
-
             #[cfg(feature = "async")]
             async fn async_partial_decoder(
                 self: Arc<Self>,
@@ -232,11 +229,14 @@ macro_rules! vlen_v2_codec {
                     .await
             }
 
-            fn encoded_representation(
-                &self,
+            fn partial_encoder(
+                self: Arc<Self>,
+                input_output_handle: Arc<dyn SyncBytesPartialEncoderTraits>,
                 shape: &[std::num::NonZeroU64],
-            ) -> Result<BytesRepresentation, CodecError> {
-                self.inner.encoded_representation(shape)
+                options: &CodecOptions,
+                resources: &Resources,
+            ) -> Result<Arc<dyn SyncArrayPartialEncoderTraits>, CodecError> {
+                self.inner.clone().partial_encoder(input_output_handle, shape, options, resources)
             }
         }
         }

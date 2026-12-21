@@ -148,6 +148,33 @@ unsafe impl ChunkGridTraits for RegularBoundedChunkGrid {
         Ok(result)
     }
 
+    fn chunk_origin(
+        &self,
+        chunk_indices: &[u64],
+    ) -> Result<Option<ArrayIndices>, IncompatibleDimensionalityError> {
+        if chunk_indices.len() == self.dimensionality() {
+            let values = izip!(
+                chunk_indices,
+                self.chunk_shape.as_slice(),
+                &self.array_shape
+            )
+            .map(|(chunk_index, chunk_shape, &array_shape)| {
+                let start = chunk_index * chunk_shape.get();
+                if start < array_shape {
+                    Some(start)
+                } else {
+                    None
+                }
+            });
+            Ok(values.collect())
+        } else {
+            Err(IncompatibleDimensionalityError::new(
+                chunk_indices.len(),
+                self.dimensionality(),
+            ))
+        }
+    }
+
     fn chunk_shape(
         &self,
         chunk_indices: &[u64],
@@ -210,25 +237,26 @@ unsafe impl ChunkGridTraits for RegularBoundedChunkGrid {
         }
     }
 
-    fn chunk_origin(
+    fn subset(
         &self,
         chunk_indices: &[u64],
-    ) -> Result<Option<ArrayIndices>, IncompatibleDimensionalityError> {
+    ) -> Result<Option<ArraySubset>, IncompatibleDimensionalityError> {
         if chunk_indices.len() == self.dimensionality() {
-            let values = izip!(
-                chunk_indices,
+            let ranges = izip!(
                 self.chunk_shape.as_slice(),
-                &self.array_shape
+                &self.array_shape,
+                chunk_indices
             )
-            .map(|(chunk_index, chunk_shape, &array_shape)| {
-                let start = chunk_index * chunk_shape.get();
-                if start < array_shape {
-                    Some(start)
-                } else {
-                    None
-                }
+            .map(|(chunk_shape, &array_shape, chunk_indices)| {
+                let start = (chunk_indices * chunk_shape.get()).min(array_shape);
+                let end = (start + chunk_shape.get()).min(array_shape);
+                start..end
             });
-            Ok(values.collect())
+            if ranges.clone().any(|range| range.is_empty()) {
+                Ok(None)
+            } else {
+                Ok(Some(ArraySubset::from(ranges)))
+            }
         } else {
             Err(IncompatibleDimensionalityError::new(
                 chunk_indices.len(),
@@ -284,34 +312,6 @@ unsafe impl ChunkGridTraits for RegularBoundedChunkGrid {
         } else {
             Err(IncompatibleDimensionalityError::new(
                 array_indices.len(),
-                self.dimensionality(),
-            ))
-        }
-    }
-
-    fn subset(
-        &self,
-        chunk_indices: &[u64],
-    ) -> Result<Option<ArraySubset>, IncompatibleDimensionalityError> {
-        if chunk_indices.len() == self.dimensionality() {
-            let ranges = izip!(
-                self.chunk_shape.as_slice(),
-                &self.array_shape,
-                chunk_indices
-            )
-            .map(|(chunk_shape, &array_shape, chunk_indices)| {
-                let start = (chunk_indices * chunk_shape.get()).min(array_shape);
-                let end = (start + chunk_shape.get()).min(array_shape);
-                start..end
-            });
-            if ranges.clone().any(|range| range.is_empty()) {
-                Ok(None)
-            } else {
-                Ok(Some(ArraySubset::from(ranges)))
-            }
-        } else {
-            Err(IncompatibleDimensionalityError::new(
-                chunk_indices.len(),
                 self.dimensionality(),
             ))
         }

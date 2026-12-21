@@ -219,6 +219,23 @@ impl BytesToBytesCodecTraits for ZstdCodec {
         Ok(RecommendedConcurrency::new_maximum(1))
     }
 
+    fn encoded_representation(
+        &self,
+        decoded_representation: &BytesRepresentation,
+    ) -> BytesRepresentation {
+        decoded_representation
+            .size()
+            .map_or(BytesRepresentation::UnboundedSize, |size| {
+                // https://github.com/facebook/zstd/blob/dev/doc/zstd_compression_format.md
+                // TODO: Validate the window/block relationship
+                const HEADER_TRAILER_OVERHEAD: u64 = 4 + 14 + 4;
+                const MIN_WINDOW_SIZE: u64 = 1000; // 1KB
+                const BLOCK_OVERHEAD: u64 = 3;
+                let blocks_overhead = BLOCK_OVERHEAD * size.div_ceil(MIN_WINDOW_SIZE);
+                BytesRepresentation::BoundedSize(size + HEADER_TRAILER_OVERHEAD + blocks_overhead)
+            })
+    }
+
     fn encode<'a>(
         &self,
         decoded_value: CowBytes<'a>,
@@ -265,23 +282,6 @@ impl BytesToBytesCodecTraits for ZstdCodec {
 
     fn as_direct_decoder(&self) -> Option<&dyn BytesToBytesCodecDirectDecodeTraits> {
         Some(self)
-    }
-
-    fn encoded_representation(
-        &self,
-        decoded_representation: &BytesRepresentation,
-    ) -> BytesRepresentation {
-        decoded_representation
-            .size()
-            .map_or(BytesRepresentation::UnboundedSize, |size| {
-                // https://github.com/facebook/zstd/blob/dev/doc/zstd_compression_format.md
-                // TODO: Validate the window/block relationship
-                const HEADER_TRAILER_OVERHEAD: u64 = 4 + 14 + 4;
-                const MIN_WINDOW_SIZE: u64 = 1000; // 1KB
-                const BLOCK_OVERHEAD: u64 = 3;
-                let blocks_overhead = BLOCK_OVERHEAD * size.div_ceil(MIN_WINDOW_SIZE);
-                BytesRepresentation::BoundedSize(size + HEADER_TRAILER_OVERHEAD + blocks_overhead)
-            })
     }
 }
 

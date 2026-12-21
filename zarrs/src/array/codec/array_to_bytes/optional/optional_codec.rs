@@ -369,6 +369,34 @@ impl ArrayToBytesCodecTraits for OptionalCodecBound {
         self as Arc<dyn ArrayToBytesCodecTraits>
     }
 
+    fn encoded_representation(
+        &self,
+        shape: &[NonZeroU64],
+    ) -> Result<BytesRepresentation, CodecError> {
+        // Header: mask_len (u64) + data_len (u64) = 16 bytes
+        const HEADER_SIZE: u64 = 16;
+
+        // Compute mask representation: bool array with same shape
+        let mask_bytes_repr = self.mask_codecs.clone().encoded_representation(shape)?;
+
+        // Compute data representation: inner type array with same shape (worst case: all elements valid)
+        let data_bytes_repr = self.data_codecs.clone().encoded_representation(shape)?;
+
+        // Combine sizes: if either is unbounded, result is unbounded
+        match (mask_bytes_repr.size(), data_bytes_repr.size()) {
+            (Some(mask_size), Some(data_size)) => {
+                // Use checked arithmetic to avoid overflow
+                HEADER_SIZE
+                    .checked_add(mask_size)
+                    .and_then(|s| s.checked_add(data_size))
+                    .map_or(Ok(BytesRepresentation::UnboundedSize), |total| {
+                        Ok(BytesRepresentation::BoundedSize(total))
+                    })
+            }
+            _ => Ok(BytesRepresentation::UnboundedSize),
+        }
+    }
+
     fn encode<'a>(
         &self,
         bytes: ArrayBytes<'a>,
@@ -469,34 +497,6 @@ impl ArrayToBytesCodecTraits for OptionalCodecBound {
 
         // Return ArrayBytes with mask and dense data
         Ok(dense_data.with_optional_mask(mask))
-    }
-
-    fn encoded_representation(
-        &self,
-        shape: &[NonZeroU64],
-    ) -> Result<BytesRepresentation, CodecError> {
-        // Header: mask_len (u64) + data_len (u64) = 16 bytes
-        const HEADER_SIZE: u64 = 16;
-
-        // Compute mask representation: bool array with same shape
-        let mask_bytes_repr = self.mask_codecs.clone().encoded_representation(shape)?;
-
-        // Compute data representation: inner type array with same shape (worst case: all elements valid)
-        let data_bytes_repr = self.data_codecs.clone().encoded_representation(shape)?;
-
-        // Combine sizes: if either is unbounded, result is unbounded
-        match (mask_bytes_repr.size(), data_bytes_repr.size()) {
-            (Some(mask_size), Some(data_size)) => {
-                // Use checked arithmetic to avoid overflow
-                HEADER_SIZE
-                    .checked_add(mask_size)
-                    .and_then(|s| s.checked_add(data_size))
-                    .map_or(Ok(BytesRepresentation::UnboundedSize), |total| {
-                        Ok(BytesRepresentation::BoundedSize(total))
-                    })
-            }
-            _ => Ok(BytesRepresentation::UnboundedSize),
-        }
     }
 }
 

@@ -12,12 +12,16 @@ macro_rules! impl_complex_data_type {
         }
 
         impl zarrs_data_type::DataTypeTraits for $marker {
-            fn configuration(&self, _version: zarrs_plugin::ZarrVersion) -> zarrs_metadata::Configuration {
-                zarrs_metadata::Configuration::default()
-            }
-
             fn into_data_type(self: std::sync::Arc<Self>) -> zarrs_data_type::DataType {
                 zarrs_data_type::DataType::Fixed(self)
+            }
+
+            fn as_any(&self) -> &dyn std::any::Any {
+                self
+            }
+
+            fn configuration(&self, _version: zarrs_plugin::ZarrVersion) -> zarrs_metadata::Configuration {
+                zarrs_metadata::Configuration::default()
             }
 
             fn fill_value(
@@ -37,10 +41,6 @@ macro_rules! impl_complex_data_type {
                 fill_value: &zarrs_data_type::FillValue,
             ) -> Result<zarrs_metadata::FillValueMetadata, zarrs_data_type::DataTypeFillValueError> {
                 impl_complex_data_type!(@to_metadata self, fill_value, $component_type, $size)
-            }
-
-            fn as_any(&self) -> &dyn std::any::Any {
-                self
             }
 
             fn compatible_element_types(&self) -> &'static [std::any::TypeId] {

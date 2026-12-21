@@ -93,15 +93,6 @@ where
     C: AsyncArrayCache + ?Sized + 'static,
     E: AsyncArrayPartialEncoderTraits + ?Sized + 'static,
 {
-    async fn erase(&self) -> Result<(), CodecError> {
-        let result = self.encoder.erase().await;
-        self.cached
-            .cache()
-            .async_invalidate_cached_chunk(self.cached.array().as_ref(), &self.chunk_indices)
-            .await;
-        result
-    }
-
     async fn partial_encode(
         &self,
         indexer: &dyn Indexer,
@@ -113,6 +104,15 @@ where
             .encoder
             .partial_encode(indexer, bytes, options, resources)
             .await;
+        self.cached
+            .cache()
+            .async_invalidate_cached_chunk(self.cached.array().as_ref(), &self.chunk_indices)
+            .await;
+        result
+    }
+
+    async fn erase(&self) -> Result<(), CodecError> {
+        let result = self.encoder.erase().await;
         self.cached
             .cache()
             .async_invalidate_cached_chunk(self.cached.array().as_ref(), &self.chunk_indices)
@@ -197,12 +197,6 @@ where
         compacted
     }
 
-    #[allow(clippy::must_use_candidate)]
-    #[sync_name(readable)]
-    pub fn async_readable(&self) -> Array<dyn AsyncReadableStorageTraits> {
-        self.array().async_readable()
-    }
-
     #[allow(clippy::missing_errors_doc)]
     pub async fn async_partial_encoder(
         &self,
@@ -218,6 +212,12 @@ where
             encoder,
             chunk_indices: chunk_indices.into(),
         }))
+    }
+
+    #[allow(clippy::must_use_candidate)]
+    #[sync_name(readable)]
+    pub fn async_readable(&self) -> Array<dyn AsyncReadableStorageTraits> {
+        self.array().async_readable()
     }
 }
 

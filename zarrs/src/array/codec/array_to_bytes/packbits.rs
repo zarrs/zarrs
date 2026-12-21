@@ -2363,6 +2363,10 @@ mod tests {
                 DataType::Variable(self)
             }
 
+            fn as_any(&self) -> &dyn Any {
+                self
+            }
+
             fn configuration(&self, _version: ZarrVersion) -> Configuration {
                 Configuration::default()
             }
@@ -2380,10 +2384,6 @@ mod tests {
                 _fill_value: &FillValue,
             ) -> Result<FillValueMetadata, DataTypeFillValueError> {
                 Ok(FillValueMetadata::Null)
-            }
-
-            fn as_any(&self) -> &dyn Any {
-                self
             }
         }
 

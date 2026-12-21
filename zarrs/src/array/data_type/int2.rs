@@ -15,12 +15,16 @@ impl zarrs_data_type::FixedDataTypeTraits for Int2DataType {
 }
 
 impl zarrs_data_type::DataTypeTraits for Int2DataType {
-    fn configuration(&self, _version: zarrs_plugin::ZarrVersion) -> zarrs_metadata::Configuration {
-        zarrs_metadata::Configuration::default()
-    }
-
     fn into_data_type(self: std::sync::Arc<Self>) -> zarrs_data_type::DataType {
         zarrs_data_type::DataType::Fixed(self)
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn configuration(&self, _version: zarrs_plugin::ZarrVersion) -> zarrs_metadata::Configuration {
+        zarrs_metadata::Configuration::default()
     }
 
     fn fill_value(
@@ -49,10 +53,6 @@ impl zarrs_data_type::DataTypeTraits for Int2DataType {
             .map_err(|_| zarrs_data_type::DataTypeFillValueError)?;
         let number = i8::from_ne_bytes(bytes);
         Ok(zarrs_metadata::FillValueMetadata::from(number))
-    }
-
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
     }
 
     fn compatible_element_types(&self) -> &'static [std::any::TypeId] {

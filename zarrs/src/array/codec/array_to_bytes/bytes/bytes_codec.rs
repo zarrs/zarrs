@@ -244,8 +244,12 @@ impl ArrayToBytesCodecTraits for BytesCodecBound {
         self as Arc<dyn ArrayToBytesCodecTraits>
     }
 
-    fn is_decode_passthrough(&self, _shape: &[NonZeroU64]) -> Result<bool, CodecError> {
-        Ok(self.mode == DecodeMode::Passthrough)
+    fn encoded_representation(
+        &self,
+        shape: &[NonZeroU64],
+    ) -> Result<BytesRepresentation, CodecError> {
+        let (_, size) = decoded_size(self.data_type_size, shape)?;
+        Ok(BytesRepresentation::FixedSize(size))
     }
 
     fn encode<'a>(
@@ -282,6 +286,14 @@ impl ArrayToBytesCodecTraits for BytesCodecBound {
         Ok(bytes_decoded)
     }
 
+    fn as_direct_decoder(&self) -> Option<&dyn zarrs_codec::ArrayToBytesCodecDirectDecodeTraits> {
+        Some(self)
+    }
+
+    fn is_decode_passthrough(&self, _shape: &[NonZeroU64]) -> Result<bool, CodecError> {
+        Ok(self.mode == DecodeMode::Passthrough)
+    }
+
     fn partial_decoder(
         self: Arc<Self>,
         input_handle: Arc<dyn SyncBytesPartialDecoderTraits>,
@@ -289,6 +301,25 @@ impl ArrayToBytesCodecTraits for BytesCodecBound {
         _options: &CodecOptions,
         _resources: &Resources,
     ) -> Result<Arc<dyn SyncArrayPartialDecoderTraits>, CodecError> {
+        Ok(Arc::new(bytes_codec_partial::BytesCodecPartial::new(
+            input_handle,
+            shape,
+            &self.data_type,
+            self.data_type_size,
+            self.bytes.clone(),
+            self.fill_value.as_ref(),
+            self.endian,
+        )))
+    }
+
+    #[cfg(feature = "async")]
+    async fn async_partial_decoder(
+        self: Arc<Self>,
+        input_handle: Arc<dyn AsyncBytesPartialDecoderTraits>,
+        shape: &[NonZeroU64],
+        _options: &CodecOptions,
+        _resources: &Resources,
+    ) -> Result<Arc<dyn AsyncArrayPartialDecoderTraits>, CodecError> {
         Ok(Arc::new(bytes_codec_partial::BytesCodecPartial::new(
             input_handle,
             shape,
@@ -319,25 +350,6 @@ impl ArrayToBytesCodecTraits for BytesCodecBound {
     }
 
     #[cfg(feature = "async")]
-    async fn async_partial_decoder(
-        self: Arc<Self>,
-        input_handle: Arc<dyn AsyncBytesPartialDecoderTraits>,
-        shape: &[NonZeroU64],
-        _options: &CodecOptions,
-        _resources: &Resources,
-    ) -> Result<Arc<dyn AsyncArrayPartialDecoderTraits>, CodecError> {
-        Ok(Arc::new(bytes_codec_partial::BytesCodecPartial::new(
-            input_handle,
-            shape,
-            &self.data_type,
-            self.data_type_size,
-            self.bytes.clone(),
-            self.fill_value.as_ref(),
-            self.endian,
-        )))
-    }
-
-    #[cfg(feature = "async")]
     async fn async_partial_encoder(
         self: Arc<Self>,
         input_output_handle: Arc<dyn AsyncBytesPartialEncoderTraits>,
@@ -354,18 +366,6 @@ impl ArrayToBytesCodecTraits for BytesCodecBound {
             self.fill_value.as_ref(),
             self.endian,
         )))
-    }
-
-    fn as_direct_decoder(&self) -> Option<&dyn zarrs_codec::ArrayToBytesCodecDirectDecodeTraits> {
-        Some(self)
-    }
-
-    fn encoded_representation(
-        &self,
-        shape: &[NonZeroU64],
-    ) -> Result<BytesRepresentation, CodecError> {
-        let (_, size) = decoded_size(self.data_type_size, shape)?;
-        Ok(BytesRepresentation::FixedSize(size))
     }
 }
 

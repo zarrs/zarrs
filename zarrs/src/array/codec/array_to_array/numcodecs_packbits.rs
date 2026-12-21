@@ -218,6 +218,25 @@ impl ArrayToArrayCodecGeometryTraits for NumcodecsPackBitsCodecBound {
         ])
     }
 
+    // Packed elements are not aligned to the encoded bytes, so no element, subset, or grid mappings exist
+    fn encoded_element_indices(
+        &self,
+        decoded_shape: &[NonZeroU64],
+        decoded_element_indices: &[u64],
+    ) -> Result<Option<ArrayIndices>, CodecError> {
+        zarrs_codec::validate_chunk_element_indices(decoded_shape, decoded_element_indices)?;
+        Ok(None)
+    }
+
+    fn encoded_subset(
+        &self,
+        decoded_shape: &[NonZeroU64],
+        decoded_subset: &ArraySubset,
+    ) -> Result<Option<ArraySubset>, CodecError> {
+        zarrs_codec::validate_chunk_subset(decoded_shape, decoded_subset)?;
+        Ok(None)
+    }
+
     fn encoded_chunk_grid(
         &self,
         _decoded_chunk_grid: ChunkGridDecodedRef<'_>,
@@ -231,16 +250,6 @@ impl ArrayToArrayCodecGeometryTraits for NumcodecsPackBitsCodecBound {
         _encoded_subchunk_grid: ChunkGridEncodedRef<'_>,
     ) -> Result<ChunkGridDecoded, ChunkGridCreateError> {
         Ok(ChunkGridDecoded::None)
-    }
-
-    // Packed elements are not aligned to the encoded bytes, so no element, subset, or grid mappings exist
-    fn encoded_element_indices(
-        &self,
-        decoded_shape: &[NonZeroU64],
-        decoded_element_indices: &[u64],
-    ) -> Result<Option<ArrayIndices>, CodecError> {
-        zarrs_codec::validate_chunk_element_indices(decoded_shape, decoded_element_indices)?;
-        Ok(None)
     }
 
     fn decoded_local_subchunk_grid(
@@ -257,15 +266,6 @@ impl ArrayToArrayCodecGeometryTraits for NumcodecsPackBitsCodecBound {
                 encoded_subchunk_grid.array_shape()
             )));
         }
-        Ok(None)
-    }
-
-    fn encoded_subset(
-        &self,
-        decoded_shape: &[NonZeroU64],
-        decoded_subset: &ArraySubset,
-    ) -> Result<Option<ArraySubset>, CodecError> {
-        zarrs_codec::validate_chunk_subset(decoded_shape, decoded_subset)?;
         Ok(None)
     }
 }
@@ -331,19 +331,6 @@ impl ArrayToArrayCodecTraits for NumcodecsPackBitsCodecBound {
         )))
     }
 
-    fn partial_encoder(
-        self: Arc<Self>,
-        input_handle: Arc<dyn SyncArrayPartialEncoderTraits>,
-        shape: &[NonZeroU64],
-        options: &CodecOptions,
-        resources: &Resources,
-    ) -> Result<Arc<dyn SyncArrayPartialEncoderTraits>, CodecError> {
-        let input_handle = self.packed_handle(input_handle, shape)?;
-        self.packbits
-            .clone()
-            .partial_encoder(input_handle, shape, options, resources)
-    }
-
     #[cfg(feature = "async")]
     async fn async_partial_decoder(
         self: Arc<Self>,
@@ -364,6 +351,19 @@ impl ArrayToArrayCodecTraits for NumcodecsPackBitsCodecBound {
             self,
             inner,
         )))
+    }
+
+    fn partial_encoder(
+        self: Arc<Self>,
+        input_handle: Arc<dyn SyncArrayPartialEncoderTraits>,
+        shape: &[NonZeroU64],
+        options: &CodecOptions,
+        resources: &Resources,
+    ) -> Result<Arc<dyn SyncArrayPartialEncoderTraits>, CodecError> {
+        let input_handle = self.packed_handle(input_handle, shape)?;
+        self.packbits
+            .clone()
+            .partial_encoder(input_handle, shape, options, resources)
     }
 
     #[cfg(feature = "async")]

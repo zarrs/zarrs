@@ -44,6 +44,14 @@ impl ExtensionName for Producer {
 }
 
 impl CodecTraits for Producer {
+    fn configuration(
+        &self,
+        _: ZarrVersion,
+        _: &CodecMetadataOptions,
+    ) -> Result<Option<Configuration>, CodecCreateError> {
+        Ok(None)
+    }
+
     fn partial_decoder_capability(
         &self,
         _options: &zarrs_codec::CodecOptions,
@@ -57,14 +65,6 @@ impl CodecTraits for Producer {
         zarrs_codec::PartialEncoderCapability {
             partial_encode: false,
         }
-    }
-
-    fn configuration(
-        &self,
-        _: ZarrVersion,
-        _: &CodecMetadataOptions,
-    ) -> Result<Option<Configuration>, CodecCreateError> {
-        Ok(None)
     }
 }
 
@@ -92,14 +92,14 @@ impl Producer {
 }
 
 impl BytesToBytesCodecTraits for Producer {
+    fn into_dyn(self: Arc<Self>) -> Arc<dyn BytesToBytesCodecTraits> {
+        self
+    }
     fn recommended_concurrency(
         &self,
         _: &zarrs_codec::BytesRepresentation,
     ) -> Result<zarrs_codec::RecommendedConcurrency, zarrs_codec::CodecError> {
         Ok(zarrs_codec::RecommendedConcurrency::new_maximum(1))
-    }
-    fn into_dyn(self: Arc<Self>) -> Arc<dyn BytesToBytesCodecTraits> {
-        self
     }
     fn encoded_representation(&self, decoded: &BytesRepresentation) -> BytesRepresentation {
         match (*decoded, self.trailer) {
@@ -326,6 +326,13 @@ impl ExtensionName for PlacingReceiver {
 }
 
 impl CodecTraits for PlacingReceiver {
+    fn configuration(
+        &self,
+        _: ZarrVersion,
+        _: &CodecMetadataOptions,
+    ) -> Result<Option<Configuration>, CodecCreateError> {
+        Ok(None)
+    }
     fn partial_decoder_capability(
         &self,
         _options: &zarrs_codec::CodecOptions,
@@ -339,13 +346,6 @@ impl CodecTraits for PlacingReceiver {
         zarrs_codec::PartialEncoderCapability {
             partial_encode: false,
         }
-    }
-    fn configuration(
-        &self,
-        _: ZarrVersion,
-        _: &CodecMetadataOptions,
-    ) -> Result<Option<Configuration>, CodecCreateError> {
-        Ok(None)
     }
 }
 
@@ -377,12 +377,6 @@ struct PlacingReceiverBound {
 }
 
 impl zarrs_codec::ArrayCodecTraits for PlacingReceiverBound {
-    fn recommended_concurrency(
-        &self,
-        _: &[NonZeroU64],
-    ) -> Result<zarrs_codec::RecommendedConcurrency, CodecError> {
-        Ok(zarrs_codec::RecommendedConcurrency::new_maximum(1))
-    }
     fn as_any(&self) -> &dyn std::any::Any {
         self
     }
@@ -391,6 +385,12 @@ impl zarrs_codec::ArrayCodecTraits for PlacingReceiverBound {
     }
     fn fill_value(&self) -> Option<&FillValue> {
         self.bytes.fill_value()
+    }
+    fn recommended_concurrency(
+        &self,
+        _: &[NonZeroU64],
+    ) -> Result<zarrs_codec::RecommendedConcurrency, CodecError> {
+        Ok(zarrs_codec::RecommendedConcurrency::new_maximum(1))
     }
 }
 
@@ -599,12 +599,6 @@ struct OrdinaryReceiver {
 }
 
 impl zarrs_codec::ArrayCodecTraits for OrdinaryReceiver {
-    fn recommended_concurrency(
-        &self,
-        _: &[std::num::NonZeroU64],
-    ) -> Result<zarrs_codec::RecommendedConcurrency, zarrs_codec::CodecError> {
-        Ok(zarrs_codec::RecommendedConcurrency::new_maximum(1))
-    }
     fn as_any(&self) -> &dyn std::any::Any {
         self
     }
@@ -613,6 +607,12 @@ impl zarrs_codec::ArrayCodecTraits for OrdinaryReceiver {
     }
     fn fill_value(&self) -> Option<&FillValue> {
         self.bytes.fill_value()
+    }
+    fn recommended_concurrency(
+        &self,
+        _: &[std::num::NonZeroU64],
+    ) -> Result<zarrs_codec::RecommendedConcurrency, zarrs_codec::CodecError> {
+        Ok(zarrs_codec::RecommendedConcurrency::new_maximum(1))
     }
 }
 

@@ -58,6 +58,13 @@ impl BytesToBytesCodecTraits for TestPassthroughCodec {
         Ok(RecommendedConcurrency::new_maximum(1))
     }
 
+    fn encoded_representation(
+        &self,
+        decoded_representation: &BytesRepresentation,
+    ) -> BytesRepresentation {
+        *decoded_representation
+    }
+
     fn encode<'a>(
         &self,
         decoded_value: CowBytes<'a>,
@@ -75,13 +82,6 @@ impl BytesToBytesCodecTraits for TestPassthroughCodec {
         _resources: &ComputeResources,
     ) -> Result<CowBytes<'a>, CodecError> {
         Ok(encoded_value)
-    }
-
-    fn encoded_representation(
-        &self,
-        decoded_representation: &BytesRepresentation,
-    ) -> BytesRepresentation {
-        *decoded_representation
     }
 }
 

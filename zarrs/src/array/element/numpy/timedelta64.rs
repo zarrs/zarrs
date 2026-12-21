@@ -7,6 +7,14 @@ use crate::array::{
 
 #[cfg(feature = "chrono")]
 impl Element for chrono::TimeDelta {
+    fn validate_data_type(data_type: &DataType) -> Result<(), ElementError> {
+        if data_type.is::<NumpyTimeDelta64DataType>() {
+            Ok(())
+        } else {
+            Err(ElementError::IncompatibleElementType)
+        }
+    }
+
     fn to_array_bytes<'a>(
         data_type: &DataType,
         elements: &'a [Self],
@@ -41,14 +49,6 @@ impl Element for chrono::TimeDelta {
         elements: Vec<Self>,
     ) -> Result<ArrayBytes<'static>, ElementError> {
         Ok(Self::to_array_bytes(data_type, &elements)?.into_owned())
-    }
-
-    fn validate_data_type(data_type: &DataType) -> Result<(), ElementError> {
-        if data_type.is::<NumpyTimeDelta64DataType>() {
-            Ok(())
-        } else {
-            Err(ElementError::IncompatibleElementType)
-        }
     }
 }
 
@@ -90,6 +90,14 @@ impl ElementOwned for chrono::TimeDelta {
 
 #[cfg(feature = "jiff")]
 impl Element for jiff::SignedDuration {
+    fn validate_data_type(data_type: &DataType) -> Result<(), ElementError> {
+        if data_type.is::<NumpyTimeDelta64DataType>() {
+            Ok(())
+        } else {
+            Err(ElementError::IncompatibleElementType)
+        }
+    }
+
     fn to_array_bytes<'a>(
         data_type: &DataType,
         elements: &'a [Self],
@@ -121,14 +129,6 @@ impl Element for jiff::SignedDuration {
         elements: Vec<Self>,
     ) -> Result<ArrayBytes<'static>, ElementError> {
         Ok(Self::to_array_bytes(data_type, &elements)?.into_owned())
-    }
-
-    fn validate_data_type(data_type: &DataType) -> Result<(), ElementError> {
-        if data_type.is::<NumpyTimeDelta64DataType>() {
-            Ok(())
-        } else {
-            Err(ElementError::IncompatibleElementType)
-        }
     }
 }
 

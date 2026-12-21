@@ -85,6 +85,19 @@ impl BytesToBytesCodecTraits for Bz2Codec {
         Ok(RecommendedConcurrency::new_maximum(1))
     }
 
+    fn encoded_representation(
+        &self,
+        decoded_representation: &BytesRepresentation,
+    ) -> BytesRepresentation {
+        decoded_representation
+            .size()
+            .map_or(BytesRepresentation::UnboundedSize, |size| {
+                // via https://github.com/amd/aocl-compression/blob/AOCL-Sep2025-b2/algos/bzip2/bzlib.c#L110-L122
+                const MIN_PAD_SIZE: u64 = 1024;
+                BytesRepresentation::BoundedSize(size + (size / 8) + MIN_PAD_SIZE)
+            })
+    }
+
     fn encode<'a>(
         &self,
         decoded_value: CowBytes<'a>,
@@ -112,19 +125,6 @@ impl BytesToBytesCodecTraits for Bz2Codec {
 
     fn as_direct_decoder(&self) -> Option<&dyn BytesToBytesCodecDirectDecodeTraits> {
         Some(self)
-    }
-
-    fn encoded_representation(
-        &self,
-        decoded_representation: &BytesRepresentation,
-    ) -> BytesRepresentation {
-        decoded_representation
-            .size()
-            .map_or(BytesRepresentation::UnboundedSize, |size| {
-                // via https://github.com/amd/aocl-compression/blob/AOCL-Sep2025-b2/algos/bzip2/bzlib.c#L110-L122
-                const MIN_PAD_SIZE: u64 = 1024;
-                BytesRepresentation::BoundedSize(size + (size / 8) + MIN_PAD_SIZE)
-            })
     }
 }
 

@@ -331,13 +331,6 @@ impl SyncArrayPartialDecoderTraits for SyncShardingPartialEncoder {
 }
 
 impl SyncArrayPartialEncoderTraits for SyncShardingPartialEncoder {
-    fn erase(&self) -> Result<(), super::CodecError> {
-        let mut shard_index = self.shard_index.lock().unwrap();
-        self.input_output_handle.erase()?;
-        shard_index.fill(u64::MAX);
-        Ok(())
-    }
-
     #[allow(clippy::too_many_lines)]
     #[allow(clippy::similar_names)]
     fn partial_encode(
@@ -472,6 +465,13 @@ impl SyncArrayPartialEncoderTraits for SyncShardingPartialEncoder {
             options,
             resources,
         )
+    }
+
+    fn erase(&self) -> Result<(), super::CodecError> {
+        let mut shard_index = self.shard_index.lock().unwrap();
+        self.input_output_handle.erase()?;
+        shard_index.fill(u64::MAX);
+        Ok(())
     }
 
     fn supports_partial_encode(&self) -> bool {

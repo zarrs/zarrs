@@ -259,6 +259,37 @@ unsafe impl ChunkGridTraits for RectilinearChunkGrid {
         }
     }
 
+    fn chunk_origin(
+        &self,
+        chunk_indices: &[u64],
+    ) -> Result<Option<ArrayIndices>, IncompatibleDimensionalityError> {
+        if chunk_indices.len() != self.dimensionality() {
+            return Err(IncompatibleDimensionalityError::new(
+                chunk_indices.len(),
+                self.dimensionality(),
+            ));
+        }
+        if self.array_shape.contains(&0) {
+            return Ok(None);
+        }
+
+        Ok(std::iter::zip(chunk_indices, &self.chunks)
+            .map(|(chunk_index, chunk_dim)| match chunk_dim {
+                RectilinearChunkGridDimension::Fixed(chunk_size) => {
+                    Some(chunk_index * chunk_size.get())
+                }
+                RectilinearChunkGridDimension::Varying(offsets_sizes) => {
+                    let chunk_index = usize::try_from(*chunk_index).unwrap();
+                    if chunk_index < offsets_sizes.len() {
+                        Some(offsets_sizes[chunk_index].offset)
+                    } else {
+                        None
+                    }
+                }
+            })
+            .collect())
+    }
+
     fn chunk_shape(
         &self,
         chunk_indices: &[u64],
@@ -331,37 +362,6 @@ unsafe impl ChunkGridTraits for RectilinearChunkGrid {
             output.push(value);
         }
         Ok(Some(output))
-    }
-
-    fn chunk_origin(
-        &self,
-        chunk_indices: &[u64],
-    ) -> Result<Option<ArrayIndices>, IncompatibleDimensionalityError> {
-        if chunk_indices.len() != self.dimensionality() {
-            return Err(IncompatibleDimensionalityError::new(
-                chunk_indices.len(),
-                self.dimensionality(),
-            ));
-        }
-        if self.array_shape.contains(&0) {
-            return Ok(None);
-        }
-
-        Ok(std::iter::zip(chunk_indices, &self.chunks)
-            .map(|(chunk_index, chunk_dim)| match chunk_dim {
-                RectilinearChunkGridDimension::Fixed(chunk_size) => {
-                    Some(chunk_index * chunk_size.get())
-                }
-                RectilinearChunkGridDimension::Varying(offsets_sizes) => {
-                    let chunk_index = usize::try_from(*chunk_index).unwrap();
-                    if chunk_index < offsets_sizes.len() {
-                        Some(offsets_sizes[chunk_index].offset)
-                    } else {
-                        None
-                    }
-                }
-            })
-            .collect())
     }
 
     fn chunk_indices(

@@ -613,12 +613,12 @@ fn inverted_byte_range_indexer_returns_error() {
             1
         }
 
-        fn output_shape(&self) -> Vec<u64> {
-            vec![1]
-        }
-
         fn len(&self) -> u64 {
             1
+        }
+
+        fn output_shape(&self) -> Vec<u64> {
+            vec![1]
         }
 
         fn validate(&self, _array_shape: &[u64]) -> Result<(), IndexerError> {

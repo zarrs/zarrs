@@ -27,10 +27,6 @@ impl<T: ?Sized> SyncArrayPartialEncoderTraits for ReshapeCodecPartial<T>
 where
     T: SyncArrayPartialEncoderTraits,
 {
-    fn erase(&self) -> Result<(), CodecError> {
-        self.input_handle.erase()
-    }
-
     fn partial_encode(
         &self,
         indexer: &dyn crate::array::Indexer,
@@ -42,6 +38,10 @@ where
             get_reshaped_indexer(indexer, &self.decoded_shape, &self.encoded_shape)?;
         self.input_handle
             .partial_encode(reshaped_indexer.as_indexer(), bytes, options, resources)
+    }
+
+    fn erase(&self) -> Result<(), CodecError> {
+        self.input_handle.erase()
     }
 
     fn supports_partial_encode(&self) -> bool {
@@ -84,10 +84,6 @@ impl<T: ?Sized> AsyncArrayPartialEncoderTraits for ReshapeCodecPartial<T>
 where
     T: AsyncArrayPartialEncoderTraits,
 {
-    async fn erase(&self) -> Result<(), CodecError> {
-        self.input_handle.erase().await
-    }
-
     async fn partial_encode(
         &self,
         indexer: &dyn crate::array::Indexer,
@@ -100,6 +96,10 @@ where
         self.input_handle
             .partial_encode(reshaped_indexer.as_indexer(), bytes, options, resources)
             .await
+    }
+
+    async fn erase(&self) -> Result<(), CodecError> {
+        self.input_handle.erase().await
     }
 
     fn supports_partial_encode(&self) -> bool {

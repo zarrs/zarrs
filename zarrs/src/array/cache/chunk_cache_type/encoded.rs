@@ -147,21 +147,6 @@ fn partial_decode_encoded_into(
 }
 
 impl SealedSync for ChunkCacheTypeEncoded {
-    fn partial_decoder<C>(
-        cache: &C,
-        array: &dyn SyncCachedArray,
-        chunk_indices: &[u64],
-        options: &CodecOptions,
-        resources: &Resources,
-    ) -> Result<Arc<dyn SyncArrayPartialDecoderTraits>, ArrayError>
-    where
-        C: SyncChunkCacheTraits<Value = Self> + ?Sized,
-    {
-        let chunk_shape = validate_chunk_indices(array, chunk_indices)?;
-        let encoded = retrieve_encoded(cache, array, chunk_indices)?;
-        partial_decoder_over_encoded(array, encoded, &chunk_shape, options, resources)
-    }
-
     fn retrieve_chunk_bytes_if_exists<C>(
         cache: &C,
         array: &dyn SyncCachedArray,
@@ -175,24 +160,6 @@ impl SealedSync for ChunkCacheTypeEncoded {
         let chunk_shape = validate_chunk_indices(array, chunk_indices)?;
         let encoded = retrieve_encoded(cache, array, chunk_indices)?;
         decode_encoded(array, &encoded, &chunk_shape, options, resources)
-    }
-
-    fn retrieve_partial_chunk_bytes<C>(
-        cache: &C,
-        array: &dyn SyncCachedArray,
-        chunk_indices: &[u64],
-        indexer: &dyn Indexer,
-        options: &CodecOptions,
-        resources: &Resources,
-    ) -> Result<Arc<ArrayBytes<'static>>, ArrayError>
-    where
-        C: SyncChunkCacheTraits<Value = Self> + ?Sized,
-    {
-        let bytes = Self::partial_decoder(cache, array, chunk_indices, options, resources)?
-            .partial_decode(indexer, options, resources)?
-            .into_owned();
-        bytes.validate(indexer.len(), array.data_type())?;
-        Ok(Arc::new(bytes))
     }
 
     fn retrieve_chunk_into<C>(
@@ -219,6 +186,24 @@ impl SealedSync for ChunkCacheTypeEncoded {
         )
     }
 
+    fn retrieve_partial_chunk_bytes<C>(
+        cache: &C,
+        array: &dyn SyncCachedArray,
+        chunk_indices: &[u64],
+        indexer: &dyn Indexer,
+        options: &CodecOptions,
+        resources: &Resources,
+    ) -> Result<Arc<ArrayBytes<'static>>, ArrayError>
+    where
+        C: SyncChunkCacheTraits<Value = Self> + ?Sized,
+    {
+        let bytes = Self::partial_decoder(cache, array, chunk_indices, options, resources)?
+            .partial_decode(indexer, options, resources)?
+            .into_owned();
+        bytes.validate(indexer.len(), array.data_type())?;
+        Ok(Arc::new(bytes))
+    }
+
     fn retrieve_partial_chunk_into<C>(
         cache: &C,
         array: &dyn SyncCachedArray,
@@ -243,6 +228,21 @@ impl SealedSync for ChunkCacheTypeEncoded {
             options,
             resources,
         )
+    }
+
+    fn partial_decoder<C>(
+        cache: &C,
+        array: &dyn SyncCachedArray,
+        chunk_indices: &[u64],
+        options: &CodecOptions,
+        resources: &Resources,
+    ) -> Result<Arc<dyn SyncArrayPartialDecoderTraits>, ArrayError>
+    where
+        C: SyncChunkCacheTraits<Value = Self> + ?Sized,
+    {
+        let chunk_shape = validate_chunk_indices(array, chunk_indices)?;
+        let encoded = retrieve_encoded(cache, array, chunk_indices)?;
+        partial_decoder_over_encoded(array, encoded, &chunk_shape, options, resources)
     }
 }
 
@@ -286,22 +286,6 @@ where
 
 #[cfg(feature = "async")]
 impl SealedAsync for ChunkCacheTypeEncoded {
-    async fn async_partial_decoder<C>(
-        cache: &C,
-        array: &dyn AsyncCachedArray,
-        chunk_indices: &[u64],
-        options: &CodecOptions,
-        resources: &Resources,
-    ) -> Result<Arc<dyn AsyncArrayPartialDecoderTraits>, ArrayError>
-    where
-        C: AsyncChunkCacheTraits<Value = Self> + ?Sized,
-    {
-        let decoder = SyncPartialDecoderAsAsync(
-            async_partial_decoder_sync(cache, array, chunk_indices, options, resources).await?,
-        );
-        Ok(Arc::new(decoder) as Arc<dyn AsyncArrayPartialDecoderTraits>)
-    }
-
     async fn async_retrieve_chunk_bytes_if_exists<C>(
         cache: &C,
         array: &dyn AsyncCachedArray,
@@ -315,25 +299,6 @@ impl SealedAsync for ChunkCacheTypeEncoded {
         let chunk_shape = validate_chunk_indices(array, chunk_indices)?;
         let encoded = async_retrieve_encoded(cache, array, chunk_indices).await?;
         decode_encoded(array, &encoded, &chunk_shape, options, resources)
-    }
-
-    async fn async_retrieve_partial_chunk_bytes<C>(
-        cache: &C,
-        array: &dyn AsyncCachedArray,
-        chunk_indices: &[u64],
-        indexer: &dyn Indexer,
-        options: &CodecOptions,
-        resources: &Resources,
-    ) -> Result<Arc<ArrayBytes<'static>>, ArrayError>
-    where
-        C: AsyncChunkCacheTraits<Value = Self> + ?Sized,
-    {
-        let bytes = async_partial_decoder_sync(cache, array, chunk_indices, options, resources)
-            .await?
-            .partial_decode(indexer, options, resources)?
-            .into_owned();
-        bytes.validate(indexer.len(), array.data_type())?;
-        Ok(Arc::new(bytes))
     }
 
     async fn async_retrieve_chunk_into<C>(
@@ -360,6 +325,25 @@ impl SealedAsync for ChunkCacheTypeEncoded {
         )
     }
 
+    async fn async_retrieve_partial_chunk_bytes<C>(
+        cache: &C,
+        array: &dyn AsyncCachedArray,
+        chunk_indices: &[u64],
+        indexer: &dyn Indexer,
+        options: &CodecOptions,
+        resources: &Resources,
+    ) -> Result<Arc<ArrayBytes<'static>>, ArrayError>
+    where
+        C: AsyncChunkCacheTraits<Value = Self> + ?Sized,
+    {
+        let bytes = async_partial_decoder_sync(cache, array, chunk_indices, options, resources)
+            .await?
+            .partial_decode(indexer, options, resources)?
+            .into_owned();
+        bytes.validate(indexer.len(), array.data_type())?;
+        Ok(Arc::new(bytes))
+    }
+
     async fn async_retrieve_partial_chunk_into<C>(
         cache: &C,
         array: &dyn AsyncCachedArray,
@@ -384,5 +368,21 @@ impl SealedAsync for ChunkCacheTypeEncoded {
             options,
             resources,
         )
+    }
+
+    async fn async_partial_decoder<C>(
+        cache: &C,
+        array: &dyn AsyncCachedArray,
+        chunk_indices: &[u64],
+        options: &CodecOptions,
+        resources: &Resources,
+    ) -> Result<Arc<dyn AsyncArrayPartialDecoderTraits>, ArrayError>
+    where
+        C: AsyncChunkCacheTraits<Value = Self> + ?Sized,
+    {
+        let decoder = SyncPartialDecoderAsAsync(
+            async_partial_decoder_sync(cache, array, chunk_indices, options, resources).await?,
+        );
+        Ok(Arc::new(decoder) as Arc<dyn AsyncArrayPartialDecoderTraits>)
     }
 }

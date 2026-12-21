@@ -203,6 +203,17 @@ impl BytesToBytesCodecTraits for BloscCodec {
         Ok(RecommendedConcurrency::new_maximum(1))
     }
 
+    fn encoded_representation(
+        &self,
+        decoded_representation: &BytesRepresentation,
+    ) -> BytesRepresentation {
+        decoded_representation
+            .size()
+            .map_or(BytesRepresentation::UnboundedSize, |size| {
+                BytesRepresentation::BoundedSize(size + u64::from(BLOSC2_MAX_OVERHEAD as u32))
+            })
+    }
+
     fn encode<'a>(
         &self,
         decoded_value: CowBytes<'a>,
@@ -234,6 +245,10 @@ impl BytesToBytesCodecTraits for BloscCodec {
         Ok(CowBytes::from(Self::do_decode(&encoded_value, n_threads)?))
     }
 
+    fn as_direct_decoder(&self) -> Option<&dyn BytesToBytesCodecDirectDecodeTraits> {
+        Some(self)
+    }
+
     fn partial_decoder(
         self: Arc<Self>,
         input_handle: Arc<dyn SyncBytesPartialDecoderTraits>,
@@ -257,20 +272,5 @@ impl BytesToBytesCodecTraits for BloscCodec {
         Ok(Arc::new(blosc_partial_decoder::BloscPartialDecoder::new(
             input_handle,
         )))
-    }
-
-    fn as_direct_decoder(&self) -> Option<&dyn BytesToBytesCodecDirectDecodeTraits> {
-        Some(self)
-    }
-
-    fn encoded_representation(
-        &self,
-        decoded_representation: &BytesRepresentation,
-    ) -> BytesRepresentation {
-        decoded_representation
-            .size()
-            .map_or(BytesRepresentation::UnboundedSize, |size| {
-                BytesRepresentation::BoundedSize(size + u64::from(BLOSC2_MAX_OVERHEAD as u32))
-            })
     }
 }

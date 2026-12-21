@@ -325,6 +325,23 @@ macro_rules! forward_to_inner_transpose {
                 self.inner.encoded_shape(decoded_shape)
             }
 
+            fn encoded_element_indices(
+                &self,
+                decoded_shape: &[NonZeroU64],
+                decoded_element_indices: &[u64],
+            ) -> Result<Option<zarrs::array::ArrayIndices>, CodecError> {
+                self.inner
+                    .encoded_element_indices(decoded_shape, decoded_element_indices)
+            }
+
+            fn encoded_subset(
+                &self,
+                decoded_shape: &[NonZeroU64],
+                decoded_subset: &zarrs::array::ArraySubset,
+            ) -> Result<Option<zarrs::array::ArraySubset>, CodecError> {
+                self.inner.encoded_subset(decoded_shape, decoded_subset)
+            }
+
             fn encoded_chunk_grid(
                 &self,
                 decoded_chunk_grid: ChunkGridDecodedRef<'_>,
@@ -349,31 +366,9 @@ macro_rules! forward_to_inner_transpose {
                 self.inner
                     .decoded_local_subchunk_grid(decoded_shape, encoded_subchunk_grid)
             }
-
-            fn encoded_element_indices(
-                &self,
-                decoded_shape: &[NonZeroU64],
-                decoded_element_indices: &[u64],
-            ) -> Result<Option<zarrs::array::ArrayIndices>, CodecError> {
-                self.inner
-                    .encoded_element_indices(decoded_shape, decoded_element_indices)
-            }
-
-            fn encoded_subset(
-                &self,
-                decoded_shape: &[NonZeroU64],
-                decoded_subset: &zarrs::array::ArraySubset,
-            ) -> Result<Option<zarrs::array::ArraySubset>, CodecError> {
-                self.inner.encoded_subset(decoded_shape, decoded_subset)
-            }
         }
 
         impl ArrayToArrayCodecTraits for $codec {
-            fn as_direct_decoder(&self) -> Option<&dyn ArrayToArrayCodecDirectDecodeTraits> {
-                let $this = self;
-                $as_direct_decoder
-            }
-
             fn into_dyn(self: Arc<Self>) -> Arc<dyn ArrayToArrayCodecTraits> {
                 self
             }
@@ -405,6 +400,11 @@ macro_rules! forward_to_inner_transpose {
             ) -> Result<ArrayBytes<'a>, CodecError> {
                 self.calls.decode.fetch_add(1, Ordering::Relaxed);
                 self.inner.decode(bytes, shape, options, resources)
+            }
+
+            fn as_direct_decoder(&self) -> Option<&dyn ArrayToArrayCodecDirectDecodeTraits> {
+                let $this = self;
+                $as_direct_decoder
             }
         }
     };

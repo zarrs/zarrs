@@ -168,12 +168,12 @@ impl<TStorage: ?Sized + SyncWritableStorageTraits> SyncWritableStorageTraits
         self.storage.erase_prefix(prefix)
     }
 
-    fn supports_set_partial(&self) -> bool {
-        self.storage.supports_set_partial()
-    }
-
     fn flush(&self) -> Result<(), StorageError> {
         self.storage.flush()
+    }
+
+    fn supports_set_partial(&self) -> bool {
+        self.storage.supports_set_partial()
     }
 }
 
@@ -256,12 +256,12 @@ impl<TStorage: ?Sized + AsyncWritableStorageTraits> AsyncWritableStorageTraits
         self.storage.erase_prefix(prefix).await
     }
 
-    fn supports_set_partial(&self) -> bool {
-        self.storage.supports_set_partial()
-    }
-
     async fn flush(&self) -> Result<(), StorageError> {
         self.storage.flush().await
+    }
+
+    fn supports_set_partial(&self) -> bool {
+        self.storage.supports_set_partial()
     }
 }
 

@@ -804,14 +804,6 @@ mod consolidated_open {
                 self.gets.lock().unwrap().push(key.as_str().to_string());
                 self.inner.get(key)
             }
-            fn get_partial_many<'a>(
-                &'a self,
-                key: &StoreKey,
-                byte_ranges: ByteRangeIterator<'a>,
-            ) -> Result<SyncMaybeBytesIterator<'a>, StorageError> {
-                self.gets.lock().unwrap().push(key.as_str().to_string());
-                self.inner.get_partial_many(key, byte_ranges)
-            }
             fn get_partial(
                 &self,
                 key: &StoreKey,
@@ -819,6 +811,14 @@ mod consolidated_open {
             ) -> Result<MaybeBytes, StorageError> {
                 self.gets.lock().unwrap().push(key.as_str().to_string());
                 self.inner.get_partial(key, byte_range)
+            }
+            fn get_partial_many<'a>(
+                &'a self,
+                key: &StoreKey,
+                byte_ranges: ByteRangeIterator<'a>,
+            ) -> Result<SyncMaybeBytesIterator<'a>, StorageError> {
+                self.gets.lock().unwrap().push(key.as_str().to_string());
+                self.inner.get_partial_many(key, byte_ranges)
             }
             fn size_key(&self, key: &StoreKey) -> Result<Option<u64>, StorageError> {
                 self.inner.size_key(key)

@@ -229,6 +229,37 @@ unsafe impl ChunkGridTraits for RectangularChunkGrid {
         }
     }
 
+    fn chunk_origin(
+        &self,
+        chunk_indices: &[u64],
+    ) -> Result<Option<ArrayIndices>, IncompatibleDimensionalityError> {
+        if chunk_indices.len() == self.dimensionality() {
+            if self.array_shape.contains(&0) {
+                return Ok(None);
+            }
+            Ok(std::iter::zip(chunk_indices, &self.chunks)
+                .map(|(chunk_index, chunks)| match chunks {
+                    RectangularChunkGridDimension::Fixed(chunk_size) => {
+                        Some(chunk_index * chunk_size.get())
+                    }
+                    RectangularChunkGridDimension::Varying(offsets_sizes) => {
+                        let chunk_index = usize::try_from(*chunk_index).unwrap();
+                        if chunk_index < offsets_sizes.len() {
+                            Some(offsets_sizes[chunk_index].offset)
+                        } else {
+                            None
+                        }
+                    }
+                })
+                .collect())
+        } else {
+            Err(IncompatibleDimensionalityError::new(
+                chunk_indices.len(),
+                self.dimensionality(),
+            ))
+        }
+    }
+
     fn chunk_shape(
         &self,
         chunk_indices: &[u64],
@@ -295,37 +326,6 @@ unsafe impl ChunkGridTraits for RectangularChunkGrid {
                 output.push(value);
             }
             Ok(Some(output))
-        } else {
-            Err(IncompatibleDimensionalityError::new(
-                chunk_indices.len(),
-                self.dimensionality(),
-            ))
-        }
-    }
-
-    fn chunk_origin(
-        &self,
-        chunk_indices: &[u64],
-    ) -> Result<Option<ArrayIndices>, IncompatibleDimensionalityError> {
-        if chunk_indices.len() == self.dimensionality() {
-            if self.array_shape.contains(&0) {
-                return Ok(None);
-            }
-            Ok(std::iter::zip(chunk_indices, &self.chunks)
-                .map(|(chunk_index, chunks)| match chunks {
-                    RectangularChunkGridDimension::Fixed(chunk_size) => {
-                        Some(chunk_index * chunk_size.get())
-                    }
-                    RectangularChunkGridDimension::Varying(offsets_sizes) => {
-                        let chunk_index = usize::try_from(*chunk_index).unwrap();
-                        if chunk_index < offsets_sizes.len() {
-                            Some(offsets_sizes[chunk_index].offset)
-                        } else {
-                            None
-                        }
-                    }
-                })
-                .collect())
         } else {
             Err(IncompatibleDimensionalityError::new(
                 chunk_indices.len(),

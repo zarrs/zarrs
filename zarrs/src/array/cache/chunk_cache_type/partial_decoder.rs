@@ -43,20 +43,6 @@ where
 }
 
 impl SealedSync for SyncChunkCacheTypePartialDecoder {
-    fn partial_decoder<C>(
-        cache: &C,
-        array: &dyn SyncCachedArray,
-        chunk_indices: &[u64],
-        options: &CodecOptions,
-        resources: &Resources,
-    ) -> Result<Arc<dyn SyncArrayPartialDecoderTraits>, ArrayError>
-    where
-        C: SyncChunkCacheTraits<Value = Self> + ?Sized,
-    {
-        validate_chunk_indices(array, chunk_indices)?;
-        retrieve_partial_decoder(cache, array, chunk_indices, options, resources)
-    }
-
     fn retrieve_chunk_bytes_if_exists<C>(
         cache: &C,
         array: &dyn SyncCachedArray,
@@ -79,24 +65,6 @@ impl SealedSync for SyncChunkCacheTypePartialDecoder {
         } else {
             Ok(None)
         }
-    }
-
-    fn retrieve_partial_chunk_bytes<C>(
-        cache: &C,
-        array: &dyn SyncCachedArray,
-        chunk_indices: &[u64],
-        indexer: &dyn Indexer,
-        options: &CodecOptions,
-        resources: &Resources,
-    ) -> Result<Arc<ArrayBytes<'static>>, ArrayError>
-    where
-        C: SyncChunkCacheTraits<Value = Self> + ?Sized,
-    {
-        let bytes = Self::partial_decoder(cache, array, chunk_indices, options, resources)?
-            .partial_decode(indexer, options, resources)?
-            .into_owned();
-        bytes.validate(indexer.len(), array.data_type())?;
-        Ok(Arc::new(bytes))
     }
 
     fn retrieve_chunk_into<C>(
@@ -127,6 +95,24 @@ impl SealedSync for SyncChunkCacheTypePartialDecoder {
             .map_err(ArrayError::from)
     }
 
+    fn retrieve_partial_chunk_bytes<C>(
+        cache: &C,
+        array: &dyn SyncCachedArray,
+        chunk_indices: &[u64],
+        indexer: &dyn Indexer,
+        options: &CodecOptions,
+        resources: &Resources,
+    ) -> Result<Arc<ArrayBytes<'static>>, ArrayError>
+    where
+        C: SyncChunkCacheTraits<Value = Self> + ?Sized,
+    {
+        let bytes = Self::partial_decoder(cache, array, chunk_indices, options, resources)?
+            .partial_decode(indexer, options, resources)?
+            .into_owned();
+        bytes.validate(indexer.len(), array.data_type())?;
+        Ok(Arc::new(bytes))
+    }
+
     fn retrieve_partial_chunk_into<C>(
         cache: &C,
         array: &dyn SyncCachedArray,
@@ -144,5 +130,19 @@ impl SealedSync for SyncChunkCacheTypePartialDecoder {
         decoder
             .partial_decode_into(indexer, output_target, options, resources)
             .map_err(ArrayError::from)
+    }
+
+    fn partial_decoder<C>(
+        cache: &C,
+        array: &dyn SyncCachedArray,
+        chunk_indices: &[u64],
+        options: &CodecOptions,
+        resources: &Resources,
+    ) -> Result<Arc<dyn SyncArrayPartialDecoderTraits>, ArrayError>
+    where
+        C: SyncChunkCacheTraits<Value = Self> + ?Sized,
+    {
+        validate_chunk_indices(array, chunk_indices)?;
+        retrieve_partial_decoder(cache, array, chunk_indices, options, resources)
     }
 }

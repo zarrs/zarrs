@@ -345,13 +345,6 @@ impl AsyncArrayPartialDecoderTraits for AsyncShardingPartialEncoder {
 
 #[maybe_send_sync::async_trait]
 impl AsyncArrayPartialEncoderTraits for AsyncShardingPartialEncoder {
-    async fn erase(&self) -> Result<(), super::CodecError> {
-        let mut shard_index = self.shard_index.lock().await;
-        self.input_output_handle.erase().await?;
-        shard_index.fill(u64::MAX);
-        Ok(())
-    }
-
     #[allow(clippy::too_many_lines)]
     #[allow(clippy::similar_names)]
     async fn partial_encode(
@@ -488,6 +481,13 @@ impl AsyncArrayPartialEncoderTraits for AsyncShardingPartialEncoder {
             resources,
         )
         .await
+    }
+
+    async fn erase(&self) -> Result<(), super::CodecError> {
+        let mut shard_index = self.shard_index.lock().await;
+        self.input_output_handle.erase().await?;
+        shard_index.fill(u64::MAX);
+        Ok(())
     }
 
     fn supports_partial_encode(&self) -> bool {

@@ -20,12 +20,16 @@ impl zarrs_data_type::FixedDataTypeTraits for BoolDataType {
 }
 
 impl zarrs_data_type::DataTypeTraits for BoolDataType {
-    fn configuration(&self, _version: zarrs_plugin::ZarrVersion) -> zarrs_metadata::Configuration {
-        zarrs_metadata::Configuration::default()
-    }
-
     fn into_data_type(self: std::sync::Arc<Self>) -> zarrs_data_type::DataType {
         zarrs_data_type::DataType::Fixed(self)
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn configuration(&self, _version: zarrs_plugin::ZarrVersion) -> zarrs_metadata::Configuration {
+        zarrs_metadata::Configuration::default()
     }
 
     fn fill_value(
@@ -61,10 +65,6 @@ impl zarrs_data_type::DataTypeTraits for BoolDataType {
             .try_into()
             .map_err(|_| zarrs_data_type::DataTypeFillValueError)?;
         Ok(FillValueMetadata::from(bytes[0] != 0))
-    }
-
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
     }
 
     fn compatible_element_types(&self) -> &'static [std::any::TypeId] {
