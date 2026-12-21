@@ -1,15 +1,15 @@
 use std::any::Any;
 use std::sync::{Arc, Mutex};
 
-use zarrs_byte_range::{ByteRange, extract_byte_ranges};
 use zarrs_plugin::{MaybeSend, MaybeSync};
-use zarrs_storage::byte_range::ByteRangeIterator;
+use zarrs_storage::byte_range::{ByteRange, ByteRangeIterator, extract_byte_ranges};
 use zarrs_storage::{
     OffsetBytesIterator, StorageError, StoreKey, SyncReadableStorageTraits,
     SyncReadableWritableStorageTraits,
 };
 
-use crate::{CodecError, CodecOptions, CowBytes, Resources};
+use crate::array::Resources;
+use zarrs_codec::{CodecError, CodecOptions, CowBytes};
 
 /// A shared synchronous partial bytes decoder.
 pub type SyncBytesPartialDecoder = Arc<dyn SyncBytesPartialDecoderTraits>;

@@ -67,29 +67,42 @@ pub use bytes_to_bytes::zlib::*;
 #[cfg(feature = "zstd")]
 pub use bytes_to_bytes::zstd::*;
 
+#[cfg(feature = "async")]
+mod array_partial_async;
+mod array_partial_sync;
+#[cfg(feature = "async")]
+mod bytes_partial_async;
+mod bytes_partial_sync;
+pub mod driver;
 pub(crate) mod planned_partial_decoder;
 pub(crate) mod planned_partial_encoder;
-pub use planned_partial_decoder::PlannedArrayPartialDecoder;
-#[cfg(feature = "async")]
-pub use planned_partial_encoder::AsyncPlannedArrayPartialEncoder;
-pub use planned_partial_encoder::SyncPlannedArrayPartialEncoder;
-pub use zarrs_codec::{
+
+pub use array_partial_sync::{
     ArrayPartialDecoderNoSubchunkingTraits, SyncArrayPartialDecoder,
     SyncArrayPartialDecoderDecodeIntoExt, SyncArrayPartialDecoderDirectDecodeTraits,
     SyncArrayPartialDecoderSubchunkingTraits, SyncArrayPartialDecoderTraits,
     SyncArrayPartialEncoder, SyncArrayPartialEncoderTraits,
 };
+pub use bytes_partial_sync::{
+    SyncBytesPartialDecoder, SyncBytesPartialDecoderTraits, SyncBytesPartialEncoder,
+    SyncBytesPartialEncoderTraits,
+};
+pub use planned_partial_decoder::PlannedArrayPartialDecoder;
 #[cfg(feature = "async")]
-pub use zarrs_codec::{
+pub use planned_partial_encoder::AsyncPlannedArrayPartialEncoder;
+pub use planned_partial_encoder::SyncPlannedArrayPartialEncoder;
+
+#[cfg(feature = "async")]
+pub use array_partial_async::{
     AsyncArrayPartialDecoder, AsyncArrayPartialDecoderDecodeIntoExt,
     AsyncArrayPartialDecoderDirectDecodeTraits, AsyncArrayPartialDecoderSubchunkingTraits,
     AsyncArrayPartialDecoderTraits, AsyncArrayPartialEncoder, AsyncArrayPartialEncoderTraits,
 };
-pub mod driver;
-
 #[cfg(feature = "async")]
-pub use zarrs_codec::{AsyncBytesPartialDecoderTraits, AsyncBytesPartialEncoderTraits};
-pub use zarrs_codec::{SyncBytesPartialDecoderTraits, SyncBytesPartialEncoderTraits};
+pub use bytes_partial_async::{
+    AsyncBytesPartialDecoder, AsyncBytesPartialDecoderTraits, AsyncBytesPartialEncoder,
+    AsyncBytesPartialEncoderTraits,
+};
 
 /// Re-export the `zarrs_codec` API.
 ///
@@ -158,20 +171,19 @@ pub(crate) mod test_helpers {
     use crate::array::Resources;
     use zarrs_codec::{
         ArrayToBytesCodec, BytesToBytesCodec, CodecError, CodecOptions, CodecSpecificOptions,
-        SyncBytesPartialDecoder, SyncBytesPartialEncoder, UnboundArrayToArrayCodec,
-        UnboundArrayToBytesCodec,
+        UnboundArrayToArrayCodec, UnboundArrayToBytesCodec,
     };
-    #[cfg(feature = "async")]
-    use zarrs_codec::{AsyncBytesPartialDecoder, AsyncBytesPartialEncoder};
     use zarrs_data_type::{DataType, FillValue};
 
     #[cfg(feature = "async")]
     use super::{
-        AsyncArrayPartialDecoder, AsyncArrayPartialEncoder, AsyncPlannedArrayPartialEncoder,
+        AsyncArrayPartialDecoder, AsyncArrayPartialEncoder, AsyncBytesPartialDecoder,
+        AsyncBytesPartialEncoder, AsyncPlannedArrayPartialEncoder,
     };
     use super::{
         BytesCodec, CodecChain, PlannedArrayPartialDecoder, SyncArrayPartialDecoder,
-        SyncArrayPartialEncoder, SyncPlannedArrayPartialEncoder,
+        SyncArrayPartialEncoder, SyncBytesPartialDecoder, SyncBytesPartialEncoder,
+        SyncPlannedArrayPartialEncoder,
     };
 
     pub(crate) fn bound_a2b_partial_decoder(

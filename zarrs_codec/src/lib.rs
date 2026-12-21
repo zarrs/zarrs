@@ -25,12 +25,6 @@ pub use array_bytes_fixed_disjoint_view::{
 
 mod codec_traits;
 pub use codec_traits::array::ArrayCodecTraits;
-pub use codec_traits::array_partial_sync::{
-    ArrayPartialDecoderNoSubchunkingTraits, SyncArrayPartialDecoder,
-    SyncArrayPartialDecoderDecodeIntoExt, SyncArrayPartialDecoderDirectDecodeTraits,
-    SyncArrayPartialDecoderSubchunkingTraits, SyncArrayPartialDecoderTraits,
-    SyncArrayPartialEncoder, SyncArrayPartialEncoderTraits,
-};
 pub use codec_traits::array_to_array::{
     ArrayToArrayCodec, ArrayToArrayCodecDecodeIntoExt, ArrayToArrayCodecDirectDecodeTraits,
     ArrayToArrayCodecGeometryIdentityTraits, ArrayToArrayCodecGeometryTraits,
@@ -42,28 +36,11 @@ pub use codec_traits::array_to_bytes::{
     ArrayToBytesCodecDirectDecoder, ArrayToBytesCodecSubchunkingTraits, ArrayToBytesCodecTraits,
     UnboundArrayToBytesCodec, UnboundArrayToBytesCodecTraits,
 };
-pub use codec_traits::bytes_partial_sync::{
-    SyncBytesPartialDecoder, SyncBytesPartialDecoderTraits, SyncBytesPartialEncoder,
-    SyncBytesPartialEncoderTraits,
-};
 pub use codec_traits::bytes_to_bytes::{
     BytesToBytesCodec, BytesToBytesCodecDirectDecodeTraits, BytesToBytesCodecTraits, SourceStep,
     copy_decoded_bytes_into, read_decoded_bytes_into,
 };
 pub use codec_traits::{CodecTraits, CodecTraitsV2, CodecTraitsV3};
-
-#[cfg(feature = "async")]
-pub use codec_traits::array_partial_async::{
-    AsyncArrayPartialDecoder, AsyncArrayPartialDecoderDecodeIntoExt,
-    AsyncArrayPartialDecoderDirectDecodeTraits, AsyncArrayPartialDecoderSubchunkingTraits,
-    AsyncArrayPartialDecoderTraits, AsyncArrayPartialEncoder, AsyncArrayPartialEncoderTraits,
-};
-#[cfg(feature = "async")]
-pub use codec_traits::bytes_partial_async::{
-    AsyncBytesPartialDecoder, AsyncBytesPartialDecoderTraits, AsyncBytesPartialEncoder,
-    AsyncBytesPartialEncoderTraits,
-};
-
 mod recommended_concurrency;
 pub use recommended_concurrency::RecommendedConcurrency;
 
@@ -513,7 +490,7 @@ mod chunk_grid_mapped {
         /// A chunk grid is resolvable for the whole array.
         Array(ChunkGrid),
         /// No global grid exists, but a grid is resolvable for each chunk via
-        /// [`SyncArrayPartialDecoderSubchunkingTraits::local_subchunk_grid`](crate::SyncArrayPartialDecoderSubchunkingTraits::local_subchunk_grid).
+        /// [`PreparedDecoder::local_subchunk_grids`](crate::plan::PreparedDecoder::local_subchunk_grids).
         ChunkLocal,
     }
 

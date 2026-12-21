@@ -17,6 +17,9 @@ use zarrs_metadata::ChunkShape;
 use zarrs_storage::StorageError;
 
 #[cfg(feature = "async")]
+use super::array_partial_async::async_partial_decode_into_by_value;
+use super::array_partial_sync::partial_decode_into_by_value;
+#[cfg(feature = "async")]
 use super::planned_partial_decoder::async_drive_prepare;
 use super::planned_partial_decoder::{drive_prepare, expect_array_value};
 #[cfg(feature = "async")]
@@ -268,13 +271,7 @@ where
         resources: &Resources,
     ) -> Result<(), CodecError> {
         if !self.trusted {
-            return zarrs_codec::SyncArrayPartialDecoderDecodeIntoExt::partial_decode_into(
-                self,
-                indexer,
-                output_target,
-                options,
-                resources,
-            );
+            return partial_decode_into_by_value(self, indexer, output_target, options, resources);
         }
         let _ = self.drive_decode(
             DecodeRequest {
@@ -487,7 +484,7 @@ where
         resources: &Resources,
     ) -> Result<(), CodecError> {
         if !self.trusted {
-            return zarrs_codec::AsyncArrayPartialDecoderDecodeIntoExt::partial_decode_into(
+            return async_partial_decode_into_by_value(
                 self,
                 indexer,
                 output_target,

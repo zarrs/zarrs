@@ -1,7 +1,8 @@
 #![allow(missing_docs)]
 
 use std::sync::Mutex;
-use zarrs_codec::{CodecOptions, Resources, SyncBytesPartialDecoderTraits};
+use zarrs::array::codec::SyncBytesPartialDecoderTraits;
+use zarrs::array::{CodecOptions, Resources};
 use zarrs_storage::byte_range::ByteRange;
 use zarrs_storage::store::MemoryStore;
 use zarrs_storage::{StoreKey, SyncWritableStorageTraits};
@@ -59,7 +60,7 @@ fn partial_decode_collections() {
 #[cfg(feature = "async")]
 #[test]
 fn async_partial_decode_collections() {
-    use zarrs_codec::AsyncBytesPartialDecoderTraits;
+    use zarrs::array::codec::AsyncBytesPartialDecoderTraits;
     use zarrs_storage::AsyncWritableStorageTraits;
     use zarrs_storage::store::MemoryStore;
 

@@ -38,9 +38,6 @@ pub mod cache;
 pub mod chunk_grid;
 pub mod chunk_key_encoding;
 pub mod codec;
-#[cfg(feature = "async")]
-pub use codec::AsyncPlannedArrayPartialEncoder;
-pub use codec::{PlannedArrayPartialDecoder, SyncPlannedArrayPartialEncoder};
 pub mod concurrency;
 pub mod data_type;
 pub mod storage_transformer;
@@ -71,27 +68,16 @@ pub use zarrs_codec::{
     ArrayBytesOffsets, ArrayBytesOffsetsCreateError, ArrayBytesOffsetsElement,
     ArrayBytesOffsetsIter, ArrayBytesOffsetsOutOfBoundsError, ArrayBytesOffsetsRangesIter,
     ArrayBytesOffsetsSlice, ArrayBytesOptional, ArrayBytesTarget, ArrayBytesTargetOptional,
-    ArrayBytesVariableLength, ArrayCodecTraits, ArrayPartialDecoderNoSubchunkingTraits,
-    ArrayToArrayCodec, ArrayToArrayCodecDecodeIntoExt, ArrayToArrayCodecTraits, ArrayToBytesCodec,
-    ArrayToBytesCodecDecodeIntoExt, ArrayToBytesCodecSubchunkingTraits, ArrayToBytesCodecTraits,
-    BytesDecodeInput, BytesDecodeSource, BytesRepresentation, BytesToBytesCodec,
-    BytesToBytesCodecTraits, ChunkGridDecoded, ChunkGridDecodedRef, Codec, CodecCreateError,
-    CodecError, CodecMetadataOptions, CodecOptions, CodecSpecificOptions, CodecTraits,
-    CodecTraitsV2, CodecTraitsV3, ComputeResources, CowBytes, IncompatibleOptionalMaskError,
-    RecommendedConcurrency, SyncArrayPartialDecoder, SyncArrayPartialDecoderDecodeIntoExt,
-    SyncArrayPartialDecoderSubchunkingTraits, SyncArrayPartialDecoderTraits,
-    SyncArrayPartialEncoder, SyncArrayPartialEncoderTraits, SyncBytesPartialDecoder,
-    SyncBytesPartialDecoderTraits, SyncBytesPartialEncoder, SyncBytesPartialEncoderTraits,
-    UnboundArrayToArrayCodec, UnboundArrayToArrayCodecTraits, UnboundArrayToBytesCodec,
-    UnboundArrayToBytesCodecTraits, ValidateChecksums, WithOptionalMaskError, copy_fill_value_into,
-    update_array_bytes,
-};
-#[cfg(feature = "async")]
-pub use zarrs_codec::{
-    AsyncArrayPartialDecoder, AsyncArrayPartialDecoderDecodeIntoExt,
-    AsyncArrayPartialDecoderSubchunkingTraits, AsyncArrayPartialDecoderTraits,
-    AsyncArrayPartialEncoder, AsyncArrayPartialEncoderTraits, AsyncBytesPartialDecoder,
-    AsyncBytesPartialDecoderTraits, AsyncBytesPartialEncoder, AsyncBytesPartialEncoderTraits,
+    ArrayBytesVariableLength, ArrayCodecTraits, ArrayToArrayCodec, ArrayToArrayCodecDecodeIntoExt,
+    ArrayToArrayCodecTraits, ArrayToBytesCodec, ArrayToBytesCodecDecodeIntoExt,
+    ArrayToBytesCodecSubchunkingTraits, ArrayToBytesCodecTraits, BytesDecodeInput,
+    BytesDecodeSource, BytesRepresentation, BytesToBytesCodec, BytesToBytesCodecTraits,
+    ChunkGridDecoded, ChunkGridDecodedRef, Codec, CodecCreateError, CodecError,
+    CodecMetadataOptions, CodecOptions, CodecSpecificOptions, CodecTraits, CodecTraitsV2,
+    CodecTraitsV3, ComputeResources, CowBytes, IncompatibleOptionalMaskError,
+    RecommendedConcurrency, UnboundArrayToArrayCodec, UnboundArrayToArrayCodecTraits,
+    UnboundArrayToBytesCodec, UnboundArrayToBytesCodecTraits, ValidateChecksums,
+    WithOptionalMaskError, copy_fill_value_into, update_array_bytes,
 };
 pub use zarrs_data_type::{
     DataType, DataTypeTraits, DataTypeTraitsV2, DataTypeTraitsV3, FillValue,
@@ -118,7 +104,22 @@ pub use self::array_ops::{
 #[cfg(feature = "async")]
 pub use self::array_ops::{AsyncArrayReadOps, AsyncArrayUpdateOps, AsyncArrayWriteOps};
 use self::chunk_grid::RegularChunkGrid;
-pub use self::codec::{CodecChain, CodecChainBound};
+pub use self::codec::{
+    ArrayPartialDecoderNoSubchunkingTraits, CodecChain, CodecChainBound,
+    PlannedArrayPartialDecoder, SyncArrayPartialDecoder, SyncArrayPartialDecoderDecodeIntoExt,
+    SyncArrayPartialDecoderDirectDecodeTraits, SyncArrayPartialDecoderSubchunkingTraits,
+    SyncArrayPartialDecoderTraits, SyncArrayPartialEncoder, SyncArrayPartialEncoderTraits,
+    SyncBytesPartialDecoder, SyncBytesPartialDecoderTraits, SyncBytesPartialEncoder,
+    SyncBytesPartialEncoderTraits, SyncPlannedArrayPartialEncoder,
+};
+#[cfg(feature = "async")]
+pub use self::codec::{
+    AsyncArrayPartialDecoder, AsyncArrayPartialDecoderDecodeIntoExt,
+    AsyncArrayPartialDecoderDirectDecodeTraits, AsyncArrayPartialDecoderSubchunkingTraits,
+    AsyncArrayPartialDecoderTraits, AsyncArrayPartialEncoder, AsyncArrayPartialEncoderTraits,
+    AsyncBytesPartialDecoder, AsyncBytesPartialDecoderTraits, AsyncBytesPartialEncoder,
+    AsyncBytesPartialEncoderTraits, AsyncPlannedArrayPartialEncoder,
+};
 pub use self::element::{Element, ElementError, ElementOwned};
 pub use self::element_order::ElementOrder;
 pub use self::from_array_bytes::FromArrayBytes;
@@ -368,7 +369,7 @@ pub fn chunk_shape_to_array_shape(chunk_shape: &[std::num::NonZeroU64]) -> Array
 /// **Standard [`Array`] retrieve methods do not perform any caching**.
 /// For this reason, retrieving multiple subsets in a chunk with [`retrieve_partial_chunk`](Array::retrieve_partial_chunk) is very inefficient and strongly discouraged.
 /// For example, consider that a compressed chunk may need to be retrieved and decoded in its entirety even if only a small part of the data is needed.
-/// In such situations, prefer to initialise a partial decoder for a chunk with [`partial_decoder`](Array::partial_decoder) and then retrieve multiple chunk subsets with [`partial_decode`](zarrs_codec::SyncArrayPartialDecoderTraits::partial_decode).
+/// In such situations, prefer to initialise a partial decoder for a chunk with [`partial_decoder`](Array::partial_decoder) and then retrieve multiple chunk subsets with [`partial_decode`](SyncArrayPartialDecoderTraits::partial_decode).
 /// The underlying codec chain will use a cache where efficient to optimise multiple partial decoding requests (see [`CodecChain`]).
 /// Another alternative is to use [Chunk Caching](#chunk-caching).
 ///

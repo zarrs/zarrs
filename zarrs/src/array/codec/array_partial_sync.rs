@@ -6,20 +6,21 @@ use zarrs_data_type::DataType;
 use zarrs_plugin::{MaybeSend, MaybeSync};
 use zarrs_storage::StorageError;
 
-use crate::{
-    ArrayBytes, ArrayBytesTarget, ArrayPartialDecoderNoSubchunkingTraits, CodecError, CodecOptions,
-    InvalidNumberOfElementsError, Resources, decode_into_array_bytes_target,
+use crate::array::Resources;
+use zarrs_codec::{
+    ArrayBytes, ArrayBytesTarget, CodecError, CodecOptions, InvalidNumberOfElementsError,
+    decode_into_array_bytes_target,
 };
 
-/// Subchunking traits for an asynchronous partial array decoder.
+/// Subchunking traits for a partial array decoder.
 ///
-/// This is the asynchronous equivalent of
-/// [`SyncArrayPartialDecoderSubchunkingTraits`](crate::SyncArrayPartialDecoderSubchunkingTraits).
+/// A partial decoder exposes subchunks if the codec that created it encodes a chunk as
+/// independently encoded subchunks (e.g. the `sharding_indexed` codec), or if it forwards the
+/// subchunks of an inner partial decoder.
 ///
 /// Implement [`ArrayPartialDecoderNoSubchunkingTraits`] instead of this trait for a partial decoder
 /// without subchunks.
-#[maybe_send_sync::async_trait]
-pub trait AsyncArrayPartialDecoderSubchunkingTraits: MaybeSend + MaybeSync {
+pub trait SyncArrayPartialDecoderSubchunkingTraits: MaybeSend + MaybeSync {
     /// Return the chunk-local subchunk grid hierarchy for this decoder.
     ///
     /// Grids are ordered from outermost to innermost and are relative to the decoded
@@ -28,7 +29,7 @@ pub trait AsyncArrayPartialDecoderSubchunkingTraits: MaybeSend + MaybeSync {
     ///
     /// # Errors
     /// Returns [`CodecError`] if the local grid cannot be resolved.
-    async fn local_subchunk_grids(
+    fn local_subchunk_grids(
         &self,
         options: &CodecOptions,
         resources: &Resources,
@@ -40,26 +41,27 @@ pub trait AsyncArrayPartialDecoderSubchunkingTraits: MaybeSend + MaybeSync {
     ///
     /// # Errors
     /// Returns [`CodecError`] if the local grid hierarchy cannot be resolved.
-    async fn local_subchunk_grid(
+    fn local_subchunk_grid(
         &self,
         options: &CodecOptions,
         resources: &Resources,
     ) -> Result<Option<ChunkGrid>, CodecError> {
         Ok(self
-            .local_subchunk_grids(options, resources)
-            .await?
+            .local_subchunk_grids(options, resources)?
             .into_iter()
             .next()
             .flatten())
     }
 }
 
-#[maybe_send_sync::async_trait]
-impl<T> AsyncArrayPartialDecoderSubchunkingTraits for T
+/// Marker trait for partial array decoders that do not expose subchunks.
+pub trait ArrayPartialDecoderNoSubchunkingTraits {}
+
+impl<T> SyncArrayPartialDecoderSubchunkingTraits for T
 where
     T: ArrayPartialDecoderNoSubchunkingTraits + MaybeSend + MaybeSync + ?Sized,
 {
-    async fn local_subchunk_grids(
+    fn local_subchunk_grids(
         &self,
         _options: &CodecOptions,
         _resources: &Resources,
@@ -68,13 +70,12 @@ where
     }
 }
 
-/// A shared asynchronous partial array decoder.
-pub type AsyncArrayPartialDecoder = Arc<dyn AsyncArrayPartialDecoderTraits>;
+/// A shared synchronous partial array decoder.
+pub type SyncArrayPartialDecoder = Arc<dyn SyncArrayPartialDecoderTraits>;
 
-/// Asynchronous partial array decoder traits.
-#[maybe_send_sync::async_trait]
-pub trait AsyncArrayPartialDecoderTraits:
-    AsyncArrayPartialDecoderSubchunkingTraits + Any + MaybeSend + MaybeSync
+/// Partial array decoder traits.
+pub trait SyncArrayPartialDecoderTraits:
+    SyncArrayPartialDecoderSubchunkingTraits + Any + MaybeSend + MaybeSync
 {
     /// Return the data type of the partial decoder.
     fn data_type(&self) -> &DataType;
@@ -83,7 +84,7 @@ pub trait AsyncArrayPartialDecoderTraits:
     ///
     /// # Errors
     /// Returns [`StorageError`] if a storage operation fails.
-    async fn exists(&self) -> Result<bool, StorageError>;
+    fn exists(&self) -> Result<bool, StorageError>;
 
     /// Returns the size of chunk bytes held by the partial decoder.
     ///
@@ -92,24 +93,26 @@ pub trait AsyncArrayPartialDecoderTraits:
 
     /// Partially decode a chunk.
     ///
+    /// If the inner `input_handle` is a bytes decoder and partial decoding returns [`None`], then the array subsets have the fill value.
+    ///
     /// # Implementation Requirements
     /// Implementations **must** reject an `indexer` that is out-of-bounds of the shape the partial
     /// codec was created with, or that has an incompatible dimensionality, by returning
     /// [`IndexerError`](zarrs_chunk_grid::IndexerError).
     ///
     /// # Errors
-    /// Returns [`CodecError`] if a codec fails, array subset is invalid, or the array subset shape does not match array view subset shape.
-    async fn partial_decode<'a>(
-        &'a self,
+    /// Returns [`CodecError`] if a codec fails or an array subset is invalid.
+    fn partial_decode(
+        &self,
         indexer: &dyn Indexer,
         options: &CodecOptions,
         resources: &Resources,
-    ) -> Result<ArrayBytes<'a>, CodecError>;
+    ) -> Result<ArrayBytes<'_>, CodecError>;
 
-    /// Return this decoder as a [`AsyncArrayPartialDecoderDirectDecodeTraits`] if it decodes directly into targets.
+    /// Return this decoder as a [`SyncArrayPartialDecoderDirectDecodeTraits`] if it decodes directly into targets.
     ///
-    /// Defaults to [`None`], so [`AsyncArrayPartialDecoderDecodeIntoExt::partial_decode_into`] decodes with [`partial_decode`](Self::partial_decode) and copies into the target.
-    fn as_direct_decoder(&self) -> Option<&dyn AsyncArrayPartialDecoderDirectDecodeTraits> {
+    /// Defaults to [`None`], so [`SyncArrayPartialDecoderDecodeIntoExt::partial_decode_into`] decodes with [`partial_decode`](Self::partial_decode) and copies into the target.
+    fn as_direct_decoder(&self) -> Option<&dyn SyncArrayPartialDecoderDirectDecodeTraits> {
         None
     }
 
@@ -122,16 +125,15 @@ pub trait AsyncArrayPartialDecoderTraits:
 
 /// Direct partial decoding into a preallocated target.
 ///
-/// Return a decoder from [`AsyncArrayPartialDecoderTraits::as_direct_decoder`] to use it.
-/// Decode with [`AsyncArrayPartialDecoderDecodeIntoExt::partial_decode_into`], which falls back to [`partial_decode`](AsyncArrayPartialDecoderTraits::partial_decode) and a copy for decoders without a direct decoder.
+/// Return a decoder from [`SyncArrayPartialDecoderTraits::as_direct_decoder`] to use it.
+/// Decode with [`SyncArrayPartialDecoderDecodeIntoExt::partial_decode_into`], which falls back to [`partial_decode`](SyncArrayPartialDecoderTraits::partial_decode) and a copy for decoders without a direct decoder.
 ///
 /// # Safety
 /// Callers may assume that a target is initialised when [`partial_decode_into_direct`](Self::partial_decode_into_direct) succeeds, so an implementation must:
-/// - never write uninitialised values to `output_target`, and write only mask bytes with the representation defined by [`ArrayBytesMask`](crate::ArrayBytesMask);
+/// - never write uninitialised values to `output_target`, and write only mask bytes with the representation defined by [`ArrayBytesMask`](zarrs_codec::ArrayBytesMask);
 /// - initialise every element of `output_target` (the data and every optional mask) before returning `Ok`.
-#[maybe_send_sync::async_trait]
-pub unsafe trait AsyncArrayPartialDecoderDirectDecodeTraits:
-    AsyncArrayPartialDecoderTraits
+pub unsafe trait SyncArrayPartialDecoderDirectDecodeTraits:
+    SyncArrayPartialDecoderTraits
 {
     /// Partially decode into a preallocated output, which may be uninitialised.
     ///
@@ -144,7 +146,7 @@ pub unsafe trait AsyncArrayPartialDecoderDirectDecodeTraits:
     /// # Errors
     /// Returns [`CodecError`] if a codec or storage operation fails, or the number of elements in `indexer` does not match the number of elements in `output_target`.
     /// `output_target` may have been partially written.
-    async fn partial_decode_into_direct(
+    fn partial_decode_into_direct(
         &self,
         indexer: &dyn Indexer,
         output_target: &mut ArrayBytesTarget<'_>,
@@ -153,27 +155,27 @@ pub unsafe trait AsyncArrayPartialDecoderDirectDecodeTraits:
     ) -> Result<(), CodecError>;
 }
 
-/// Partial decoding into a preallocated target for asynchronous partial decoders.
+/// Partial decoding into a preallocated target.
 ///
-/// This is implemented for every [`AsyncArrayPartialDecoderTraits`] and cannot be overridden, so unsafe code can rely on it.
-pub trait AsyncArrayPartialDecoderDecodeIntoExt: AsyncArrayPartialDecoderTraits {
-    /// Partially decode `indexer` into `output_target` with [`AsyncArrayPartialDecoderDirectDecodeTraits::partial_decode_into_direct`], or with [`partial_decode`](AsyncArrayPartialDecoderTraits::partial_decode) and a copy if the decoder has no direct decoder.
+/// This is implemented for every [`SyncArrayPartialDecoderTraits`] and cannot be overridden, so unsafe code can rely on it.
+pub trait SyncArrayPartialDecoderDecodeIntoExt: SyncArrayPartialDecoderTraits {
+    /// Partially decode `indexer` into `output_target` with [`SyncArrayPartialDecoderDirectDecodeTraits::partial_decode_into_direct`], or with [`partial_decode`](SyncArrayPartialDecoderTraits::partial_decode) and a copy if the decoder has no direct decoder.
     ///
     /// Every element of `output_target` is initialised on success.
     ///
     /// # Errors
-    /// Returns [`CodecError`] if decoding fails (see [`AsyncArrayPartialDecoderDirectDecodeTraits::partial_decode_into_direct`]).
+    /// Returns [`CodecError`] if decoding fails (see [`SyncArrayPartialDecoderDirectDecodeTraits::partial_decode_into_direct`]).
     fn partial_decode_into(
         &self,
         indexer: &dyn Indexer,
         output_target: &mut ArrayBytesTarget<'_>,
         options: &CodecOptions,
         resources: &Resources,
-    ) -> impl Future<Output = Result<(), CodecError>> + MaybeSend;
+    ) -> Result<(), CodecError>;
 }
 
-impl<T: AsyncArrayPartialDecoderTraits + ?Sized> AsyncArrayPartialDecoderDecodeIntoExt for T {
-    async fn partial_decode_into(
+impl<T: SyncArrayPartialDecoderTraits + ?Sized> SyncArrayPartialDecoderDecodeIntoExt for T {
+    fn partial_decode_into(
         &self,
         indexer: &dyn Indexer,
         output_target: &mut ArrayBytesTarget<'_>,
@@ -181,18 +183,14 @@ impl<T: AsyncArrayPartialDecoderTraits + ?Sized> AsyncArrayPartialDecoderDecodeI
         resources: &Resources,
     ) -> Result<(), CodecError> {
         if let Some(decoder) = self.as_direct_decoder() {
-            return decoder
-                .partial_decode_into_direct(indexer, output_target, options, resources)
-                .await;
+            return decoder.partial_decode_into_direct(indexer, output_target, options, resources);
         }
-        async_partial_decode_into_by_value(self, indexer, output_target, options, resources).await
+        partial_decode_into_by_value(self, indexer, output_target, options, resources)
     }
 }
 
 /// Partially decode `indexer` with `decoder` into a value, then copy it into `output_target`.
-pub(crate) async fn async_partial_decode_into_by_value<
-    T: AsyncArrayPartialDecoderTraits + ?Sized,
->(
+pub(crate) fn partial_decode_into_by_value<T: SyncArrayPartialDecoderTraits + ?Sized>(
     decoder: &T,
     indexer: &dyn Indexer,
     output_target: &mut ArrayBytesTarget<'_>,
@@ -204,17 +202,16 @@ pub(crate) async fn async_partial_decode_into_by_value<
             InvalidNumberOfElementsError::new(indexer.len(), output_target.num_elements()).into(),
         );
     }
-    let decoded_value = decoder.partial_decode(indexer, options, resources).await?;
+    let decoded_value = decoder.partial_decode(indexer, options, resources)?;
     decode_into_array_bytes_target(decoder.data_type(), &decoded_value, output_target)
 }
 
-/// A shared asynchronous partial array encoder.
-pub type AsyncArrayPartialEncoder = Arc<dyn AsyncArrayPartialEncoderTraits>;
+/// A shared synchronous partial array encoder.
+pub type SyncArrayPartialEncoder = Arc<dyn SyncArrayPartialEncoderTraits>;
 
-/// Asynchronous partial array encoder traits.
-#[maybe_send_sync::async_trait]
-pub trait AsyncArrayPartialEncoderTraits:
-    AsyncArrayPartialDecoderTraits + Any + MaybeSend + MaybeSync
+/// Partial array encoder traits.
+pub trait SyncArrayPartialEncoderTraits:
+    SyncArrayPartialDecoderTraits + Any + MaybeSend + MaybeSync
 {
     /// Partially encode a chunk.
     ///
@@ -225,7 +222,7 @@ pub trait AsyncArrayPartialEncoderTraits:
     ///
     /// # Errors
     /// Returns [`CodecError`] if a codec fails or an array subset is invalid.
-    async fn partial_encode(
+    fn partial_encode(
         &self,
         indexer: &dyn Indexer,
         bytes: &ArrayBytes<'_>,
@@ -237,7 +234,7 @@ pub trait AsyncArrayPartialEncoderTraits:
     ///
     /// # Errors
     /// Returns an error if there is an underlying store error.
-    async fn erase(&self) -> Result<(), CodecError>;
+    fn erase(&self) -> Result<(), CodecError>;
 
     /// Returns whether this encoder supports partial encoding.
     ///

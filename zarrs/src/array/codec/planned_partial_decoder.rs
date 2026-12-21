@@ -17,6 +17,9 @@ use zarrs_storage::byte_range::ByteRangeIterator;
 use zarrs_storage::{Bytes, StorageError};
 
 #[cfg(feature = "async")]
+use super::array_partial_async::async_partial_decode_into_by_value;
+use super::array_partial_sync::partial_decode_into_by_value;
+#[cfg(feature = "async")]
 use super::{
     AsyncArrayPartialDecoderDirectDecodeTraits, AsyncArrayPartialDecoderSubchunkingTraits,
     AsyncArrayPartialDecoderTraits, AsyncBytesPartialDecoderTraits,
@@ -463,13 +466,7 @@ where
         resources: &Resources,
     ) -> Result<(), CodecError> {
         if !self.trusted {
-            return zarrs_codec::SyncArrayPartialDecoderDecodeIntoExt::partial_decode_into(
-                self,
-                indexer,
-                output_target,
-                options,
-                resources,
-            );
+            return partial_decode_into_by_value(self, indexer, output_target, options, resources);
         }
         let _ = self.drive_decode_sync(
             DecodeRequest {
@@ -577,7 +574,7 @@ where
         resources: &Resources,
     ) -> Result<(), CodecError> {
         if !self.trusted {
-            return zarrs_codec::AsyncArrayPartialDecoderDecodeIntoExt::partial_decode_into(
+            return async_partial_decode_into_by_value(
                 self,
                 indexer,
                 output_target,
