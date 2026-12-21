@@ -93,8 +93,8 @@ impl SyncBytesPartialDecoderTraits for ExistsHandle {
         decoded_regions: ByteRangeIterator,
         _options: &CodecOptions,
         _resources: &Resources,
-    ) -> Result<Option<Vec<CowBytes<'_>>>, zarrs_codec::CodecError> {
-        Ok(self.read(decoded_regions)?)
+    ) -> Result<Option<Vec<CowBytes<'_>>>, StorageError> {
+        self.read(decoded_regions)
     }
 
     fn supports_partial_decode(&self) -> bool {
@@ -108,7 +108,7 @@ impl SyncBytesPartialEncoderTraits for ExistsHandle {
         bytes: CowBytes<'_>,
         _options: &CodecOptions,
         _resources: &Resources,
-    ) -> Result<(), zarrs_codec::CodecError> {
+    ) -> Result<(), StorageError> {
         self.write(bytes);
         Ok(())
     }
@@ -118,12 +118,12 @@ impl SyncBytesPartialEncoderTraits for ExistsHandle {
         offset_values: OffsetBytesIterator<CowBytes<'_>>,
         _options: &CodecOptions,
         _resources: &Resources,
-    ) -> Result<(), zarrs_codec::CodecError> {
+    ) -> Result<(), StorageError> {
         self.write_partial(offset_values);
         Ok(())
     }
 
-    fn erase(&self) -> Result<(), zarrs_codec::CodecError> {
+    fn erase(&self) -> Result<(), StorageError> {
         *self.data.lock().unwrap() = None;
         Ok(())
     }
@@ -149,8 +149,8 @@ impl zarrs::array::codec::AsyncBytesPartialDecoderTraits for ExistsHandle {
         decoded_regions: ByteRangeIterator<'_>,
         _options: &CodecOptions,
         _resources: &Resources,
-    ) -> Result<Option<Vec<CowBytes<'a>>>, zarrs_codec::CodecError> {
-        Ok(self.read(decoded_regions)?)
+    ) -> Result<Option<Vec<CowBytes<'a>>>, StorageError> {
+        self.read(decoded_regions)
     }
 
     fn supports_partial_decode(&self) -> bool {
@@ -166,7 +166,7 @@ impl zarrs::array::codec::AsyncBytesPartialEncoderTraits for ExistsHandle {
         bytes: CowBytes<'_>,
         _options: &CodecOptions,
         _resources: &Resources,
-    ) -> Result<(), zarrs_codec::CodecError> {
+    ) -> Result<(), StorageError> {
         self.write(bytes);
         Ok(())
     }
@@ -176,12 +176,12 @@ impl zarrs::array::codec::AsyncBytesPartialEncoderTraits for ExistsHandle {
         offset_values: OffsetBytesIterator<'a, CowBytes<'_>>,
         _options: &CodecOptions,
         _resources: &Resources,
-    ) -> Result<(), zarrs_codec::CodecError> {
+    ) -> Result<(), StorageError> {
         self.write_partial(offset_values);
         Ok(())
     }
 
-    async fn erase(&self) -> Result<(), zarrs_codec::CodecError> {
+    async fn erase(&self) -> Result<(), StorageError> {
         *self.data.lock().unwrap() = None;
         Ok(())
     }

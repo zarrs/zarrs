@@ -4,7 +4,7 @@ use std::num::NonZeroU64;
 use std::sync::Arc;
 
 use zarrs::array::codec::{
-    BytesCodec, CodecChain, CodecChainBound, PlannedArrayPartialDecoder,
+    BytesCodec, CodecChain, CodecChainBound, CodecIoError, PlannedArrayPartialDecoder,
     SyncArrayPartialDecoderTraits, SyncArrayPartialEncoderTraits, SyncBytesPartialDecoderTraits,
     SyncPlannedArrayPartialEncoder, VlenCodec,
 };
@@ -404,7 +404,10 @@ fn codec_chain_undefined_fill_value_missing_input() {
                 .map(|_| ())
         });
         assert!(
-            matches!(decoded, Err(CodecError::UndefinedFillValue)),
+            matches!(
+                decoded,
+                Err(CodecIoError::Codec(CodecError::UndefinedFillValue))
+            ),
             "{name}"
         );
 
@@ -423,7 +426,10 @@ fn codec_chain_undefined_fill_value_missing_input() {
         let encoder = SyncPlannedArrayPartialEncoder::new(codec, input, &shape);
         let encoded = encoder.partial_encode(&subset, &bytes, &options, &Resources::default());
         assert!(
-            matches!(encoded, Err(CodecError::UndefinedFillValue)),
+            matches!(
+                encoded,
+                Err(CodecIoError::Codec(CodecError::UndefinedFillValue))
+            ),
             "{name}"
         );
         assert_eq!(store.list().unwrap(), Vec::<StoreKey>::new());
@@ -683,7 +689,7 @@ fn codec_chain_prepare_decode_caches_whole_chunk_a2a_over_streaming_a2b() {
             decoded_regions: ByteRangeIterator,
             options: &CodecOptions,
             resources: &Resources,
-        ) -> Result<Option<Vec<CowBytes<'_>>>, CodecError> {
+        ) -> Result<Option<Vec<CowBytes<'_>>>, StorageError> {
             self.reads.fetch_add(1, Ordering::SeqCst);
             self.bytes
                 .partial_decode_many(decoded_regions, options, resources)

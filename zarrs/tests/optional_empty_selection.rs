@@ -11,7 +11,9 @@ use zarrs::array::codec::driver::drive;
 use zarrs::array::codec::plan::{
     ByteSource, DecodeRequest, PlanIndexer, RangeDecoder, TaskTarget, TaskValue,
 };
-use zarrs::array::codec::{BytesCodec, CodecChain, PackBitsCodec, SyncBytesPartialDecoderTraits};
+use zarrs::array::codec::{
+    BytesCodec, CodecChain, CodecIoError, PackBitsCodec, SyncBytesPartialDecoderTraits,
+};
 use zarrs::array::{
     ArraySubset, FillValue, PlannedArrayPartialDecoder, Resources, SyncArrayPartialDecoderTraits,
     data_type,
@@ -72,7 +74,7 @@ impl SyncBytesPartialDecoderTraits for CountingHandle {
         decoded_regions: ByteRangeIterator,
         _options: &CodecOptions,
         _resources: &Resources,
-    ) -> Result<Option<Vec<CowBytes<'_>>>, CodecError> {
+    ) -> Result<Option<Vec<CowBytes<'_>>>, StorageError> {
         self.reads.fetch_add(1, Ordering::Relaxed);
         let Some(data) = self.data.as_ref() else {
             return Ok(None);
@@ -176,7 +178,7 @@ fn decode_empty(
     fill_value: Option<FillValue>,
     source: ByteSource<'static>,
     handle: &CountingHandle,
-) -> Result<ArrayBytes<'static>, CodecError> {
+) -> Result<ArrayBytes<'static>, CodecIoError> {
     let task = codec(fill_value).plan_decode(
         source,
         &shape(),

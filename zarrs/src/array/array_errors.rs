@@ -5,7 +5,7 @@ use zarrs_codec::{CodecCreateError, CodecError};
 use zarrs_data_type::{DataTypeCreateError, FillValue};
 use zarrs_metadata::FillValueMetadata;
 
-use super::{ArrayBytesFixedDisjointViewCreateError, ArrayShape};
+use super::{ArrayBytesFixedDisjointViewCreateError, ArrayShape, CodecIoError};
 use crate::array::{ArraySubset, ArraySubsetError, IncompatibleDimensionalityError};
 use crate::node::NodePathError;
 use zarrs_chunk_key_encoding::{ChunkKeyEncodingCreateError, ChunkKeyEncodingError};
@@ -149,6 +149,15 @@ pub enum ArrayError {
     Other(String),
 }
 
+impl From<CodecIoError> for ArrayError {
+    fn from(err: CodecIoError) -> Self {
+        match err {
+            CodecIoError::Codec(err) => Self::CodecError(err),
+            CodecIoError::Storage(err) => Self::StorageError(err),
+        }
+    }
+}
+
 impl From<zarrs_codec::ExpectedFixedLengthBytesError> for ArrayError {
     fn from(err: zarrs_codec::ExpectedFixedLengthBytesError) -> Self {
         Self::CodecError(err.into())
@@ -206,6 +215,7 @@ mod tests {
     #[cfg(target_pointer_width = "64")]
     fn error_sizes() {
         assert!(size_of::<CodecError>() <= 56);
+        assert!(size_of::<CodecIoError>() <= 64);
         assert!(size_of::<ArrayError>() <= 64);
     }
 }

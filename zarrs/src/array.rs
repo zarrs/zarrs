@@ -105,7 +105,7 @@ pub use self::array_ops::{
 pub use self::array_ops::{AsyncArrayReadOps, AsyncArrayUpdateOps, AsyncArrayWriteOps};
 use self::chunk_grid::RegularChunkGrid;
 pub use self::codec::{
-    ArrayPartialDecoderNoSubchunkingTraits, CodecChain, CodecChainBound,
+    ArrayPartialDecoderNoSubchunkingTraits, CodecChain, CodecChainBound, CodecIoError,
     PlannedArrayPartialDecoder, SyncArrayPartialDecoder, SyncArrayPartialDecoderDecodeIntoExt,
     SyncArrayPartialDecoderDirectDecodeTraits, SyncArrayPartialDecoderSubchunkingTraits,
     SyncArrayPartialDecoderTraits, SyncArrayPartialEncoder, SyncArrayPartialEncoderTraits,

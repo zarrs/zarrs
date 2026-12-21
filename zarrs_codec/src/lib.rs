@@ -67,7 +67,6 @@ use thiserror::Error;
 pub use zarrs_byte_range as byte_range;
 use zarrs_byte_range::InvalidByteRangeError;
 use zarrs_metadata::{ArrayShape, Configuration};
-use zarrs_storage::StorageError;
 
 use std::sync::{Arc, LazyLock};
 
@@ -976,9 +975,6 @@ pub enum CodecError {
     /// An embedded checksum does not match the decoded value.
     #[error("the checksum is invalid")]
     InvalidChecksum,
-    /// A store error.
-    #[error(transparent)]
-    StorageError(#[from] StorageError),
     /// Unsupported data type.
     #[error("{}", format_unsupported_data_type(.0, .1))]
     UnsupportedDataType(DataType, String),

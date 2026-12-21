@@ -10,12 +10,12 @@ use ambisync::ambisync;
 use unsafe_cell_slice::UnsafeCellSlice;
 #[ambisync]
 use zarrs::array::cache::AsyncChunkCachePartialDecoder;
-use zarrs::array::codec::BytesCodec;
 use zarrs::array::codec::array_to_bytes::packbits::PackBitsCodec;
 use zarrs::array::codec::array_to_bytes::sharding::ShardingCodecBuilder;
 use zarrs::array::codec::bytes_to_bytes::adler32::{Adler32Codec, Adler32CodecConfiguration};
 use zarrs::array::codec::bytes_to_bytes::crc32c::{Crc32cCodec, Crc32cCodecConfiguration};
 use zarrs::array::codec::bytes_to_bytes::fletcher32::Fletcher32Codec;
+use zarrs::array::codec::{BytesCodec, CodecIoError};
 use zarrs::array::{
     Array, ArrayBuilder, ArrayBytesFixedDisjointView, ArrayBytesTarget, ArrayCached, ArrayError,
     ArraySubset, BytesToBytesCodec, CodecChain, FillValue, PlannedArrayPartialDecoder,
@@ -355,7 +355,10 @@ async fn async_partial_decode_checksums() -> TestResult {
                             .await;
                         if corrupt && validate == ValidateChecksums::Always {
                             assert!(
-                                matches!(result, Err(CodecError::InvalidChecksum)),
+                                matches!(
+                                    result,
+                                    Err(CodecIoError::Codec(CodecError::InvalidChecksum))
+                                ),
                                 "{codec:?}"
                             );
                         } else {
@@ -480,7 +483,7 @@ async fn async_whole_chunk_partial_decoder_reads() -> TestResult {
                                     &Resources::default()
                                 )
                                 .await,
-                            Err(CodecError::InvalidChecksum)
+                            Err(CodecIoError::Codec(CodecError::InvalidChecksum))
                         ),
                         "{context} {options:?}"
                     );
@@ -572,7 +575,7 @@ async fn async_whole_chunk_partial_decode_into() -> TestResult {
                         &Resources::default(),
                     )
                     .await,
-                Err(CodecError::InvalidNumberOfElements(_))
+                Err(CodecIoError::Codec(CodecError::InvalidNumberOfElements(_)))
             ),
             "{codec:?}"
         );
@@ -599,7 +602,7 @@ async fn async_whole_chunk_partial_decode_into() -> TestResult {
                         &Resources::default(),
                     )
                     .await,
-                Err(CodecError::InvalidChecksum)
+                Err(CodecIoError::Codec(CodecError::InvalidChecksum))
             ),
             "{codec:?}"
         );
@@ -662,11 +665,17 @@ async fn async_whole_chunk_partial_decoder_missing_chunk() -> TestResult {
                 assert_eq!(output, [7; 32], "{context}");
             } else {
                 assert!(
-                    matches!(decoded, Err(CodecError::UndefinedFillValue)),
+                    matches!(
+                        decoded,
+                        Err(CodecIoError::Codec(CodecError::UndefinedFillValue))
+                    ),
                     "{context}"
                 );
                 assert!(
-                    matches!(decoded_into, Err(CodecError::UndefinedFillValue)),
+                    matches!(
+                        decoded_into,
+                        Err(CodecIoError::Codec(CodecError::UndefinedFillValue))
+                    ),
                     "{context}"
                 );
             }

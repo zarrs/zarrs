@@ -224,7 +224,7 @@ mod tests {
 
     use crate::array::Resources;
     use crate::array::codec::{
-        ArrayPartialDecoderNoSubchunkingTraits, SyncArrayPartialDecoderTraits,
+        ArrayPartialDecoderNoSubchunkingTraits, CodecIoError, SyncArrayPartialDecoderTraits,
     };
     use zarrs_codec::{ArrayBytes, CodecOptions};
     use zarrs_storage::Bytes;
@@ -716,7 +716,7 @@ mod tests {
             _indexer: &dyn crate::array::Indexer,
             _options: &CodecOptions,
             _resources: &Resources,
-        ) -> Result<ArrayBytes<'_>, zarrs_codec::CodecError> {
+        ) -> Result<ArrayBytes<'_>, CodecIoError> {
             unreachable!()
         }
 
@@ -802,7 +802,7 @@ mod tests {
             _indexer: &dyn crate::array::Indexer,
             _options: &CodecOptions,
             _resources: &Resources,
-        ) -> Result<ArrayBytes<'_>, zarrs_codec::CodecError> {
+        ) -> Result<ArrayBytes<'_>, CodecIoError> {
             unreachable!()
         }
 

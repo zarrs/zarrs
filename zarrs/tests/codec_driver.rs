@@ -5,11 +5,13 @@ use std::sync::Arc;
 use zarrs::array::codec::driver::{drive, drive_write};
 use zarrs::array::codec::plan::{ByteSource, Outcome, Reads, Task, TaskValue, WriteOp};
 use zarrs::array::codec::stream::BytePayload;
-use zarrs::array::codec::{SyncBytesPartialDecoderTraits, SyncBytesPartialEncoderTraits};
+use zarrs::array::codec::{
+    CodecIoError, SyncBytesPartialDecoderTraits, SyncBytesPartialEncoderTraits,
+};
 use zarrs::array::{ArrayError, CodecError, CodecOptions, CowBytes, Resources};
 use zarrs::storage::byte_range::{ByteRange, ByteRangeIterator};
 use zarrs::storage::store::MemoryStore;
-use zarrs::storage::{OffsetBytesIterator, StorageError, StoreKey};
+use zarrs::storage::{OffsetBytesIterator, StorageError, StoreKey, SyncWritableStorageTraits};
 
 struct FailingHandle;
 
@@ -27,8 +29,8 @@ impl SyncBytesPartialDecoderTraits for FailingHandle {
         _decoded_regions: ByteRangeIterator,
         _options: &CodecOptions,
         _resources: &Resources,
-    ) -> Result<Option<Vec<CowBytes<'_>>>, CodecError> {
-        Err(StorageError::Other("read failed".into()).into())
+    ) -> Result<Option<Vec<CowBytes<'_>>>, StorageError> {
+        Err(StorageError::Other("read failed".into()))
     }
 
     fn supports_partial_decode(&self) -> bool {
@@ -42,8 +44,8 @@ impl SyncBytesPartialEncoderTraits for FailingHandle {
         _bytes: CowBytes<'_>,
         _options: &CodecOptions,
         _resources: &Resources,
-    ) -> Result<(), CodecError> {
-        Err(StorageError::Other("write failed".into()).into())
+    ) -> Result<(), StorageError> {
+        Err(StorageError::Other("write failed".into()))
     }
 
     fn partial_encode_many(
@@ -51,12 +53,12 @@ impl SyncBytesPartialEncoderTraits for FailingHandle {
         _offset_values: OffsetBytesIterator<CowBytes<'_>>,
         _options: &CodecOptions,
         _resources: &Resources,
-    ) -> Result<(), CodecError> {
-        Err(StorageError::Other("partial write failed".into()).into())
+    ) -> Result<(), StorageError> {
+        Err(StorageError::Other("partial write failed".into()))
     }
 
-    fn erase(&self) -> Result<(), CodecError> {
-        Err(StorageError::Other("erase failed".into()).into())
+    fn erase(&self) -> Result<(), StorageError> {
+        Err(StorageError::Other("erase failed".into()))
     }
 
     fn supports_partial_encode(&self) -> bool {
@@ -65,7 +67,7 @@ impl SyncBytesPartialEncoderTraits for FailingHandle {
 }
 
 #[test]
-fn public_sync_drivers_and_errors() {
+fn public_sync_drivers_and_error_separation() {
     let store = Arc::new(MemoryStore::new());
     let key = StoreKey::new("driver-test").unwrap();
     let handle = (store.clone(), key.clone());
@@ -97,7 +99,7 @@ fn public_sync_drivers_and_errors() {
     };
     assert_eq!(bytes.as_ref(), &[20, 30]);
 
-    // Storage failures surface as CodecError::StorageError.
+    // Storage failures surface as CodecIoError::Storage and convert to ArrayError::StorageError.
     let err = drive(
         Task::read(
             ByteSource::external(),
@@ -109,14 +111,8 @@ fn public_sync_drivers_and_errors() {
         &resources,
     )
     .unwrap_err();
-    assert!(matches!(
-        err,
-        CodecError::StorageError(StorageError::Other(_))
-    ));
-    assert!(matches!(
-        ArrayError::from(err),
-        ArrayError::CodecError(CodecError::StorageError(_))
-    ));
+    assert!(matches!(err, CodecIoError::Storage(StorageError::Other(_))));
+    assert!(matches!(ArrayError::from(err), ArrayError::StorageError(_)));
 
     let write_err = drive_write(
         Task::ready(Outcome::write([WriteOp::Erase], TaskValue::None)),
@@ -127,10 +123,10 @@ fn public_sync_drivers_and_errors() {
     .unwrap_err();
     assert!(matches!(
         write_err,
-        CodecError::StorageError(StorageError::Other(_))
+        CodecIoError::Storage(StorageError::Other(_))
     ));
 
-    // Codec failures convert to ArrayError::CodecError.
+    // Codec failures surface as CodecIoError::Codec and convert to ArrayError::CodecError.
     let codec_err = drive(
         Task::compute(|_| Err(CodecError::InvalidChecksum)),
         &handle,
@@ -138,16 +134,26 @@ fn public_sync_drivers_and_errors() {
         &resources,
     )
     .unwrap_err();
-    assert!(matches!(codec_err, CodecError::InvalidChecksum));
+    assert!(matches!(
+        codec_err,
+        CodecIoError::Codec(CodecError::InvalidChecksum)
+    ));
     assert!(matches!(
         ArrayError::from(codec_err),
         ArrayError::CodecError(CodecError::InvalidChecksum)
     ));
+
+    // Byte handles return StorageError directly on invalid byte ranges.
+    store.set(&key, vec![1u8, 2].into()).unwrap();
+    let range_err = handle
+        .partial_decode(ByteRange::FromStart(5, Some(1)), &options, &resources)
+        .unwrap_err();
+    assert!(matches!(range_err, StorageError::InvalidByteRangeError(_)));
 }
 
 #[cfg(feature = "async")]
 #[tokio::test]
-async fn public_async_drivers_and_errors() {
+async fn public_async_drivers_and_error_separation() {
     use zarrs::array::codec::driver::{async_drive, async_drive_write};
 
     let store = Arc::new(MemoryStore::new());
@@ -197,7 +203,7 @@ async fn public_async_drivers_and_errors() {
     .unwrap_err();
     assert!(matches!(
         storage_err,
-        CodecError::StorageError(StorageError::InvalidByteRangeError(_))
+        CodecIoError::Storage(StorageError::InvalidByteRangeError(_))
     ));
 
     let codec_err = async_drive(
@@ -208,7 +214,10 @@ async fn public_async_drivers_and_errors() {
     )
     .await
     .unwrap_err();
-    assert!(matches!(codec_err, CodecError::InvalidChecksum));
+    assert!(matches!(
+        codec_err,
+        CodecIoError::Codec(CodecError::InvalidChecksum)
+    ));
 }
 
 #[derive(Debug)]
@@ -266,7 +275,7 @@ fn sync_drive_write_rejects_single_child_unjoined_fork_write() {
 
     for task in single_child_write_forks() {
         let err = drive_write(task, &handle, &options, &resources).unwrap_err();
-        assert!(matches!(err, CodecError::Other(_)));
+        assert!(matches!(err, CodecIoError::Codec(CodecError::Other(_))));
         assert!(store.get(&key).unwrap().is_none());
     }
 }
@@ -304,7 +313,7 @@ async fn async_drive_write_rejects_single_child_unjoined_fork_write() {
         let err = async_drive_write(task, &handle, &options, &resources)
             .await
             .unwrap_err();
-        assert!(matches!(err, CodecError::Other(_)));
+        assert!(matches!(err, CodecIoError::Codec(CodecError::Other(_))));
         assert!(store.get(&key).await.unwrap().is_none());
     }
 }

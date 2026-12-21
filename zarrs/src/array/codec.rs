@@ -77,6 +77,17 @@ pub mod driver;
 pub(crate) mod planned_partial_decoder;
 pub(crate) mod planned_partial_encoder;
 
+/// An error from a codec operation that performs storage I/O.
+#[derive(Clone, Debug, thiserror::Error)]
+pub enum CodecIoError {
+    /// A codec error.
+    #[error(transparent)]
+    Codec(#[from] zarrs_codec::CodecError),
+    /// A storage error.
+    #[error(transparent)]
+    Storage(#[from] zarrs_storage::StorageError),
+}
+
 pub use array_partial_sync::{
     ArrayPartialDecoderNoSubchunkingTraits, SyncArrayPartialDecoder,
     SyncArrayPartialDecoderDecodeIntoExt, SyncArrayPartialDecoderDirectDecodeTraits,
@@ -181,7 +192,7 @@ pub(crate) mod test_helpers {
         AsyncBytesPartialEncoder, AsyncPlannedArrayPartialEncoder,
     };
     use super::{
-        BytesCodec, CodecChain, PlannedArrayPartialDecoder, SyncArrayPartialDecoder,
+        BytesCodec, CodecChain, CodecIoError, PlannedArrayPartialDecoder, SyncArrayPartialDecoder,
         SyncArrayPartialEncoder, SyncBytesPartialDecoder, SyncBytesPartialEncoder,
         SyncPlannedArrayPartialEncoder,
     };
@@ -192,7 +203,7 @@ pub(crate) mod test_helpers {
         shape: &[NonZeroU64],
         options: &CodecOptions,
         resources: &Resources,
-    ) -> Result<SyncArrayPartialDecoder, CodecError> {
+    ) -> Result<SyncArrayPartialDecoder, CodecIoError> {
         Ok(Arc::new(PlannedArrayPartialDecoder::prepare_sync(
             codec,
             input_handle,
@@ -208,7 +219,7 @@ pub(crate) mod test_helpers {
         shape: &[NonZeroU64],
         _options: &CodecOptions,
         _resources: &Resources,
-    ) -> Result<SyncArrayPartialEncoder, CodecError> {
+    ) -> Result<SyncArrayPartialEncoder, CodecIoError> {
         Ok(Arc::new(SyncPlannedArrayPartialEncoder::new(
             codec,
             input_output_handle,
@@ -224,7 +235,7 @@ pub(crate) mod test_helpers {
         shape: &[NonZeroU64],
         _options: &CodecOptions,
         _resources: &Resources,
-    ) -> Result<AsyncArrayPartialEncoder, CodecError> {
+    ) -> Result<AsyncArrayPartialEncoder, CodecIoError> {
         Ok(Arc::new(AsyncPlannedArrayPartialEncoder::new(
             codec,
             input_output_handle,
@@ -239,7 +250,7 @@ pub(crate) mod test_helpers {
         shape: &[NonZeroU64],
         options: &CodecOptions,
         resources: &Resources,
-    ) -> Result<AsyncArrayPartialDecoder, CodecError> {
+    ) -> Result<AsyncArrayPartialDecoder, CodecIoError> {
         Ok(Arc::new(
             PlannedArrayPartialDecoder::prepare_async(
                 codec,
@@ -260,7 +271,7 @@ pub(crate) mod test_helpers {
         shape: &[NonZeroU64],
         options: &CodecOptions,
         resources: &Resources,
-    ) -> Result<SyncArrayPartialDecoder, CodecError> {
+    ) -> Result<SyncArrayPartialDecoder, CodecIoError> {
         let chain = CodecChain::new(vec![], codec, vec![])
             .with_context(data_type, fill_value, &CodecSpecificOptions::default())
             .map_err(|e| CodecError::Other(e.to_string()))?;
@@ -282,7 +293,7 @@ pub(crate) mod test_helpers {
         shape: &[NonZeroU64],
         options: &CodecOptions,
         resources: &Resources,
-    ) -> Result<AsyncArrayPartialDecoder, CodecError> {
+    ) -> Result<AsyncArrayPartialDecoder, CodecIoError> {
         let chain = CodecChain::new(vec![], codec, vec![])
             .with_context(data_type, fill_value, &CodecSpecificOptions::default())
             .map_err(|e| CodecError::Other(e.to_string()))?;
@@ -306,7 +317,7 @@ pub(crate) mod test_helpers {
         shape: &[NonZeroU64],
         options: &CodecOptions,
         resources: &Resources,
-    ) -> Result<SyncArrayPartialDecoder, CodecError> {
+    ) -> Result<SyncArrayPartialDecoder, CodecIoError> {
         let chain = CodecChain::new(vec![codec], Arc::new(BytesCodec::default()), vec![])
             .with_context(data_type, fill_value, &CodecSpecificOptions::default())
             .map_err(|e| CodecError::Other(e.to_string()))?;
@@ -328,7 +339,7 @@ pub(crate) mod test_helpers {
         shape: &[NonZeroU64],
         options: &CodecOptions,
         resources: &Resources,
-    ) -> Result<AsyncArrayPartialDecoder, CodecError> {
+    ) -> Result<AsyncArrayPartialDecoder, CodecIoError> {
         let chain = CodecChain::new(vec![codec], Arc::new(BytesCodec::default()), vec![])
             .with_context(data_type, fill_value, &CodecSpecificOptions::default())
             .map_err(|e| CodecError::Other(e.to_string()))?;
@@ -352,7 +363,7 @@ pub(crate) mod test_helpers {
         shape: &[NonZeroU64],
         options: &CodecOptions,
         resources: &Resources,
-    ) -> Result<SyncArrayPartialDecoder, CodecError> {
+    ) -> Result<SyncArrayPartialDecoder, CodecIoError> {
         let chain = CodecChain::new(vec![], Arc::new(BytesCodec::default()), vec![codec])
             .with_context(data_type, fill_value, &CodecSpecificOptions::default())
             .map_err(|e| CodecError::Other(e.to_string()))?;
@@ -374,7 +385,7 @@ pub(crate) mod test_helpers {
         shape: &[NonZeroU64],
         options: &CodecOptions,
         resources: &Resources,
-    ) -> Result<AsyncArrayPartialDecoder, CodecError> {
+    ) -> Result<AsyncArrayPartialDecoder, CodecIoError> {
         let chain = CodecChain::new(vec![], Arc::new(BytesCodec::default()), vec![codec])
             .with_context(data_type, fill_value, &CodecSpecificOptions::default())
             .map_err(|e| CodecError::Other(e.to_string()))?;

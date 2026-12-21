@@ -28,9 +28,9 @@ use super::{
     AsyncArrayPartialDecoderTraits, AsyncArrayPartialEncoderTraits, AsyncBytesPartialEncoderTraits,
 };
 use super::{
-    SyncArrayPartialDecoderDirectDecodeTraits, SyncArrayPartialDecoderSubchunkingTraits,
-    SyncArrayPartialDecoderTraits, SyncArrayPartialEncoderTraits, SyncBytesPartialEncoderTraits,
-    driver,
+    CodecIoError, SyncArrayPartialDecoderDirectDecodeTraits,
+    SyncArrayPartialDecoderSubchunkingTraits, SyncArrayPartialDecoderTraits,
+    SyncArrayPartialEncoderTraits, SyncBytesPartialEncoderTraits, driver,
 };
 
 /// The write mode for a handle that does or does not support partial encoding.
@@ -51,7 +51,7 @@ pub(crate) fn plan_and_drive_partial_encode_sync<'a, H>(
     bytes: ArrayBytes<'a>,
     options: &CodecOptions,
     resources: &Resources,
-) -> Result<(), CodecError>
+) -> Result<(), CodecIoError>
 where
     H: SyncBytesPartialEncoderTraits + ?Sized,
 {
@@ -77,7 +77,7 @@ pub(crate) async fn plan_and_drive_partial_encode_async<'a, H>(
     bytes: ArrayBytes<'a>,
     options: &CodecOptions,
     resources: &Resources,
-) -> Result<(), CodecError>
+) -> Result<(), CodecIoError>
 where
     H: AsyncBytesPartialEncoderTraits + ?Sized,
 {
@@ -141,13 +141,13 @@ where
         &self,
         options: &CodecOptions,
         resources: &Resources,
-    ) -> Result<Vec<Option<ChunkGrid>>, CodecError> {
+    ) -> Result<Vec<Option<ChunkGrid>>, CodecIoError> {
         let state_guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(prepared) = state_guard
             .as_ref()
             .and_then(PartialEncodeState::prepared_decoder)
         {
-            return prepared.local_subchunk_grids();
+            return Ok(prepared.local_subchunk_grids()?);
         }
         let prepared = drive_prepare(
             self.codec
@@ -157,7 +157,7 @@ where
             options,
             resources,
         )?;
-        prepared.local_subchunk_grids()
+        Ok(prepared.local_subchunk_grids()?)
     }
 }
 
@@ -191,7 +191,7 @@ where
         request: DecodeRequest<'a>,
         options: &CodecOptions,
         resources: &Resources,
-    ) -> Result<TaskValue<'a>, CodecError> {
+    ) -> Result<TaskValue<'a>, CodecIoError> {
         let state_guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let (task, needs_io) = plan_decode_with_state(
             &self.codec,
@@ -237,7 +237,7 @@ where
         indexer: &dyn Indexer,
         options: &CodecOptions,
         resources: &Resources,
-    ) -> Result<ArrayBytes<'_>, CodecError> {
+    ) -> Result<ArrayBytes<'_>, CodecIoError> {
         let value = self.drive_decode(
             DecodeRequest {
                 indexer: PlanIndexer::Borrowed(indexer),
@@ -246,7 +246,7 @@ where
             options,
             resources,
         )?;
-        expect_array_value(value)
+        Ok(expect_array_value(value)?)
     }
 
     fn as_direct_decoder(&self) -> Option<&dyn SyncArrayPartialDecoderDirectDecodeTraits> {
@@ -269,7 +269,7 @@ where
         output_target: &mut ArrayBytesTarget<'_>,
         options: &CodecOptions,
         resources: &Resources,
-    ) -> Result<(), CodecError> {
+    ) -> Result<(), CodecIoError> {
         if !self.trusted {
             return partial_decode_into_by_value(self, indexer, output_target, options, resources);
         }
@@ -295,7 +295,7 @@ where
         bytes: &ArrayBytes<'_>,
         options: &CodecOptions,
         resources: &Resources,
-    ) -> Result<(), CodecError> {
+    ) -> Result<(), CodecIoError> {
         let mut state_guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let prev_state = state_guard.take();
         self.state_size_held.store(0, Ordering::Relaxed);
@@ -322,11 +322,11 @@ where
         Ok(())
     }
 
-    fn erase(&self) -> Result<(), CodecError> {
+    fn erase(&self) -> Result<(), CodecIoError> {
         let mut state_guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         *state_guard = None;
         self.state_size_held.store(0, Ordering::Relaxed);
-        self.handle.erase()
+        Ok(self.handle.erase()?)
     }
 
     fn supports_partial_encode(&self) -> bool {
@@ -388,13 +388,13 @@ where
         &self,
         options: &CodecOptions,
         resources: &Resources,
-    ) -> Result<Vec<Option<ChunkGrid>>, CodecError> {
+    ) -> Result<Vec<Option<ChunkGrid>>, CodecIoError> {
         let state_guard = self.state.lock().await;
         if let Some(prepared) = state_guard
             .as_ref()
             .and_then(PartialEncodeState::prepared_decoder)
         {
-            return prepared.local_subchunk_grids();
+            return Ok(prepared.local_subchunk_grids()?);
         }
         let prepared = async_drive_prepare(
             self.codec
@@ -405,7 +405,7 @@ where
             resources,
         )
         .await?;
-        prepared.local_subchunk_grids()
+        Ok(prepared.local_subchunk_grids()?)
     }
 }
 
@@ -440,7 +440,7 @@ where
         indexer: &dyn Indexer,
         options: &CodecOptions,
         resources: &Resources,
-    ) -> Result<ArrayBytes<'a>, CodecError> {
+    ) -> Result<ArrayBytes<'a>, CodecIoError> {
         let state_guard = self.state.lock().await;
         let (task, needs_io) = plan_decode_with_state(
             &self.codec,
@@ -457,7 +457,7 @@ where
         } else {
             driver::drive_in_memory(task, options, resources)?
         };
-        expect_array_value(value)
+        Ok(expect_array_value(value)?)
     }
 
     fn as_direct_decoder(&self) -> Option<&dyn AsyncArrayPartialDecoderDirectDecodeTraits> {
@@ -482,7 +482,7 @@ where
         output_target: &mut ArrayBytesTarget<'_>,
         options: &CodecOptions,
         resources: &Resources,
-    ) -> Result<(), CodecError> {
+    ) -> Result<(), CodecIoError> {
         if !self.trusted {
             return async_partial_decode_into_by_value(
                 self,
@@ -525,7 +525,7 @@ where
         bytes: &ArrayBytes<'_>,
         options: &CodecOptions,
         resources: &Resources,
-    ) -> Result<(), CodecError> {
+    ) -> Result<(), CodecIoError> {
         let mut state_guard = self.state.lock().await;
         let prev_state = state_guard.take();
         self.state_size_held.store(0, Ordering::Relaxed);
@@ -552,7 +552,7 @@ where
         Ok(())
     }
 
-    async fn erase(&self) -> Result<(), CodecError> {
+    async fn erase(&self) -> Result<(), CodecIoError> {
         let mut state_guard = self.state.lock().await;
         *state_guard = None;
         self.state_size_held.store(0, Ordering::Relaxed);
@@ -971,7 +971,7 @@ mod tests {
                 decoded_regions: ByteRangeIterator<'_>,
                 options: &CodecOptions,
                 resources: &Resources,
-            ) -> Result<Option<Vec<CowBytes<'a>>>, CodecError> {
+            ) -> Result<Option<Vec<CowBytes<'a>>>, StorageError> {
                 self.inner
                     .partial_decode_many(decoded_regions, options, resources)
                     .await
@@ -989,7 +989,7 @@ mod tests {
                 bytes: CowBytes<'_>,
                 options: &CodecOptions,
                 resources: &Resources,
-            ) -> Result<(), CodecError> {
+            ) -> Result<(), StorageError> {
                 if self.stall.load(Ordering::Relaxed) {
                     PendingOnce.await;
                 }
@@ -1001,13 +1001,13 @@ mod tests {
                 offset_values: OffsetBytesIterator<'a, CowBytes<'_>>,
                 options: &CodecOptions,
                 resources: &Resources,
-            ) -> Result<(), CodecError> {
+            ) -> Result<(), StorageError> {
                 self.inner
                     .partial_encode_many(offset_values, options, resources)
                     .await
             }
 
-            async fn erase(&self) -> Result<(), CodecError> {
+            async fn erase(&self) -> Result<(), StorageError> {
                 self.inner.erase().await
             }
 
