@@ -1,5 +1,7 @@
 //! The `default_suffix` chunk key encoding.
 
+use std::sync::Arc;
+
 use derive_more::Display;
 use serde::{Deserialize, Serialize};
 
@@ -66,7 +68,7 @@ impl ChunkKeyEncodingTraits for DefaultSuffixChunkKeyEncoding {
             metadata.to_typed_configuration()?;
         let default =
             DefaultSuffixChunkKeyEncoding::new(configuration.separator, configuration.suffix);
-        Ok(default.into())
+        Ok(Arc::new(default))
     }
 
     fn configuration(&self) -> Configuration {
@@ -109,9 +111,10 @@ mod tests {
 
     #[test]
     fn slash_nd() {
-        let chunk_key_encoding: ChunkKeyEncoding =
-            DefaultSuffixChunkKeyEncoding::new(ChunkKeySeparator::Slash, ".tiff".to_string())
-                .into();
+        let chunk_key_encoding: ChunkKeyEncoding = Arc::new(DefaultSuffixChunkKeyEncoding::new(
+            ChunkKeySeparator::Slash,
+            ".tiff".to_string(),
+        ));
         let key = data_key(
             &NodePath::root(),
             &chunk_key_encoding.encode(&[1, 23, 45]).unwrap(),
@@ -122,8 +125,10 @@ mod tests {
 
     #[test]
     fn dot_nd() {
-        let chunk_key_encoding: ChunkKeyEncoding =
-            DefaultSuffixChunkKeyEncoding::new(ChunkKeySeparator::Dot, ".tiff".to_string()).into();
+        let chunk_key_encoding: ChunkKeyEncoding = Arc::new(DefaultSuffixChunkKeyEncoding::new(
+            ChunkKeySeparator::Dot,
+            ".tiff".to_string(),
+        ));
         let key = data_key(
             &NodePath::root(),
             &chunk_key_encoding.encode(&[1, 23, 45]).unwrap(),
@@ -134,17 +139,20 @@ mod tests {
 
     #[test]
     fn slash_scalar() {
-        let chunk_key_encoding: ChunkKeyEncoding =
-            DefaultSuffixChunkKeyEncoding::new(ChunkKeySeparator::Slash, ".tiff".to_string())
-                .into();
+        let chunk_key_encoding: ChunkKeyEncoding = Arc::new(DefaultSuffixChunkKeyEncoding::new(
+            ChunkKeySeparator::Slash,
+            ".tiff".to_string(),
+        ));
         let key = data_key(&NodePath::root(), &chunk_key_encoding.encode(&[]).unwrap()).unwrap();
         assert_eq!(key, StoreKey::new("c.tiff").unwrap());
     }
 
     #[test]
     fn dot_scalar() {
-        let chunk_key_encoding: ChunkKeyEncoding =
-            DefaultSuffixChunkKeyEncoding::new(ChunkKeySeparator::Dot, ".tiff".to_string()).into();
+        let chunk_key_encoding: ChunkKeyEncoding = Arc::new(DefaultSuffixChunkKeyEncoding::new(
+            ChunkKeySeparator::Dot,
+            ".tiff".to_string(),
+        ));
         let key = data_key(&NodePath::root(), &chunk_key_encoding.encode(&[]).unwrap()).unwrap();
         assert_eq!(key, StoreKey::new("c.tiff").unwrap());
     }

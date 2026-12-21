@@ -1,13 +1,18 @@
 use std::any::Any;
+use std::sync::Arc;
 
+use zarrs_byte_range::{ByteRange, extract_byte_ranges};
 use zarrs_plugin::{MaybeSend, MaybeSync};
-use zarrs_storage::byte_range::{ByteRange, ByteRangeIterator, extract_byte_ranges};
+use zarrs_storage::byte_range::ByteRangeIterator;
 use zarrs_storage::{
     AsyncReadableStorageTraits, AsyncReadableWritableStorageTraits, OffsetBytesIterator,
     StorageError, StoreKey,
 };
 
 use crate::{CodecError, CodecOptions, CowBytes, Resources};
+
+/// A shared asynchronous partial bytes decoder.
+pub type AsyncBytesPartialDecoder = Arc<dyn AsyncBytesPartialDecoderTraits>;
 
 /// Asynchronous partial bytes decoder traits.
 #[maybe_send_sync::async_trait]
@@ -49,7 +54,7 @@ pub trait AsyncBytesPartialDecoderTraits: Any + MaybeSend + MaybeSync {
     /// Returns [`CodecError`] if a codec fails or a byte range is invalid.
     async fn partial_decode_many<'a>(
         &'a self,
-        decoded_regions: ByteRangeIterator<'a>,
+        decoded_regions: ByteRangeIterator<'_>,
         options: &CodecOptions,
         resources: &Resources,
     ) -> Result<Option<Vec<CowBytes<'a>>>, CodecError>;
@@ -75,6 +80,9 @@ pub trait AsyncBytesPartialDecoderTraits: Any + MaybeSend + MaybeSync {
     /// If this returns `false`, partial decoding will fall back to a full decode operation.
     fn supports_partial_decode(&self) -> bool;
 }
+
+/// A shared asynchronous partial bytes encoder.
+pub type AsyncBytesPartialEncoder = Arc<dyn AsyncBytesPartialEncoderTraits>;
 
 /// Asynhronous partial bytes encoder traits.
 #[maybe_send_sync::async_trait]
@@ -145,7 +153,7 @@ impl AsyncBytesPartialDecoderTraits for CowBytes<'static> {
 
     async fn partial_decode_many<'a>(
         &'a self,
-        decoded_regions: ByteRangeIterator<'a>,
+        decoded_regions: ByteRangeIterator<'_>,
         _parallel: &CodecOptions,
         _resources: &Resources,
     ) -> Result<Option<Vec<CowBytes<'a>>>, CodecError> {
@@ -174,7 +182,7 @@ impl AsyncBytesPartialDecoderTraits for Vec<u8> {
 
     async fn partial_decode_many<'a>(
         &'a self,
-        decoded_regions: ByteRangeIterator<'a>,
+        decoded_regions: ByteRangeIterator<'_>,
         _parallel: &CodecOptions,
         _resources: &Resources,
     ) -> Result<Option<Vec<CowBytes<'a>>>, CodecError> {
@@ -205,7 +213,7 @@ impl<TStorage: AsyncReadableStorageTraits + 'static> AsyncBytesPartialDecoderTra
 
     async fn partial_decode_many<'a>(
         &'a self,
-        decoded_regions: ByteRangeIterator<'a>,
+        decoded_regions: ByteRangeIterator<'_>,
         _options: &CodecOptions,
         _resources: &Resources,
     ) -> Result<Option<Vec<CowBytes<'a>>>, CodecError> {

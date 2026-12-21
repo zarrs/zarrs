@@ -102,12 +102,12 @@ macro_rules! vlen_v2_codec {
                 &self,
                 version: zarrs_plugin::ZarrVersion,
                 options: &CodecMetadataOptions,
-            ) -> Option<Configuration> {
+            ) -> Result<Option<Configuration>, CodecCreateError> {
                 self.inner.configuration(version, options)
             }
 
-            fn partial_decoder_capability(&self) -> PartialDecoderCapability {
-                self.inner.partial_decoder_capability()
+            fn partial_decoder_capability(&self, options: &CodecOptions) -> PartialDecoderCapability {
+                self.inner.partial_decoder_capability(options)
             }
 
             fn partial_encoder_capability(&self) -> PartialEncoderCapability {

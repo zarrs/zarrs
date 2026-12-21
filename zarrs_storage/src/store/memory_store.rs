@@ -164,6 +164,11 @@ impl SyncWritableStorageTraits for MemoryStore {
     fn supports_set_partial(&self) -> bool {
         true
     }
+
+    /// Does nothing: an in-memory store has nothing to make durable.
+    fn flush(&self) -> Result<(), StorageError> {
+        Ok(())
+    }
 }
 
 impl SyncListableStorageTraits for MemoryStore {
@@ -291,6 +296,11 @@ impl AsyncWritableStorageTraits for MemoryStore {
 
     fn supports_set_partial(&self) -> bool {
         true
+    }
+
+    /// Does nothing: an in-memory store has nothing to make durable.
+    async fn flush(&self) -> Result<(), StorageError> {
+        Ok(())
     }
 }
 

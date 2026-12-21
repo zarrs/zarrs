@@ -13,13 +13,19 @@ pub struct ComputeResources {
 
 impl Default for ComputeResources {
     fn default() -> Self {
-        Self {
-            compute_target: rayon::current_num_threads(),
-        }
+        Self::new(rayon::current_num_threads())
     }
 }
 
 impl ComputeResources {
+    /// Create compute resources with the given compute target.
+    ///
+    /// Concurrency is unconstrained if `compute_target` is set to zero.
+    #[must_use]
+    pub const fn new(compute_target: usize) -> Self {
+        Self { compute_target }
+    }
+
     /// Return the compute target.
     ///
     /// This is the number of concurrent compute (encoding/decoding) operations to target.
@@ -128,11 +134,12 @@ mod tests {
         let resources = resources.with_compute_target(0);
         assert_eq!(resources.compute_target(), 0);
         assert_eq!(resources.compute().compute_target(), 0);
+        assert_eq!(resources.compute(), &ComputeResources::new(0));
     }
 
     #[test]
     fn compute_setters_and_overrides() {
-        let compute = ComputeResources::default().with_compute_target(12);
+        let compute = ComputeResources::new(12);
         let mut resources = Resources::from(compute.clone());
         assert_eq!(resources.compute(), &compute);
         let clone = resources.clone();

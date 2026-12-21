@@ -7,6 +7,9 @@
 //!
 //! Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in the work by you, as defined in the Apache-2.0 license, shall be dual licensed as above, without any additional terms or conditions.
 
+pub mod codec_chain;
+pub use codec_chain::{CodecChain, CodecChainBound};
+
 mod codec_specific_options;
 mod options;
 mod resources;
@@ -26,34 +29,42 @@ pub use array_bytes_fixed_disjoint_view::{
 mod codec_traits;
 pub use codec_traits::array::ArrayCodecTraits;
 pub use codec_traits::array_partial_sync::{
-    ArrayPartialDecoderNoSubchunkingTraits, SyncArrayPartialDecoderSubchunkingTraits,
-    SyncArrayPartialDecoderTraits, SyncArrayPartialEncoderTraits,
+    ArrayPartialDecoderNoSubchunkingTraits, SyncArrayPartialDecoder,
+    SyncArrayPartialDecoderDecodeIntoExt, SyncArrayPartialDecoderDirectDecodeTraits,
+    SyncArrayPartialDecoderSubchunkingTraits, SyncArrayPartialDecoderTraits,
+    SyncArrayPartialEncoder, SyncArrayPartialEncoderTraits,
 };
 pub use codec_traits::array_to_array::{
+    ArrayToArrayCodec, ArrayToArrayCodecDecodeIntoExt, ArrayToArrayCodecDirectDecodeTraits,
     ArrayToArrayCodecGeometryIdentityTraits, ArrayToArrayCodecGeometryTraits,
-    ArrayToArrayCodecTraits, UnboundArrayToArrayCodecTraits, validate_chunk_element_indices,
-    validate_chunk_subset,
+    ArrayToArrayCodecTraits, UnboundArrayToArrayCodec, UnboundArrayToArrayCodecTraits,
+    validate_chunk_element_indices, validate_chunk_subset,
 };
 pub use codec_traits::array_to_bytes::{
-    ArrayToBytesCodecSubchunkingTraits, ArrayToBytesCodecTraits, UnboundArrayToBytesCodecTraits,
+    ArrayToBytesCodec, ArrayToBytesCodecDecodeIntoExt, ArrayToBytesCodecDirectDecodeTraits,
+    ArrayToBytesCodecSubchunkingTraits, ArrayToBytesCodecTraits, UnboundArrayToBytesCodec,
+    UnboundArrayToBytesCodecTraits,
 };
 pub use codec_traits::bytes_partial_sync::{
-    SyncBytesPartialDecoderTraits, SyncBytesPartialEncoderTraits,
+    SyncBytesPartialDecoder, SyncBytesPartialDecoderTraits, SyncBytesPartialEncoder,
+    SyncBytesPartialEncoderTraits,
 };
 pub use codec_traits::bytes_to_bytes::{
-    BytesToBytesCodecDecodeInto, BytesToBytesCodecTraits, copy_decoded_bytes_into,
-    read_decoded_bytes_into,
+    BytesToBytesCodec, BytesToBytesCodecDirectDecodeTraits, BytesToBytesCodecTraits,
+    copy_decoded_bytes_into, read_decoded_bytes_into,
 };
 pub use codec_traits::{CodecTraits, CodecTraitsV2, CodecTraitsV3};
 
 #[cfg(feature = "async")]
 pub use codec_traits::array_partial_async::{
-    AsyncArrayPartialDecoderSubchunkingTraits, AsyncArrayPartialDecoderTraits,
-    AsyncArrayPartialEncoderTraits,
+    AsyncArrayPartialDecoder, AsyncArrayPartialDecoderDecodeIntoExt,
+    AsyncArrayPartialDecoderDirectDecodeTraits, AsyncArrayPartialDecoderSubchunkingTraits,
+    AsyncArrayPartialDecoderTraits, AsyncArrayPartialEncoder, AsyncArrayPartialEncoderTraits,
 };
 #[cfg(feature = "async")]
 pub use codec_traits::bytes_partial_async::{
-    AsyncBytesPartialDecoderTraits, AsyncBytesPartialEncoderTraits,
+    AsyncBytesPartialDecoder, AsyncBytesPartialDecoderTraits, AsyncBytesPartialEncoder,
+    AsyncBytesPartialEncoderTraits,
 };
 
 mod recommended_concurrency;
@@ -72,18 +83,22 @@ pub use array_bytes::{
     ArrayBytesOffsetsOutOfBoundsError, ArrayBytesOffsetsRangesIter, ArrayBytesOffsetsSlice,
     ArrayBytesOptional, ArrayBytesVariableLength, CowBytes, ExpectedFixedLengthBytesError,
     ExpectedOptionalBytesError, ExpectedVariableLengthBytesError, copy_fill_value_into,
-    decode_into_array_bytes_target, update_array_bytes,
+    copy_fill_value_into_elements, decode_into_array_bytes_target,
+    decode_into_array_bytes_target_elements, update_array_bytes,
 };
 
 mod byte_interval_partial_decoder;
 pub use byte_interval_partial_decoder::ByteIntervalPartialDecoder;
 
+mod map_byte_ranges;
+pub use map_byte_ranges::map_byte_ranges;
+
 use derive_more::derive::Display;
-pub use options::{CodecMetadataOptions, CodecOptions};
+pub use options::{CodecMetadataOptions, CodecOptions, ValidateChecksums};
 use thiserror::Error;
+use zarrs_byte_range::InvalidByteRangeError;
 use zarrs_metadata::{ArrayShape, ChunkShape, Configuration};
 use zarrs_storage::StorageError;
-use zarrs_storage::byte_range::InvalidByteRangeError;
 
 use std::sync::{Arc, LazyLock};
 
@@ -101,14 +116,19 @@ use zarrs_plugin::{
 
 /// A target for decoding array bytes into a preallocated output view.
 ///
-/// This enum mirrors the structure of [`ArrayBytes`] to support decoding fixed-length
-/// and optional data types into preallocated views.
+/// This enum mirrors the structure of [`ArrayBytes`] to support decoding fixed-length and optional data types into preallocated views.
 ///
 /// # Output requirements
 ///
 /// A successful decode must initialize every element of the target, including all optional masks.
-/// Mask bytes must use the representation defined by [`ArrayBytesMask`]. Callers may rely on this
-/// contract to adopt decoded masks without checking them again.
+/// Mask bytes must use the representation defined by [`ArrayBytesMask`].
+/// Callers may rely on this contract to adopt decoded masks without checking them again.
+///
+/// # Variable-sized data types
+///
+/// A target holds fixed-size elements (plus optional validity masks) because its views locate each element by its strides, which requires a constant element size.
+/// Variable-sized data types have no target, since the position of an element in variable-length bytes depends on the sizes of all elements before it.
+/// They are decoded to [`ArrayBytes::Variable`] instead, and decoded chunks are merged once all of their sizes are known.
 #[non_exhaustive]
 pub enum ArrayBytesTarget<'a> {
     /// Target for non-optional (fixed-length) data.
@@ -213,6 +233,33 @@ impl<'a> ArrayBytesTarget<'a> {
         Ok(())
     }
 
+    /// Check that the structure and element size of the target match `data_type`.
+    ///
+    /// The target needs one [`Optional`](Self::Optional) layer per optional nesting level of `data_type`, and its innermost data needs the element size of `data_type`.
+    ///
+    /// # Errors
+    /// Returns a [`CodecError`] if `data_type` does not match the target.
+    /// Variable-sized data types are always rejected, see [variable-sized data types](ArrayBytesTarget#variable-sized-data-types).
+    pub fn check_data_type(&self, data_type: &DataType) -> Result<(), CodecError> {
+        match (data_type, self) {
+            (DataType::Optional(optional), Self::Optional(optional_target)) => {
+                optional_target.data.check_data_type(optional.data_type())
+            }
+            (DataType::Fixed(fixed), Self::Fixed(view)) => {
+                if view.data_type_size() == fixed.size() {
+                    Ok(())
+                } else {
+                    Err(InvalidBytesLengthError::new(view.data_type_size(), fixed.size()).into())
+                }
+            }
+            (DataType::Fixed(_), Self::Optional(_)) => Err(ExpectedOptionalBytesError.into()),
+            (DataType::Optional(_), Self::Fixed(_)) | (DataType::Variable(_), _) => {
+                Err(ExpectedFixedLengthBytesError.into())
+            }
+            _ => Err("unsupported data type layout".into()),
+        }
+    }
+
     /// Wrap the target in an [`Optional`](Self::Optional) layer with a validated `mask`.
     fn wrap_optional_mask(self, mask: ArrayBytesFixedDisjointView<'a>) -> Self {
         Self::Optional(ArrayBytesTargetOptional {
@@ -274,11 +321,51 @@ impl<'a> ArrayBytesTarget<'a> {
         self.map_views(&mut |view| view.reshaped(shape))
     }
 
+    /// Permute the dimensions of this target in place, keeping its lifetime.
+    ///
+    /// Returns `false` without modifying this target if `order` is not a permutation of its dimensions.
+    #[must_use]
+    pub fn permute_axes_in_place(&mut self, order: &[usize]) -> bool {
+        let dims = self.data_view().shape().len();
+        if !array_bytes_fixed_disjoint_view::is_valid_permutation(order, dims) {
+            return false;
+        }
+        self.apply_in_place(&mut |view| view.permute_axes_in_place(order))
+    }
+
+    /// Reshape this target in place to `shape` in C order, keeping its lifetime.
+    ///
+    /// Returns `false` without modifying this target if it cannot be reshaped to `shape`.
+    #[must_use]
+    pub fn reshape_in_place(&mut self, shape: &[u64]) -> bool {
+        let can_reshape = match self {
+            Self::Fixed(data) => return data.reshape_in_place(shape),
+            Self::Optional(optional) => optional.mask.reshaped(shape).is_some(),
+        };
+        if !can_reshape {
+            return false;
+        }
+        self.apply_in_place(&mut |view| view.reshape_in_place(shape))
+    }
+
     /// Reborrow this target with a shorter lifetime.
     #[must_use]
     pub fn reborrow(&mut self) -> ArrayBytesTarget<'_> {
         self.map_views(&mut |view| Some(view.reborrow()))
             .expect("reborrow is infallible")
+    }
+
+    /// Apply an in-place view transform to the data view and every optional mask view.
+    fn apply_in_place(
+        &mut self,
+        f: &mut impl FnMut(&mut ArrayBytesFixedDisjointView<'a>) -> bool,
+    ) -> bool {
+        // Optional masks share the data view's shape, offset, and strides.
+        // Layout transforms use those fields, so each view accepts the same transforms.
+        match self {
+            Self::Fixed(data) => f(data),
+            Self::Optional(optional) => f(&mut optional.mask) && optional.data.apply_in_place(f),
+        }
     }
 
     /// Apply `f` to the data view and every mask view, returning [`None`] if it returns [`None`] for any.
@@ -638,11 +725,11 @@ pub fn unregister_codec_v2(handle: &CodecRuntimeRegistryHandleV2) -> bool {
 #[derive(Debug)]
 pub enum Codec {
     /// An array to array codec.
-    ArrayToArray(Arc<dyn UnboundArrayToArrayCodecTraits>),
+    ArrayToArray(UnboundArrayToArrayCodec),
     /// An array to bytes codec.
-    ArrayToBytes(Arc<dyn UnboundArrayToBytesCodecTraits>),
+    ArrayToBytes(UnboundArrayToBytesCodec),
     /// A bytes to bytes codec.
-    BytesToBytes(Arc<dyn BytesToBytesCodecTraits>),
+    BytesToBytes(BytesToBytesCodec),
 }
 
 /// Codec metadata for different Zarr versions.
@@ -735,12 +822,14 @@ impl Codec {
     }
 
     /// Create the codec configuration.
-    #[must_use]
+    ///
+    /// # Errors
+    /// Returns a [`CodecCreateError`] if the configuration cannot be created.
     pub fn configuration(
         &self,
         version: ZarrVersion,
         options: &CodecMetadataOptions,
-    ) -> Option<Configuration> {
+    ) -> Result<Option<Configuration>, CodecCreateError> {
         match self {
             Self::ArrayToArray(codec) => codec.configuration(version, options),
             Self::ArrayToBytes(codec) => codec.configuration(version, options),
@@ -749,14 +838,24 @@ impl Codec {
     }
 
     /// Create the Zarr V3 codec configuration.
-    #[must_use]
-    pub fn configuration_v3(&self, options: &CodecMetadataOptions) -> Option<Configuration> {
+    ///
+    /// # Errors
+    /// Returns a [`CodecCreateError`] if the configuration cannot be created.
+    pub fn configuration_v3(
+        &self,
+        options: &CodecMetadataOptions,
+    ) -> Result<Option<Configuration>, CodecCreateError> {
         self.configuration(ZarrVersion::V3, options)
     }
 
     /// Create the Zarr V2 codec configuration.
-    #[must_use]
-    pub fn configuration_v2(&self, options: &CodecMetadataOptions) -> Option<Configuration> {
+    ///
+    /// # Errors
+    /// Returns a [`CodecCreateError`] if the configuration cannot be created.
+    pub fn configuration_v2(
+        &self,
+        options: &CodecMetadataOptions,
+    ) -> Result<Option<Configuration>, CodecCreateError> {
         self.configuration(ZarrVersion::V2, options)
     }
 }
@@ -844,7 +943,7 @@ impl SubsetOutOfBoundsError {
 
 /// A codec creation error.
 ///
-/// This is used for failures while creating codecs from metadata, reconfiguring codecs, or binding
+/// This is used for failures while creating codecs or their metadata, reconfiguring codecs, or binding
 /// unbound array codecs to a decoded data type and fill value.
 #[derive(Clone, Debug, Error)]
 pub enum CodecCreateError {

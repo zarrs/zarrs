@@ -9,23 +9,23 @@
 
 use std::sync::Arc;
 
-use super::chunk_cache_type::validate_chunk_indices;
+#[ambisync::ambisync]
+use super::AsyncChunkCacheTraits;
 #[cfg(feature = "async")]
-use super::{AsyncChunkCacheTraits, SealedAsync};
-use super::{SealedSync, SyncChunkCacheTraits};
+use super::SealedAsync;
+use super::SealedSync;
+use super::chunk_cache_type::validate_chunk_indices;
 use crate::array::array_ops::{fill_value_bytes, subchunk_grid_at_level};
 use crate::array::{
     Array, ArrayBytes, ArrayError, ArraySubset, ArraySubsetTraits, ChunkGrid, ChunkShape,
     ChunkShapeTraits, CodecChainBound, CodecOptions, DataType, FillValue, Indexer,
 };
-#[cfg(feature = "async")]
+#[ambisync::ambisync]
 use zarrs_codec::AsyncArrayPartialDecoderTraits;
-use zarrs_codec::{
-    ArrayBytesTarget, Resources, SyncArrayPartialDecoderTraits, decode_into_array_bytes_target,
-};
-#[cfg(feature = "async")]
+use zarrs_codec::{ArrayBytesTarget, Resources, decode_into_array_bytes_target};
+#[ambisync::ambisync]
 use zarrs_storage::AsyncReadableStorageTraits;
-use zarrs_storage::{Bytes, MaybeSend, MaybeSync, SyncReadableStorageTraits};
+use zarrs_storage::{Bytes, MaybeSend, MaybeSync};
 
 /// Storage-independent array metadata needed by cache operations.
 pub trait CachedArrayMeta: MaybeSend + MaybeSync {
@@ -323,7 +323,8 @@ pub(crate) mod array_cache_sealed {
             resources: &Resources,
         ) -> Result<(), ArrayError> {
             let bytes = self.cached_chunk_bytes(array, chunk_indices, options, resources)?;
-            decode_into_array_bytes_target(&bytes, output_target).map_err(ArrayError::CodecError)
+            decode_into_array_bytes_target(array.data_type(), &bytes, output_target)
+                .map_err(ArrayError::CodecError)
         }
 
         /// Return the elements of the chunk at `chunk_indices` selected by `indexer`, through the cache.
@@ -352,7 +353,8 @@ pub(crate) mod array_cache_sealed {
         ) -> Result<(), ArrayError> {
             let bytes =
                 self.cached_partial_chunk_bytes(array, chunk_indices, indexer, options, resources)?;
-            decode_into_array_bytes_target(&bytes, output_target).map_err(ArrayError::CodecError)
+            decode_into_array_bytes_target(array.data_type(), &bytes, output_target)
+                .map_err(ArrayError::CodecError)
         }
 
         /// Invalidate everything cached for `array`.
@@ -626,7 +628,8 @@ pub(crate) mod array_cache_sealed {
             let bytes = self
                 .async_cached_chunk_bytes(array, chunk_indices, options, resources)
                 .await?;
-            decode_into_array_bytes_target(&bytes, output_target).map_err(ArrayError::CodecError)
+            decode_into_array_bytes_target(array.data_type(), &bytes, output_target)
+                .map_err(ArrayError::CodecError)
         }
 
         /// Return the elements of the chunk at `chunk_indices` selected by `indexer`, through the cache.
@@ -655,7 +658,8 @@ pub(crate) mod array_cache_sealed {
             let bytes = self
                 .async_cached_partial_chunk_bytes(array, chunk_indices, indexer, options, resources)
                 .await?;
-            decode_into_array_bytes_target(&bytes, output_target).map_err(ArrayError::CodecError)
+            decode_into_array_bytes_target(array.data_type(), &bytes, output_target)
+                .map_err(ArrayError::CodecError)
         }
 
         /// Invalidate everything cached for `array`.

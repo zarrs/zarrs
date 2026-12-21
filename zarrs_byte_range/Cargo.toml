@@ -1,0 +1,19 @@
+[package]
+name = "zarrs_byte_range"
+version = "0.1.0"
+authors = ["Lachlan Deakin <ljdgit@gmail.com>"]
+edition = "2021"
+rust-version = "1.92"
+description = "Byte range types and extraction utilities for the zarrs crate"
+homepage = "https://zarrs.dev"
+documentation = "https://docs.rs/zarrs_byte_range"
+repository = "https://github.com/zarrs/zarrs/tree/main/zarrs_byte_range"
+license = "MIT OR Apache-2.0"
+keywords = ["zarr", "zarrs"]
+categories = ["encoding"]
+
+[lints]
+workspace = true
+
+[dependencies]
+thiserror.workspace = true

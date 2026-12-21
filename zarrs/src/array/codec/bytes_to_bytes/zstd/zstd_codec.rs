@@ -9,7 +9,7 @@ use zstd::zstd_safe;
 use super::{ZstdCodecConfiguration, ZstdCodecConfigurationV1, ZstdCodecOptions};
 use crate::array::{BytesRepresentation, CowBytes};
 use zarrs_codec::{
-    BytesToBytesCodecDecodeInto, BytesToBytesCodecTraits, CodecCreateError, CodecError,
+    BytesToBytesCodecDirectDecodeTraits, BytesToBytesCodecTraits, CodecCreateError, CodecError,
     CodecMetadataOptions, CodecOptions, CodecSpecificOptions, CodecTraits, ComputeResources,
     PartialDecoderCapability, PartialEncoderCapability, RecommendedConcurrency,
 };
@@ -173,15 +173,15 @@ impl CodecTraits for ZstdCodec {
         &self,
         _version: ZarrVersion,
         _options: &CodecMetadataOptions,
-    ) -> Option<Configuration> {
+    ) -> Result<Option<Configuration>, CodecCreateError> {
         let configuration = ZstdCodecConfiguration::V1(ZstdCodecConfigurationV1 {
             level: self.compression.into(),
             checksum: self.checksum,
         });
-        Some(configuration.into())
+        Ok(Some(configuration.into()))
     }
 
-    fn partial_decoder_capability(&self) -> PartialDecoderCapability {
+    fn partial_decoder_capability(&self, _options: &CodecOptions) -> PartialDecoderCapability {
         PartialDecoderCapability {
             partial_read: false,
             partial_decode: false,
@@ -263,7 +263,7 @@ impl BytesToBytesCodecTraits for ZstdCodec {
         }
     }
 
-    fn as_decode_into(&self) -> Option<&dyn BytesToBytesCodecDecodeInto> {
+    fn as_direct_decoder(&self) -> Option<&dyn BytesToBytesCodecDirectDecodeTraits> {
         Some(self)
     }
 
@@ -286,8 +286,8 @@ impl BytesToBytesCodecTraits for ZstdCodec {
 }
 
 // SAFETY: zstd decompresses into a prefix of `output`, which fails unless it is all of `output`.
-unsafe impl BytesToBytesCodecDecodeInto for ZstdCodec {
-    fn decode_into(
+unsafe impl BytesToBytesCodecDirectDecodeTraits for ZstdCodec {
+    fn decode_into_direct(
         &self,
         encoded_value: CowBytes<'_>,
         _decoded_representation: &BytesRepresentation,
@@ -405,8 +405,12 @@ mod tests {
         check_encode(overridden.as_ref(), b"12345678", false);
         for version in [ZarrVersion::V2, ZarrVersion::V3] {
             assert_eq!(
-                codec.configuration(version, &CodecMetadataOptions::default()),
-                overridden.configuration(version, &CodecMetadataOptions::default())
+                codec
+                    .configuration(version, &CodecMetadataOptions::default())
+                    .unwrap(),
+                overridden
+                    .configuration(version, &CodecMetadataOptions::default())
+                    .unwrap()
             );
         }
     }

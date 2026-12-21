@@ -134,11 +134,13 @@ impl CodecTraits for ZfpCodec {
         &self,
         _version: ZarrVersion,
         _options: &CodecMetadataOptions,
-    ) -> Option<Configuration> {
-        Some(ZfpCodecConfiguration::V1(ZfpCodecConfigurationV1 { mode: self.mode }).into())
+    ) -> Result<Option<Configuration>, CodecCreateError> {
+        Ok(Some(
+            ZfpCodecConfiguration::V1(ZfpCodecConfigurationV1 { mode: self.mode }).into(),
+        ))
     }
 
-    fn partial_decoder_capability(&self) -> PartialDecoderCapability {
+    fn partial_decoder_capability(&self, _options: &CodecOptions) -> PartialDecoderCapability {
         PartialDecoderCapability {
             partial_read: false,
             partial_decode: false,

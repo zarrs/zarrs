@@ -11,6 +11,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Add `ByteRange::{checked_range,checked_range_usize}`, the range of a byte range within bytes of a given length, or `None` if it is out of bounds or overflows
 - Implement `FromStr` for `StoreKey` and `StorePrefix`, preserving `TryFrom<&str>` support
 - Add `PerformanceMetricsStorageAdapter::size_queries`, the number of key size requests
+- Move `NodeName`, `NodeNameError`, `NodePath`, and `NodePathError` from `zarrs` into `zarrs_storage`
+- **Breaking**: Writable storage implementations must provide `flush`, a durability barrier for completed writes. See the [implementer contract](https://docs.rs/zarrs_storage/latest/zarrs_storage/trait.SyncWritableStorageTraits.html#implementing-flush).
+- Add `DeferredWriteStorageAdapter`. Reads see staged writes immediately, and `flush` applies them to the target store.
 
 ### Changed
 - **Breaking**: Re-export `MaybeSend` and `MaybeSync` from the `maybe_send_sync` crate
@@ -21,12 +24,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Implement them with `#[maybe_send_sync::async_trait]`, from a direct `maybe_send_sync` dependency with the `async_trait` feature
   - `AsyncMaybeBytesIterator` is a `LocalBoxStream` where `MaybeSend` does not require `Send`, so stores whose streams are not `Send` are supported there
 - **Breaking**: Prefix synchronous storage traits and type aliases with `Sync` to match their `Async`-prefixed counterparts
-  - Rename `{Readable,Writable,Listable,ReadableWritable,ReadableListable,ReadableWritableListable}Storage[Traits]` to `Sync*`, `AtomicRenameStorageTraits` to `SyncAtomicRenameStorageTraits`, and `MaybeBytesIterator` to `SyncMaybeBytesIterator`
+  - Rename `{Readable,Writable,Listable,ReadableWritable,ReadableListable,ReadableWritableListable}Storage[Traits]` to `Sync*`, and `MaybeBytesIterator` to `SyncMaybeBytesIterator`
 - **Breaking**: Unify `MemoryStore` and `AsyncMemoryStore`: `MemoryStore` now implements `Async{Readable,Writable,Listable}StorageTraits` behind the `async` feature, and `AsyncMemoryStore` is removed
 - **Breaking**: `{Sync,Async}WritableStorageTraits::{set,set_partial}` and `OffsetBytesIterator` take `CowBytes` instead of `Bytes`, so stores can write borrowed data
   - Add the `cowbytes` dependency, re-exported as `zarrs_storage::CowBytes`
   - `{Sync,Async}WritableStorageTraits::set_partial_many` names the iterator lifetime, `fn set_partial_many<'a>(&'a self, ..., offset_values: OffsetBytesIterator<'a>)`
 - **Breaking**: Bump MSRV to 1.92 (11 December, 2025)
+- Document that `{Sync,Async}WritableStorageTraits::{erase,erase_many,erase_prefix}` succeed when the key or prefix does not exist
+  - `erase_prefix` previously documented an error for a prefix not in the store, which no in-tree store returned
 - Improve `MemoryStore` performance
   - Use `std::sync::RwLock` to allow concurrent reads
   - Convert values and drop replaced or erased values outside the lock in `MemoryStore::{set,erase}`
@@ -37,6 +42,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `MemoryStore` and `StorageHandle` implement `get_partial` directly, rather than through `get_partial_many` (which allocates an iterator of byte ranges and of values)
 - Avoid copying partially written values in `UsageLogStorageAdapter::set_partial_many`
 - Reserve capacity for byte-range extraction, concatenation, and sync/async adapter result collections
+- Move byte range types and extraction utilities into the `zarrs_byte_range` crate, re-exported as `zarrs_storage::byte_range`
 - Bump `itertools` to 0.15.0
 - Remove the `unsafe_cell_slice` dependency
 
@@ -46,8 +52,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `MemoryStore::get_partial_many` returns an `InvalidByteRangeError` rather than panicking for a suffix longer than the value, a start beyond its end, or an end that overflows
 - Clamp `StorageValueIO` reads at the end of a value instead of requesting an out-of-bounds byte range
 - `PerformanceMetricsStorageAdapter` counts async erase operations, and `reset` resets `keys_erased`
+- `PerformanceMetricsStorageAdapter` counts missing-key partial reads when the byte-range iterator has a zero lower size-hint bound
 - Make sync and async `UsageLogStorageAdapter` output consistent and fix malformed sync `erase_many` log messages
 - Fix compilation of the storage adapter tests in default all-targets checks
+
+### Removed
+- **Breaking**: Remove `AtomicWriteStorageAdapter` and `AtomicRenameStorageTraits` in favour of store-native atomic writes (e.g. `SyncFilesystemStore` atomic writes enabled by default)
 
 ## [0.4.5](https://github.com/zarrs/zarrs/releases/tag/zarrs_storage-v0.4.5) - 2026-07-23
 

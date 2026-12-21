@@ -13,6 +13,7 @@
 //!   - Preferred where chunks are repeatedly *partially retrieved*.
 //!   - Useful for retrieval of subchunks from sharded arrays, as the partial decoder caches shard indexes (but **not** subchunks).
 //!   - Memory usage of this cache is highly dependent on the array codecs and whether the codec chain ([`Array::codecs`](super::Array::codecs)) ends up decoding entire chunks or caching inputs based on their [`PartialDecoderCapability`](zarrs_codec::PartialDecoderCapability).
+//!     With [`ValidateChecksums::WholeChunks`](zarrs_codec::ValidateChecksums::WholeChunks) or [`Never`](zarrs_codec::ValidateChecksums::Never), checksum codecs partially decode with no checksum validation, so a chain with no other caching codec holds no chunk bytes and each whole-chunk read fetches the chunk again.
 //!
 //! `zarrs` implements the chunk cache [`SyncChunkCache`], with an alias per chunk cache type:
 //!  - [`SyncChunkCacheDecoded`]: a decoded chunk cache.
@@ -64,9 +65,9 @@ use std::sync::Arc;
 
 use super::{ArrayBytes, ArrayError};
 use crate::array::{ArrayIndices, Indexer};
-#[cfg(feature = "async")]
+#[ambisync::ambisync]
 use zarrs_codec::AsyncArrayPartialDecoderTraits;
-use zarrs_codec::{CodecOptions, Resources, SyncArrayPartialDecoderTraits};
+use zarrs_codec::{CodecOptions, Resources};
 
 use zarrs_storage::{Bytes, MaybeSend, MaybeSync};
 
@@ -95,11 +96,11 @@ pub type ChunkCacheTypeEncoded = Option<Bytes>;
 pub type ChunkCacheTypeDecoded = Option<Arc<ArrayBytes<'static>>>;
 
 /// The chunk type of a partial decoder chunk cache.
-pub type SyncChunkCacheTypePartialDecoder = Arc<dyn SyncArrayPartialDecoderTraits>;
+pub type SyncChunkCacheTypePartialDecoder = zarrs_codec::SyncArrayPartialDecoder;
 
 /// The chunk type of an asynchronous partial decoder chunk cache.
 #[cfg(feature = "async")]
-pub type AsyncChunkCacheTypePartialDecoder = Arc<dyn AsyncArrayPartialDecoderTraits>;
+pub type AsyncChunkCacheTypePartialDecoder = zarrs_codec::AsyncArrayPartialDecoder;
 
 /// A chunk cache type ([`ChunkCacheTypeEncoded`], [`ChunkCacheTypeDecoded`], [`SyncChunkCacheTypePartialDecoder`], or `AsyncChunkCacheTypePartialDecoder`).
 ///

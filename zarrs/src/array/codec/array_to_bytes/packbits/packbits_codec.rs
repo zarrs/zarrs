@@ -139,19 +139,19 @@ impl CodecTraits for PackBitsCodec {
         &self,
         version: ZarrVersion,
         _options: &CodecMetadataOptions,
-    ) -> Option<Configuration> {
+    ) -> Result<Option<Configuration>, CodecCreateError> {
         if version == ZarrVersion::V2 {
-            return None;
+            return Ok(None);
         }
         let configuration = PackBitsCodecConfiguration::V1(PackBitsCodecConfigurationV1 {
             padding_encoding: Some(self.padding_encoding),
             first_bit: self.first_bit,
             last_bit: self.last_bit,
         });
-        Some(configuration.into())
+        Ok(Some(configuration.into()))
     }
 
-    fn partial_decoder_capability(&self) -> PartialDecoderCapability {
+    fn partial_decoder_capability(&self, _options: &CodecOptions) -> PartialDecoderCapability {
         PartialDecoderCapability {
             partial_read: true,
             partial_decode: true,
@@ -435,66 +435,8 @@ impl ArrayToBytesCodecTraits for PackBitsCodecBound {
         Ok(ArrayBytes::Fixed(self.components_to_bytes(bytes_dec)?))
     }
 
-    fn decode_into(
-        &self,
-        input: BytesDecodeInput<'_>,
-        shape: &[NonZeroU64],
-        output_target: &mut ArrayBytesTarget<'_>,
-        options: &CodecOptions,
-        resources: &ComputeResources,
-    ) -> Result<(), CodecError> {
-        /// The fewest elements in a region of the target to unpack into directly, which is slower per region than unpacking all elements and copying them.
-        const MIN_REGION_ELEMENTS: usize = 1024;
-        // Only components of one byte of one packed bit (e.g. `bool`) are unpacked directly, as copying is a small part of unpacking other components
-        let bytes = input.into_bytes(options, resources)?;
-        let (data_type_size, view) = match (&self.data_type, &mut *output_target) {
-            (DataType::Fixed(fixed), ArrayBytesTarget::Fixed(view))
-                if self.layout.is_one_bit_bytes()
-                    && self.convert_bytes.is_none()
-                    && view.data_type_size() == fixed.size()
-                    && (view.num_contiguous_elements() >= MIN_REGION_ELEMENTS
-                        || view.num_contiguous_elements() as u64 == view.num_elements()) =>
-            {
-                (fixed.size(), view)
-            }
-            _ => {
-                let decoded = self.decode(bytes, shape, options, resources)?;
-                return decode_into_array_bytes_target(&decoded, output_target);
-            }
-        };
-        let sizes = self.sizes(shape)?;
-
-        // Input checks
-        if bytes.len() != sizes.encoded_bytes {
-            return Err(InvalidBytesLengthError::new(bytes.len(), sizes.encoded_bytes).into());
-        }
-        if let Some((index, _)) = sizes.padding_byte {
-            sizes.check_padding_byte(bytes[index])?;
-        }
-        if view.num_elements() != sizes.num_elements {
-            return Err(
-                InvalidNumberOfElementsError::new(view.num_elements(), sizes.num_elements).into(),
-            );
-        }
-        let packed_elements = &bytes[sizes.packed];
-
-        let mut element = 0u64;
-        // SAFETY: each region is unpacked from the packed bits of its elements, which initialises it.
-        // The decoded components are the decoded bytes, as `convert_bytes` is false.
-        unsafe {
-            view.for_each_region_mut(|region| {
-                let bit = element * self.element_size_bits;
-                let byte = usize::try_from(bit / 8).unwrap();
-                unpack(
-                    self.layout,
-                    &packed_elements[byte..],
-                    (bit % 8) as u8,
-                    region,
-                );
-                element += (region.len() / data_type_size) as u64;
-                Ok::<_, CodecError>(())
-            })
-        }
+    fn as_direct_decoder(&self) -> Option<&dyn zarrs_codec::ArrayToBytesCodecDirectDecodeTraits> {
+        Some(self)
     }
 
     fn partial_decoder(
@@ -531,5 +473,70 @@ impl ArrayToBytesCodecTraits for PackBitsCodecBound {
         shape: &[NonZeroU64],
     ) -> Result<BytesRepresentation, CodecError> {
         Ok(BytesRepresentation::FixedSize(self.encoded_size(shape)?))
+    }
+}
+
+// SAFETY: `decode_into_direct` unpacks every region of a target from the packed bits of its elements, after checking the element count, or copies decoded elements with `decode_into_array_bytes_target`.
+unsafe impl zarrs_codec::ArrayToBytesCodecDirectDecodeTraits for PackBitsCodecBound {
+    fn decode_into_direct(
+        &self,
+        input: BytesDecodeInput<'_>,
+        shape: &[NonZeroU64],
+        output_target: &mut ArrayBytesTarget<'_>,
+        options: &CodecOptions,
+        resources: &ComputeResources,
+    ) -> Result<(), CodecError> {
+        /// The fewest elements in a region of the target to unpack into directly, which is slower per region than unpacking all elements and copying them.
+        const MIN_REGION_ELEMENTS: usize = 1024;
+        // Only components of one byte of one packed bit (e.g. `bool`) are unpacked directly, as copying is a small part of unpacking other components
+        let bytes = input.into_bytes(options, resources)?;
+        let (data_type_size, view) = match (&self.data_type, &mut *output_target) {
+            (DataType::Fixed(fixed), ArrayBytesTarget::Fixed(view))
+                if self.layout.is_one_bit_bytes()
+                    && self.convert_bytes.is_none()
+                    && view.data_type_size() == fixed.size()
+                    && (view.num_contiguous_elements() >= MIN_REGION_ELEMENTS
+                        || view.num_contiguous_elements() as u64 == view.num_elements()) =>
+            {
+                (fixed.size(), view)
+            }
+            _ => {
+                let decoded = self.decode(bytes, shape, options, resources)?;
+                return decode_into_array_bytes_target(self.data_type(), &decoded, output_target);
+            }
+        };
+        let sizes = self.sizes(shape)?;
+
+        // Input checks
+        if bytes.len() != sizes.encoded_bytes {
+            return Err(InvalidBytesLengthError::new(bytes.len(), sizes.encoded_bytes).into());
+        }
+        if let Some((index, _)) = sizes.padding_byte {
+            sizes.check_padding_byte(bytes[index])?;
+        }
+        if view.num_elements() != sizes.num_elements {
+            return Err(
+                InvalidNumberOfElementsError::new(view.num_elements(), sizes.num_elements).into(),
+            );
+        }
+        let packed_elements = &bytes[sizes.packed];
+
+        let mut element = 0u64;
+        // SAFETY: each region is unpacked from the packed bits of its elements, which initialises it.
+        // The decoded components are the decoded bytes, as `convert_bytes` is false.
+        unsafe {
+            view.for_each_region_mut(|region| {
+                let bit = element * self.element_size_bits;
+                let byte = usize::try_from(bit / 8).unwrap();
+                unpack(
+                    self.layout,
+                    &packed_elements[byte..],
+                    (bit % 8) as u8,
+                    region,
+                );
+                element += (region.len() / data_type_size) as u64;
+                Ok::<_, CodecError>(())
+            })
+        }
     }
 }

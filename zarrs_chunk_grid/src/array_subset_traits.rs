@@ -37,9 +37,10 @@ pub trait ArraySubsetTraits: Indexer + private::Sealed {
     /// Returns the shape (size along each dimension) of the subset.
     fn shape(&self) -> Cow<'_, [u64]>;
 
-    /// Returns the total number of elements.
+    /// Returns the total number of elements, saturating at [`u64::MAX`].
     fn num_elements(&self) -> u64 {
-        self.shape().iter().product()
+        let shape = self.shape();
+        crate::indexer::checked_num_elements(&shape).unwrap_or(u64::MAX)
     }
 
     /// Returns the number of elements as usize.

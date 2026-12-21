@@ -8,8 +8,9 @@ use unsafe_cell_slice::UnsafeCellSlice;
 use zarrs::array::codec::CodecChain;
 use zarrs::array::{DataType, FillValue, data_type};
 use zarrs_codec::{
-    ArrayBytes, ArrayBytesFixedDisjointView, ArrayBytesTarget, ArrayToBytesCodecTraits,
-    CodecOptions, CodecSpecificOptions, ComputeResources, decode_into_array_bytes_target,
+    ArrayBytes, ArrayBytesFixedDisjointView, ArrayBytesTarget, ArrayToBytesCodecDecodeIntoExt as _,
+    ArrayToBytesCodecTraits, CodecOptions, CodecSpecificOptions, ComputeResources,
+    decode_into_array_bytes_target,
 };
 use zarrs_metadata::v3::MetadataV3;
 
@@ -402,7 +403,12 @@ fn array_to_array_decode_into_matches_decode() {
         let depth = usize::from(case.data_type.is_optional());
         for layout in layouts(&case.shape) {
             let mut expected = Buffers::new(&layout, size, depth);
-            decode_into_array_bytes_target(&decoded, &mut expected.target(&layout)).unwrap();
+            decode_into_array_bytes_target(
+                &case.data_type,
+                &decoded,
+                &mut expected.target(&layout),
+            )
+            .unwrap();
             let mut actual = Buffers::new(&layout, size, depth);
             chain
                 .decode_into(

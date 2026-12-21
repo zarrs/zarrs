@@ -134,7 +134,7 @@ impl CodecTraits for FixedScaleOffsetCodec {
         &self,
         _version: ZarrVersion,
         _options: &CodecMetadataOptions,
-    ) -> Option<Configuration> {
+    ) -> Result<Option<Configuration>, CodecCreateError> {
         let configuration = FixedScaleOffsetCodecConfiguration::NumcodecsF64(
             FixedScaleOffsetCodecConfigurationNumcodecsF64 {
                 offset: self.offset,
@@ -143,10 +143,10 @@ impl CodecTraits for FixedScaleOffsetCodec {
                 astype: self.astype_str.clone(),
             },
         );
-        Some(configuration.into())
+        Ok(Some(configuration.into()))
     }
 
-    fn partial_decoder_capability(&self) -> PartialDecoderCapability {
+    fn partial_decoder_capability(&self, _options: &CodecOptions) -> PartialDecoderCapability {
         // NOTE: the default array-to-array partial decoder supports partial read/decode
         PartialDecoderCapability {
             partial_read: true,
@@ -571,7 +571,14 @@ impl ArrayToArrayCodecTraits for FixedScaleOffsetCodecBound {
         )
     }
 
-    fn decode_into(
+    fn as_direct_decoder(&self) -> Option<&dyn zarrs_codec::ArrayToArrayCodecDirectDecodeTraits> {
+        Some(self)
+    }
+}
+
+// SAFETY: `decode_into_direct` decodes every element of a fixed target with `decode_into_view` from a checked number of encoded elements, or copies decoded elements with `decode_into_array_bytes_target`.
+unsafe impl zarrs_codec::ArrayToArrayCodecDirectDecodeTraits for FixedScaleOffsetCodecBound {
+    fn decode_into_direct(
         &self,
         bytes: ArrayBytes<'_>,
         shape: &[NonZeroU64],
@@ -588,7 +595,7 @@ impl ArrayToArrayCodecTraits for FixedScaleOffsetCodecBound {
             && view.num_contiguous_elements() as u64 != view.num_elements()
         {
             let decoded = self.decode(bytes, shape, options, resources)?;
-            return decode_into_array_bytes_target(&decoded, target);
+            return decode_into_array_bytes_target(self.data_type(), &decoded, target);
         }
         decode_into_view(
             &bytes.into_fixed()?,

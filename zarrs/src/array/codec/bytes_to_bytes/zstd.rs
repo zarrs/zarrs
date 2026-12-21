@@ -106,10 +106,8 @@ mod tests {
     use super::*;
     use crate::array::BytesRepresentation;
     use zarrs_codec::{
-        BytesToBytesCodecDecodeInto, BytesToBytesCodecTraits, CodecError, CodecOptions,
-        SyncBytesPartialDecoderTraits,
+        BytesToBytesCodecDirectDecodeTraits, BytesToBytesCodecTraits, CodecError, CodecOptions,
     };
-    use zarrs_storage::byte_range::ByteRange;
 
     const JSON_VALID: &str = r#"{
     "level": 22,
@@ -181,10 +179,11 @@ mod tests {
     fn codec_zstd_partial_decode() {
         let elements: Vec<u16> = (0..8).collect();
         let bytes = crate::array::transmute_to_bytes_vec(elements);
-        let bytes_representation = BytesRepresentation::FixedSize(bytes.len() as u64);
 
         let configuration: ZstdCodecConfiguration = serde_json::from_str(JSON_VALID).unwrap();
         let codec = Arc::new(ZstdCodec::new_with_configuration(&configuration).unwrap());
+        let decoded_len = bytes.len();
+        let shape = [std::num::NonZeroU64::new(8).unwrap()];
 
         let encoded = codec
             .encode(
@@ -193,30 +192,29 @@ mod tests {
                 &ComputeResources::default(),
             )
             .unwrap();
-        let decoded_regions = [
-            ByteRange::FromStart(4, Some(4)),
-            ByteRange::FromStart(10, Some(2)),
-        ];
+        let decoded_indices: Vec<Vec<u64>> = vec![vec![2], vec![3], vec![5]];
 
         let input_handle = Arc::new(encoded);
-        let partial_decoder = codec
-            .partial_decoder(
-                input_handle.clone(),
-                &bytes_representation,
-                &CodecOptions::default(),
-                &Resources::default(),
-            )
-            .unwrap();
-        assert_eq!(partial_decoder.size_held(), input_handle.size_held()); // zstd partial decoder does not hold bytes
+        let partial_decoder = crate::array::codec::test_helpers::b2b_partial_decoder(
+            codec,
+            crate::array::data_type::uint16(),
+            Some(crate::array::FillValue::from(0u16)),
+            input_handle,
+            &shape,
+            &CodecOptions::default(),
+            &Resources::default(),
+        )
+        .unwrap();
+        assert_eq!(partial_decoder.size_held(), decoded_len); // codec chain caches decompressed zstd bytes
         let decoded_partial_chunk = partial_decoder
-            .partial_decode_many(
-                Box::new(decoded_regions.into_iter()),
+            .partial_decode(
+                &decoded_indices,
                 &CodecOptions::default(),
                 &Resources::default(),
             )
             .unwrap()
-            .unwrap()
-            .concat();
+            .into_fixed()
+            .unwrap();
 
         let decoded_partial_chunk: Vec<u16> = decoded_partial_chunk
             .as_chunks::<2>()
@@ -234,7 +232,7 @@ mod tests {
     async fn codec_zstd_async_partial_decode() {
         let elements: Vec<u16> = (0..8).collect();
         let bytes = crate::array::transmute_to_bytes_vec(elements);
-        let bytes_representation = BytesRepresentation::FixedSize(bytes.len() as u64);
+        let shape = [std::num::NonZeroU64::new(8).unwrap()];
 
         let configuration: ZstdCodecConfiguration = serde_json::from_str(JSON_VALID).unwrap();
         let codec = Arc::new(ZstdCodec::new_with_configuration(&configuration).unwrap());
@@ -246,31 +244,30 @@ mod tests {
                 &ComputeResources::default(),
             )
             .unwrap();
-        let decoded_regions = [
-            ByteRange::FromStart(4, Some(4)),
-            ByteRange::FromStart(10, Some(2)),
-        ];
+        let decoded_indices: Vec<Vec<u64>> = vec![vec![2], vec![3], vec![5]];
 
         let input_handle = Arc::new(encoded);
-        let partial_decoder = codec
-            .async_partial_decoder(
-                input_handle,
-                &bytes_representation,
-                &CodecOptions::default(),
-                &Resources::default(),
-            )
-            .await
-            .unwrap();
+        let partial_decoder = crate::array::codec::test_helpers::b2b_async_partial_decoder(
+            codec,
+            crate::array::data_type::uint16(),
+            Some(crate::array::FillValue::from(0u16)),
+            input_handle,
+            &shape,
+            &CodecOptions::default(),
+            &Resources::default(),
+        )
+        .await
+        .unwrap();
         let decoded_partial_chunk = partial_decoder
-            .partial_decode_many(
-                Box::new(decoded_regions.into_iter()),
+            .partial_decode(
+                &decoded_indices,
                 &CodecOptions::default(),
                 &Resources::default(),
             )
             .await
             .unwrap()
-            .unwrap()
-            .concat();
+            .into_fixed()
+            .unwrap();
 
         let decoded_partial_chunk: Vec<u16> = decoded_partial_chunk
             .as_chunks::<2>()
@@ -415,7 +412,7 @@ mod tests {
     }
 
     #[test]
-    fn decode_into() {
+    fn decode_into_direct() {
         let codec = ZstdCodec::new(1, false);
         crate::array::codec::bytes_to_bytes::check_bytes_decode_into(
             &codec,
@@ -436,7 +433,7 @@ mod tests {
         let len = decoded.len();
         let encoded = encode_without_content_size(&decoded);
         let decode_into = |output: &mut [MaybeUninit<u8>]| {
-            codec.decode_into(
+            codec.decode_into_direct(
                 CowBytes::from(encoded.as_slice()),
                 &BytesRepresentation::UnboundedSize,
                 output,
@@ -447,7 +444,7 @@ mod tests {
 
         let mut output = vec![MaybeUninit::uninit(); len];
         decode_into(&mut output).unwrap();
-        // SAFETY: a successful `decode_into` initialises the output.
+        // SAFETY: a successful `decode_into_direct` initialises the output.
         assert_eq!(
             unsafe { crate::slice_assume_init_mut(&mut output) },
             decoded
@@ -483,7 +480,7 @@ mod tests {
             // The old allocating retry returned UnexpectedChunkDecodedSize only after expanding the entire 8 MiB
             // frame. A size in the frame header is compared without decompressing, otherwise decompressing fails
             // once the output is full.
-            let result = codec.decode_into(
+            let result = codec.decode_into_direct(
                 encoded,
                 &BytesRepresentation::FixedSize(8),
                 &mut output,

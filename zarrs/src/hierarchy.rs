@@ -298,21 +298,34 @@ impl Hierarchy {
         let mut s = String::from(path.as_str());
         s.push('\n');
 
+        // Count '/' separators rather than `Path` components, since `\` is a valid node name character
+        let node_depth = |p: &NodePath| {
+            if p.is_root() {
+                0
+            } else {
+                p.as_str().matches('/').count()
+            }
+        };
         let prefix = path.as_str();
-        let depth = path.as_path().components().count();
+        let depth = node_depth(path);
+
+        let is_descendant = |p: &NodePath| {
+            if path.is_root() {
+                !p.is_root()
+            } else {
+                p.as_str()
+                    .strip_prefix(prefix)
+                    .is_some_and(|rest| rest.starts_with('/'))
+            }
+        };
 
         for node in self
             .0
             .iter()
-            .filter(|(path, _)| path.as_str().starts_with(prefix) && !path.as_str().eq(prefix))
+            .filter(|(p, _)| is_descendant(p))
             .map(|(p, md)| Node::new_with_metadata(p.clone(), md.clone(), vec![]))
         {
-            let depth = node
-                .path()
-                .as_path()
-                .components()
-                .count()
-                .saturating_sub(depth);
+            let depth = node_depth(node.path()).saturating_sub(depth);
 
             s.push_str(&" ".repeat(depth * 2));
             print_metadata(node.name().as_str(), &mut s, node.metadata());
@@ -584,6 +597,22 @@ mod tests {
             "/\n  groupv2\n    arrayv2 [1] Simple(\"<f8\")\n",
             h.unwrap().tree()
         );
+    }
+
+    #[test]
+    fn hierarchy_tree_of_excludes_siblings_sharing_prefix() {
+        let group = NodeMetadata::Group(GroupMetadata::V3(GroupMetadataV3::default()));
+        let mut hierarchy = Hierarchy::new();
+        for path in ["/", "/a", "/a/b", "/ab", "/a-c"] {
+            hierarchy
+                .0
+                .insert(NodePath::new(path).unwrap(), group.clone());
+        }
+        assert_eq!(
+            hierarchy.tree_of(&NodePath::new("/a").unwrap()),
+            "/a\n  b\n"
+        );
+        assert_eq!(hierarchy.tree(), "/\n  a\n    b\n  a-c\n  ab\n");
     }
 
     #[test]

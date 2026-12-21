@@ -4,9 +4,12 @@ use zarrs_codec::CodecCreateError;
 use zarrs_plugin::ZarrVersion;
 
 use super::{Adler32CodecConfiguration, Adler32CodecConfigurationV1, CHECKSUM_SIZE};
+#[cfg(feature = "async")]
+use crate::array::codec::bytes_to_bytes::checksum_partial_decoder::async_checksum_partial_decoder;
+use crate::array::codec::bytes_to_bytes::checksum_partial_decoder::{
+    ChecksumLocation, checksum_partial_decoder, checksum_partial_decoder_capability,
+};
 use crate::array::codec::bytes_to_bytes::into_owned_with_spare_capacity;
-use crate::array::codec::bytes_to_bytes::strip_prefix_partial_decoder::StripPrefixPartialDecoder;
-use crate::array::codec::bytes_to_bytes::strip_suffix_partial_decoder::StripSuffixPartialDecoder;
 use crate::array::{BytesRepresentation, CowBytes};
 #[cfg(feature = "async")]
 use zarrs_codec::AsyncBytesPartialDecoderTraits;
@@ -54,18 +57,15 @@ impl CodecTraits for Adler32Codec {
         &self,
         _version: ZarrVersion,
         _options: &CodecMetadataOptions,
-    ) -> Option<Configuration> {
+    ) -> Result<Option<Configuration>, CodecCreateError> {
         let configuration = Adler32CodecConfiguration::V1(Adler32CodecConfigurationV1 {
             location: self.location,
         });
-        Some(configuration.into())
+        Ok(Some(configuration.into()))
     }
 
-    fn partial_decoder_capability(&self) -> PartialDecoderCapability {
-        PartialDecoderCapability {
-            partial_read: false,   // TODO
-            partial_decode: false, // TODO
-        }
+    fn partial_decoder_capability(&self, options: &CodecOptions) -> PartialDecoderCapability {
+        checksum_partial_decoder_capability(options)
     }
 
     fn partial_encoder_capability(&self) -> PartialEncoderCapability {
@@ -75,7 +75,7 @@ impl CodecTraits for Adler32Codec {
     }
 }
 
-#[cfg_attr(feature = "async", maybe_send_sync::async_trait)]
+#[ambisync::paired(async(flavor = async_trait(path = maybe_send_sync::async_trait)))]
 impl BytesToBytesCodecTraits for Adler32Codec {
     fn into_dyn(self: Arc<Self>) -> Arc<dyn BytesToBytesCodecTraits> {
         self as Arc<dyn BytesToBytesCodecTraits>
@@ -144,7 +144,7 @@ impl BytesToBytesCodecTraits for Adler32Codec {
                 }
             };
 
-            if options.validate_checksums() {
+            if options.validate_checksums().validate_whole_chunk() {
                 let mut adler = simd_adler32::Adler32::new();
                 adler.write(&decoded_value);
                 if adler.finish().to_le_bytes() != checksum {
@@ -160,39 +160,24 @@ impl BytesToBytesCodecTraits for Adler32Codec {
         }
     }
 
-    fn partial_decoder(
-        self: Arc<Self>,
-        input_handle: Arc<dyn SyncBytesPartialDecoderTraits>,
-        _decoded_representation: &BytesRepresentation,
-        _options: &CodecOptions,
-        _resources: &Resources,
-    ) -> Result<Arc<dyn SyncBytesPartialDecoderTraits>, CodecError> {
-        match self.location {
-            Adler32CodecConfigurationChecksumLocation::Start => Ok(Arc::new(
-                StripPrefixPartialDecoder::new(input_handle, CHECKSUM_SIZE),
-            )),
-            Adler32CodecConfigurationChecksumLocation::End => Ok(Arc::new(
-                StripSuffixPartialDecoder::new(input_handle, CHECKSUM_SIZE),
-            )),
-        }
-    }
-
-    #[cfg(feature = "async")]
     async fn async_partial_decoder(
         self: Arc<Self>,
         input_handle: Arc<dyn AsyncBytesPartialDecoderTraits>,
-        _decoded_representation: &BytesRepresentation,
+        decoded_representation: &BytesRepresentation,
         _options: &CodecOptions,
         _resources: &Resources,
     ) -> Result<Arc<dyn AsyncBytesPartialDecoderTraits>, CodecError> {
-        match self.location {
-            Adler32CodecConfigurationChecksumLocation::Start => Ok(Arc::new(
-                StripPrefixPartialDecoder::new(input_handle, CHECKSUM_SIZE),
-            )),
-            Adler32CodecConfigurationChecksumLocation::End => Ok(Arc::new(
-                StripSuffixPartialDecoder::new(input_handle, CHECKSUM_SIZE),
-            )),
-        }
+        let location = match self.location {
+            Adler32CodecConfigurationChecksumLocation::Start => ChecksumLocation::Start,
+            Adler32CodecConfigurationChecksumLocation::End => ChecksumLocation::End,
+        };
+        Ok(async_checksum_partial_decoder(
+            self.into_dyn(),
+            input_handle,
+            decoded_representation,
+            location,
+            CHECKSUM_SIZE,
+        ))
     }
 
     fn encoded_representation(

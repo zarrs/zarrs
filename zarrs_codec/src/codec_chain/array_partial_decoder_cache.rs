@@ -1,12 +1,14 @@
 //! A cache for partial decoders.
 
-use crate::array::{ArrayBytes, ArraySubset, ChunkGrid, ChunkShape, DataType};
-#[cfg(feature = "async")]
-use zarrs_codec::{AsyncArrayPartialDecoderSubchunkingTraits, AsyncArrayPartialDecoderTraits};
-use zarrs_codec::{
-    CodecError, CodecOptions, Resources, SyncArrayPartialDecoderSubchunkingTraits,
+use crate::{
+    ArrayBytes, CodecError, CodecOptions, Resources, SyncArrayPartialDecoderSubchunkingTraits,
     SyncArrayPartialDecoderTraits,
 };
+#[cfg(feature = "async")]
+use crate::{AsyncArrayPartialDecoderSubchunkingTraits, AsyncArrayPartialDecoderTraits};
+use zarrs_chunk_grid::{ArraySubset, ChunkGrid};
+use zarrs_data_type::DataType;
+use zarrs_metadata::ChunkShape;
 use zarrs_storage::StorageError;
 
 /// A cache for an [`SyncArrayPartialDecoderTraits`] partial decoder.
@@ -102,7 +104,7 @@ impl SyncArrayPartialDecoderTraits for ArrayPartialDecoderCache {
 
     fn partial_decode(
         &self,
-        indexer: &dyn crate::array::Indexer,
+        indexer: &dyn zarrs_chunk_grid::Indexer,
         _options: &CodecOptions,
         _resources: &Resources,
     ) -> Result<ArrayBytes<'_>, CodecError> {
@@ -145,7 +147,7 @@ impl AsyncArrayPartialDecoderTraits for ArrayPartialDecoderCache {
 
     async fn partial_decode<'a>(
         &'a self,
-        indexer: &dyn crate::array::Indexer,
+        indexer: &dyn zarrs_chunk_grid::Indexer,
         options: &CodecOptions,
         resources: &Resources,
     ) -> Result<ArrayBytes<'a>, CodecError> {

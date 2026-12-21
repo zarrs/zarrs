@@ -2,6 +2,8 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+#[cfg(feature = "async")]
+use zarrs_codec::AsyncArrayPartialDecoderDecodeIntoExt as _;
 
 use super::*;
 use crate::array::codec::default_array_to_bytes_codec;
@@ -10,8 +12,8 @@ use unsafe_cell_slice::UnsafeCellSlice;
 use zarrs_codec::{
     ArrayBytesTarget, ArrayPartialDecoderNoSubchunkingTraits, CodecCreateError,
     CodecMetadataOptions, CodecSpecificOptions, CodecTraits, ComputeResources,
-    PartialDecoderCapability, PartialEncoderCapability, SyncArrayPartialDecoderTraits,
-    UnboundArrayToBytesCodecTraits,
+    PartialDecoderCapability, PartialEncoderCapability, SyncArrayPartialDecoderDecodeIntoExt as _,
+    SyncArrayPartialDecoderTraits, UnboundArrayToBytesCodecTraits,
 };
 #[cfg(feature = "async")]
 use zarrs_codec::{AsyncArrayPartialDecoderTraits, AsyncBytesPartialDecoderTraits};
@@ -57,11 +59,11 @@ impl CodecTraits for CountingCodec<dyn UnboundArrayToBytesCodecTraits> {
         &self,
         _version: ZarrVersion,
         _options: &CodecMetadataOptions,
-    ) -> Option<Configuration> {
-        None
+    ) -> Result<Option<Configuration>, CodecCreateError> {
+        Ok(None)
     }
 
-    fn partial_decoder_capability(&self) -> PartialDecoderCapability {
+    fn partial_decoder_capability(&self, _options: &CodecOptions) -> PartialDecoderCapability {
         // Keep the wrapper visible even when its inner codec caches decoded data.
         PartialDecoderCapability {
             partial_read: true,
@@ -400,6 +402,46 @@ pub(super) fn fixed_view<'a>(
     }
 }
 
+/// Assert that `$decode` rejects targets of `$len` elements that do not match the 2-byte data type of a fixture (1-byte elements, or an extra optional layer), without writing to them.
+macro_rules! assert_mismatched_targets_rejected {
+    ($len:expr, |$target:ident| $decode:expr) => {
+        for (size, optional) in [(1, false), (2, true)] {
+            let len: usize = $len;
+            let shape = vec![len as u64];
+            let mut data = vec![u8::MAX; len * size];
+            let mut mask = vec![u8::MAX; len];
+            {
+                let subset = ArraySubset::new_with_shape(shape.clone());
+                // SAFETY: the data and mask are distinct buffers, each with only this view.
+                let (data_view, mask_view) = unsafe {
+                    (
+                        ArrayBytesFixedDisjointView::new(
+                            UnsafeCellSlice::new(&mut data),
+                            size,
+                            &shape,
+                            subset.clone(),
+                        )
+                        .unwrap(),
+                        ArrayBytesFixedDisjointView::new(
+                            UnsafeCellSlice::new(&mut mask),
+                            1,
+                            &shape,
+                            subset,
+                        )
+                        .unwrap(),
+                    )
+                };
+                let mut $target = ArrayBytesTarget::from(data_view);
+                if optional {
+                    $target = $target.with_optional_mask(mask_view).unwrap();
+                }
+                assert!($decode.is_err());
+            }
+            assert!(data.iter().chain(&mask).all(|&byte| byte == u8::MAX));
+        }
+    };
+}
+
 #[test]
 fn sharding_indexer_batches() {
     let shape = vec![NonZeroU64::new(4).unwrap(); 2];
@@ -425,10 +467,14 @@ fn sharding_indexer_batches() {
                     .into_vec(),
             )
         };
-        let decoder = codec
-            .clone()
-            .partial_decoder(input, &shape, &options, &resources)
-            .unwrap();
+        let decoder = crate::array::codec::test_helpers::bound_a2b_partial_decoder(
+            codec.clone(),
+            input,
+            &shape,
+            &options,
+            &resources,
+        )
+        .unwrap();
         for (indices, sizes) in selections(nested) {
             counts.reset();
             let sizes = if absent { vec![] } else { sizes };
@@ -458,6 +504,15 @@ fn sharding_indexer_batches() {
                 assert_eq!(output, expected_output(&expected, strided));
                 counts.check(&sizes);
             }
+        }
+        // Mismatched targets are rejected before any subchunk is decoded
+        if !variable {
+            counts.reset();
+            // Stored subchunks only, so a subchunk is decoded before any is filled
+            let indices = &vec![vec![3, 3], vec![0, 2], vec![2, 0]];
+            assert_mismatched_targets_rejected!(indices.len(), |target| decoder
+                .partial_decode_into(indices, &mut target, &options, &resources));
+            counts.check(&[]);
         }
         counts.reset();
         for indices in [vec![vec![0, 4]], vec![vec![0]]] {
@@ -497,11 +552,15 @@ async fn async_sharding_indexer_batches() {
                     .into_vec(),
             )
         };
-        let decoder = codec
-            .clone()
-            .async_partial_decoder(input, &shape, &options, &resources)
-            .await
-            .unwrap();
+        let decoder = crate::array::codec::test_helpers::bound_a2b_async_partial_decoder(
+            codec.clone(),
+            input,
+            &shape,
+            &options,
+            &resources,
+        )
+        .await
+        .unwrap();
         for (indices, sizes) in selections(nested) {
             counts.reset();
             let sizes = if absent { vec![] } else { sizes };
@@ -540,6 +599,16 @@ async fn async_sharding_indexer_batches() {
                 counts.check(&sizes);
             }
         }
+        // Mismatched targets are rejected before any subchunk is decoded
+        if !variable {
+            counts.reset();
+            // Stored subchunks only, so a subchunk is decoded before any is filled
+            let indices = &vec![vec![3, 3], vec![0, 2], vec![2, 0]];
+            assert_mismatched_targets_rejected!(indices.len(), |target| decoder
+                .partial_decode_into(indices, &mut target, &options, &resources)
+                .await);
+            counts.check(&[]);
+        }
         counts.reset();
         for indices in [vec![vec![0, 4]], vec![vec![0]]] {
             assert!(
@@ -551,4 +620,63 @@ async fn async_sharding_indexer_batches() {
         }
         counts.check(&[]);
     }
+}
+
+#[test]
+fn group_indices_by_subchunk_rejects_invalid_custom_indexer_without_panicking() {
+    struct BadIndexer {
+        coords: Vec<ArrayIndices>,
+    }
+
+    impl Indexer for BadIndexer {
+        fn dimensionality(&self) -> usize {
+            2
+        }
+
+        fn output_shape(&self) -> Vec<u64> {
+            vec![self.coords.len() as u64]
+        }
+
+        fn len(&self) -> u64 {
+            self.coords.len() as u64
+        }
+
+        fn validate(&self, _array_shape: &[u64]) -> Result<(), IndexerError> {
+            Ok(())
+        }
+
+        fn iter_indices(&self) -> Box<dyn IndexerIterator<Item = ArrayIndices>> {
+            Box::new(self.coords.clone().into_iter())
+        }
+
+        fn iter_linearised_indices(
+            &self,
+            _array_shape: &[u64],
+        ) -> Result<Box<dyn IndexerIterator<Item = u64>>, IndexerError> {
+            Ok(Box::new(std::iter::empty()))
+        }
+
+        fn iter_contiguous_linearised_indices(
+            &self,
+            _array_shape: &[u64],
+        ) -> Result<Box<dyn IndexerIterator<Item = (u64, u64)>>, IndexerError> {
+            Ok(Box::new(std::iter::empty()))
+        }
+    }
+
+    let shard_shape = [NonZeroU64::new(4).unwrap(), NonZeroU64::new(4).unwrap()];
+    let subchunk_shape = [NonZeroU64::new(2).unwrap(), NonZeroU64::new(2).unwrap()];
+    let grid = subchunk_grid(&shard_shape, &subchunk_shape).unwrap();
+
+    // Out-of-bounds coordinate must return an error rather than panicking.
+    let oob = BadIndexer {
+        coords: vec![ArrayIndices::from([4, 0].as_slice())],
+    };
+    assert!(group_indices_by_subchunk(&grid, &subchunk_shape, &oob).is_err());
+
+    // Wrong-dimensionality coordinate must return an error rather than panicking.
+    let wrong_dim = BadIndexer {
+        coords: vec![ArrayIndices::from([0].as_slice())],
+    };
+    assert!(group_indices_by_subchunk(&grid, &subchunk_shape, &wrong_dim).is_err());
 }

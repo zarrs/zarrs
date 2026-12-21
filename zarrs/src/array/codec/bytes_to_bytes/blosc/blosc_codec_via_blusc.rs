@@ -15,7 +15,7 @@ use crate::array::{BytesRepresentation, CowBytes};
 #[cfg(feature = "async")]
 use zarrs_codec::AsyncBytesPartialDecoderTraits;
 use zarrs_codec::{
-    BytesToBytesCodecDecodeInto, BytesToBytesCodecTraits, CodecCreateError, CodecError,
+    BytesToBytesCodecDirectDecodeTraits, BytesToBytesCodecTraits, CodecCreateError, CodecError,
     CodecMetadataOptions, CodecOptions, CodecTraits, ComputeResources, PartialDecoderCapability,
     PartialEncoderCapability, RecommendedConcurrency, Resources, SyncBytesPartialDecoderTraits,
 };
@@ -138,7 +138,7 @@ impl CodecTraits for BloscCodec {
         &self,
         version: ZarrVersion,
         _options: &CodecMetadataOptions,
-    ) -> Option<Configuration> {
+    ) -> Result<Option<Configuration>, CodecCreateError> {
         let shuffle = self.shuffle_mode.unwrap_or_else(|| {
             if self.typesize.unwrap_or_default() > 0 {
                 BloscShuffleMode::BitShuffle
@@ -160,7 +160,7 @@ impl CodecTraits for BloscCodec {
                         shuffle,
                         blocksize: self.blocksize,
                     });
-                Some(configuration.into())
+                Ok(Some(configuration.into()))
             }
             ZarrVersion::V3 => {
                 let configuration = BloscCodecConfiguration::V1(BloscCodecConfigurationV1 {
@@ -170,12 +170,12 @@ impl CodecTraits for BloscCodec {
                     typesize: self.typesize,
                     blocksize: self.blocksize,
                 });
-                Some(configuration.into())
+                Ok(Some(configuration.into()))
             }
         }
     }
 
-    fn partial_decoder_capability(&self) -> PartialDecoderCapability {
+    fn partial_decoder_capability(&self, _options: &CodecOptions) -> PartialDecoderCapability {
         PartialDecoderCapability {
             partial_read: false,
             partial_decode: false, // TODO: the blosc codec technically supports partial decoding, but it needs coalescing to be efficient. So, use a cache for now
@@ -259,7 +259,7 @@ impl BytesToBytesCodecTraits for BloscCodec {
         )))
     }
 
-    fn as_decode_into(&self) -> Option<&dyn BytesToBytesCodecDecodeInto> {
+    fn as_direct_decoder(&self) -> Option<&dyn BytesToBytesCodecDirectDecodeTraits> {
         Some(self)
     }
 

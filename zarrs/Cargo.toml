@@ -32,7 +32,7 @@ zlib = ["dep:flate2"] # Enable the zlib codec
 zstd = ["dep:zstd"] # Enable the zstd codec
 ndarray = ["dep:ndarray"] # Adds ndarray utility functions to Array
 dlpack =["dep:dlpark"] # Adds DLPack interoperability to Tensor
-async = ["dep:async-generic", "dep:futures", "maybe_send_sync/async_trait", "zarrs_storage/async", "zarrs_codec/async"] # Enable experimental async API
+async = ["dep:async-generic", "dep:futures", "maybe_send_sync/async_trait", "zarrs_storage/async", "zarrs_storage_transformer/async", "zarrs_codec/async"] # Enable experimental async API
 jiff = ["dep:jiff"] # Adds support for jiff time array elements
 chrono = ["dep:chrono"] # Adds support for chrono time array elements
 float8 = ["dep:float8"] # Deprecated: Adds support for float8 array elements (use microfloat instead)
@@ -43,6 +43,13 @@ workspace = true
 
 [package.metadata.docs.rs]
 all-features = true
+
+# Options shared by every `#[ambisync]` item in the crate.
+[package.metadata.ambisync]
+defaults = '''
+sync(fns("async_{}"), types("Async{} => Sync{}")),
+async(feature = "async")
+'''
 
 [lib]
 crate-type = ["lib"]
@@ -79,10 +86,11 @@ zarrs_data_type.workspace = true
 zarrs_metadata.workspace = true
 zarrs_plugin.workspace = true
 zarrs_storage.workspace = true
+zarrs_storage_transformer = { workspace = true, features = ["sync"] }
 zfp-rs = { version = "1.0.1", optional = true }
 dlpark = { version = "0.11.1", features = ["half"], optional = true }
 async-generic = { version = "1.1.2", optional = true }
-ambisync = "0.1.1"
+ambisync = "0.1.3"
 zarrs_metadata_ext.workspace = true
 jiff = { version = "1.0.0", optional = true }
 chrono = { version = "0.4.39", optional = true }
@@ -90,7 +98,6 @@ float8 = { version = "0.7.0", optional = true, features = ["bytemuck"] }
 microfloat = { version = "0.1.3", optional = true, features = ["bytemuck"] }
 simd-adler32 = { version = "0.3.7", optional = true }
 itoa = "1.0.15"
-camino = "1.1"
 log = "0.4.28"
 base64 = "0.23.1"
 zarrs_chunk_grid.workspace = true
@@ -102,7 +109,7 @@ zstd = { version = "0.14.4", features = ["zstdmt"], optional = true }
 blosc-src = { version = "0.3.6", features = ["snappy", "lz4", "zlib", "zstd"], optional = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-blusc = { version = "0.0.7", optional = true }
+blusc = { version = "0.0.8", optional = true }
 
 # Reference: https://github.com/kylebarron/parquet-wasm/blob/ad18b841a8e788b0d4b17eb9deaca581d02bf887/Cargo.toml#L100C1-L110C18
 [target.'cfg(target_arch = "wasm32")'.dependencies.getrandom_v03]
@@ -135,6 +142,11 @@ required-features = ["filesystem", "ndarray"]
 doc-scrape-examples = true
 
 [[example]]
+name = "sparse_array_read"
+required-features = ["filesystem"]
+doc-scrape-examples = true
+
+[[example]]
 name = "array_caching"
 required-features = ["gzip"]
 doc-scrape-examples = true
@@ -163,6 +175,14 @@ doc-scrape-examples = true
 name = "sharded_array_write_read"
 required-features = ["filesystem", "ndarray"]
 
+[[example]]
+name = "data_type_optional"
+required-features = ["ndarray"]
+
+[[example]]
+name = "data_type_optional_nested"
+required-features = ["ndarray"]
+
 [[bench]]
 name = "array_subset"
 harness = false
@@ -174,6 +194,7 @@ harness = false
 [[bench]]
 name = "array_blosc"
 harness = false
+required-features = ["blosc"]
 
 [[bench]]
 name = "codecs"
@@ -190,6 +211,11 @@ harness = false
 [[bench]]
 name = "array_bytes_ops"
 harness = false
+
+[[bench]]
+name = "sparse_array_read"
+harness = false
+required-features = ["filesystem"]
 
 [[bench]]
 name = "sharded_partial_read"
@@ -213,3 +239,35 @@ required-features = ["zstd", "crc32c"]
 [[bench]]
 name = "sharded_partial_read_memory"
 harness = false
+
+[[test]]
+name = "array_ops"
+required-features = ["transpose"]
+
+[[test]]
+name = "array_subchunk_ops"
+required-features = ["transpose"]
+
+[[test]]
+name = "codec_encoded_element_indices"
+required-features = ["transpose"]
+
+[[test]]
+name = "codec_encoded_subset"
+required-features = ["transpose"]
+
+[[test]]
+name = "codec_subchunk_hierarchy"
+required-features = ["transpose"]
+
+[[test]]
+name = "local_subchunk_grid"
+required-features = ["transpose"]
+
+[[test]]
+name = "optional_codec"
+required-features = ["ndarray"]
+
+[[test]]
+name = "sharding_nondivisible"
+required-features = ["transpose"]

@@ -122,6 +122,34 @@ fn whole_chunk_partial_encode_empty() {
     }
 }
 
+#[test]
+fn partial_subset_encode_missing_fill_value() {
+    let partial = ArraySubset::new_with_ranges(&[0..2]);
+    let fill = f32_bytes(&[0.0; 2]);
+    let codec = bind(
+        r#"[{"name": "bytes", "configuration": {"endian": "little"}}]"#,
+        data_type::float32(),
+        FillValue::from(0.0f32),
+    );
+    for store_empty_chunks in [false, true] {
+        let options = CodecOptions::default().with_store_empty_chunks(store_empty_chunks);
+        let store = Arc::new(MemoryStore::new());
+        let key = StoreKey::new("c").unwrap();
+        let handle = Arc::new((store.clone(), key.clone()));
+        codec
+            .clone()
+            .partial_encoder(handle, &shape(), &options, &Resources::default())
+            .unwrap()
+            .partial_encode(&partial, &fill, &options, &Resources::default())
+            .unwrap();
+        assert_eq!(
+            store.get(&key).unwrap().is_some(),
+            store_empty_chunks,
+            "bytes: store_empty_chunks={store_empty_chunks}"
+        );
+    }
+}
+
 #[cfg(feature = "async")]
 mod r#async {
     use super::*;
@@ -179,6 +207,39 @@ mod r#async {
                     "{name}: store_empty_chunks={store_empty_chunks}"
                 );
             }
+        }
+    }
+
+    #[tokio::test]
+    async fn partial_subset_async_encode_missing_fill_value() {
+        let partial = ArraySubset::new_with_ranges(&[0..2]);
+        let fill = f32_bytes(&[0.0; 2]);
+        let codec = bind(
+            r#"[{"name": "bytes", "configuration": {"endian": "little"}}]"#,
+            data_type::float32(),
+            FillValue::from(0.0f32),
+        );
+        for store_empty_chunks in [false, true] {
+            let options = CodecOptions::default().with_store_empty_chunks(store_empty_chunks);
+            let store = Arc::new(SyncToAsyncStorageAdapter::new(
+                Arc::new(MemoryStore::new()),
+                TokioSpawnBlocking,
+            ));
+            let key = StoreKey::new("c").unwrap();
+            let handle = Arc::new((store.clone(), key.clone()));
+            codec
+                .clone()
+                .async_partial_encoder(handle, &shape(), &options, &Resources::default())
+                .await
+                .unwrap()
+                .partial_encode(&partial, &fill, &options, &Resources::default())
+                .await
+                .unwrap();
+            assert_eq!(
+                store.get(&key).await.unwrap().is_some(),
+                store_empty_chunks,
+                "bytes: store_empty_chunks={store_empty_chunks}"
+            );
         }
     }
 }

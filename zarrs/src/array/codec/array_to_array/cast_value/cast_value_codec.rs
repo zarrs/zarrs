@@ -91,11 +91,13 @@ impl CodecTraits for CastValueCodec {
         &self,
         _version: ZarrVersion,
         _options: &CodecMetadataOptions,
-    ) -> Option<Configuration> {
-        Some(CastValueCodecConfiguration::V1(self.configuration.clone()).into())
+    ) -> Result<Option<Configuration>, CodecCreateError> {
+        Ok(Some(
+            CastValueCodecConfiguration::V1(self.configuration.clone()).into(),
+        ))
     }
 
-    fn partial_decoder_capability(&self) -> PartialDecoderCapability {
+    fn partial_decoder_capability(&self, _options: &CodecOptions) -> PartialDecoderCapability {
         PartialDecoderCapability {
             partial_read: true,
             partial_decode: true,
@@ -300,7 +302,60 @@ impl ArrayToArrayCodecTraits for CastValueCodecBound {
         )?))
     }
 
-    fn decode_into(
+    fn as_direct_decoder(&self) -> Option<&dyn zarrs_codec::ArrayToArrayCodecDirectDecodeTraits> {
+        Some(self)
+    }
+
+    fn partial_decoder(
+        self: Arc<Self>,
+        input_handle: Arc<dyn SyncArrayPartialDecoderTraits>,
+        _shape: &[NonZeroU64],
+        _options: &CodecOptions,
+        _resources: &Resources,
+    ) -> Result<Arc<dyn SyncArrayPartialDecoderTraits>, CodecError> {
+        self.validate_partial_handle_data_type(input_handle.data_type())?;
+        Ok(Arc::new(self.partial(input_handle)?))
+    }
+
+    fn partial_encoder(
+        self: Arc<Self>,
+        input_output_handle: Arc<dyn SyncArrayPartialEncoderTraits>,
+        _shape: &[NonZeroU64],
+        _options: &CodecOptions,
+        _resources: &Resources,
+    ) -> Result<Arc<dyn SyncArrayPartialEncoderTraits>, CodecError> {
+        self.validate_partial_handle_data_type(input_output_handle.data_type())?;
+        Ok(Arc::new(self.partial(input_output_handle)?))
+    }
+
+    #[cfg(feature = "async")]
+    async fn async_partial_decoder(
+        self: Arc<Self>,
+        input_handle: Arc<dyn AsyncArrayPartialDecoderTraits>,
+        _shape: &[NonZeroU64],
+        _options: &CodecOptions,
+        _resources: &Resources,
+    ) -> Result<Arc<dyn AsyncArrayPartialDecoderTraits>, CodecError> {
+        self.validate_partial_handle_data_type(input_handle.data_type())?;
+        Ok(Arc::new(self.partial(input_handle)?))
+    }
+
+    #[cfg(feature = "async")]
+    async fn async_partial_encoder(
+        self: Arc<Self>,
+        input_output_handle: Arc<dyn AsyncArrayPartialEncoderTraits>,
+        _shape: &[NonZeroU64],
+        _options: &CodecOptions,
+        _resources: &Resources,
+    ) -> Result<Arc<dyn AsyncArrayPartialEncoderTraits>, CodecError> {
+        self.validate_partial_handle_data_type(input_output_handle.data_type())?;
+        Ok(Arc::new(self.partial(input_output_handle)?))
+    }
+}
+
+// SAFETY: `decode_into_direct` casts into every region of a fixed target from one checked source element per element (see the SAFETY comments within), or copies decoded elements with `decode_into_array_bytes_target`.
+unsafe impl zarrs_codec::ArrayToArrayCodecDirectDecodeTraits for CastValueCodecBound {
+    fn decode_into_direct(
         &self,
         bytes: ArrayBytes<'_>,
         shape: &[NonZeroU64],
@@ -423,54 +478,8 @@ impl ArrayToArrayCodecTraits for CastValueCodecBound {
             }
         } else {
             let decoded = self.decode(bytes, shape, options, resources)?;
-            decode_into_array_bytes_target(&decoded, target)
+            decode_into_array_bytes_target(self.data_type(), &decoded, target)
         }
-    }
-
-    fn partial_decoder(
-        self: Arc<Self>,
-        input_handle: Arc<dyn SyncArrayPartialDecoderTraits>,
-        _shape: &[NonZeroU64],
-        _options: &CodecOptions,
-        _resources: &Resources,
-    ) -> Result<Arc<dyn SyncArrayPartialDecoderTraits>, CodecError> {
-        self.validate_partial_handle_data_type(input_handle.data_type())?;
-        Ok(Arc::new(self.partial(input_handle)?))
-    }
-
-    fn partial_encoder(
-        self: Arc<Self>,
-        input_output_handle: Arc<dyn SyncArrayPartialEncoderTraits>,
-        _shape: &[NonZeroU64],
-        _options: &CodecOptions,
-        _resources: &Resources,
-    ) -> Result<Arc<dyn SyncArrayPartialEncoderTraits>, CodecError> {
-        self.validate_partial_handle_data_type(input_output_handle.data_type())?;
-        Ok(Arc::new(self.partial(input_output_handle)?))
-    }
-
-    #[cfg(feature = "async")]
-    async fn async_partial_decoder(
-        self: Arc<Self>,
-        input_handle: Arc<dyn AsyncArrayPartialDecoderTraits>,
-        _shape: &[NonZeroU64],
-        _options: &CodecOptions,
-        _resources: &Resources,
-    ) -> Result<Arc<dyn AsyncArrayPartialDecoderTraits>, CodecError> {
-        self.validate_partial_handle_data_type(input_handle.data_type())?;
-        Ok(Arc::new(self.partial(input_handle)?))
-    }
-
-    #[cfg(feature = "async")]
-    async fn async_partial_encoder(
-        self: Arc<Self>,
-        input_output_handle: Arc<dyn AsyncArrayPartialEncoderTraits>,
-        _shape: &[NonZeroU64],
-        _options: &CodecOptions,
-        _resources: &Resources,
-    ) -> Result<Arc<dyn AsyncArrayPartialEncoderTraits>, CodecError> {
-        self.validate_partial_handle_data_type(input_output_handle.data_type())?;
-        Ok(Arc::new(self.partial(input_output_handle)?))
     }
 }
 

@@ -33,12 +33,13 @@ use zarrs_chunk_grid::{ArrayIndices, ArraySubset, ChunkGrid};
 use zarrs_chunk_grid::ChunkGridCreateError;
 use zarrs_codec::{
     ArrayBytes, ArrayBytesTarget, ArrayCodecTraits, ArrayToArrayCodecGeometryTraits,
-    ArrayToArrayCodecTraits, ArrayToBytesCodecTraits, BytesDecodeInput, ChunkGridDecoded,
-    ChunkGridDecodedRef, ChunkGridEncoded, ChunkGridEncodedRef, Codec, CodecCreateError,
-    CodecError, CodecMetadataOptions, CodecOptions, CodecPluginV2, CodecPluginV3,
-    CodecSpecificOptions, CodecTraits, CodecTraitsV2, CodecTraitsV3, ComputeResources,
-    PartialDecoderCapability, PartialEncoderCapability, RecommendedConcurrency, Resources,
-    SyncArrayPartialDecoderTraits, SyncArrayPartialEncoderTraits, UnboundArrayToArrayCodecTraits,
+    ArrayToArrayCodecTraits, ArrayToBytesCodecDecodeIntoExt as _, ArrayToBytesCodecTraits,
+    BytesDecodeInput, ChunkGridDecoded, ChunkGridDecodedRef, ChunkGridEncoded, ChunkGridEncodedRef,
+    Codec, CodecCreateError, CodecError, CodecMetadataOptions, CodecOptions, CodecPluginV2,
+    CodecPluginV3, CodecSpecificOptions, CodecTraits, CodecTraitsV2, CodecTraitsV3,
+    ComputeResources, PartialDecoderCapability, PartialEncoderCapability, RecommendedConcurrency,
+    Resources, SyncArrayPartialDecoderTraits, SyncArrayPartialEncoderTraits,
+    UnboundArrayToArrayCodecTraits,
 };
 #[cfg(feature = "async")]
 use zarrs_codec::{AsyncArrayPartialDecoderTraits, AsyncArrayPartialEncoderTraits};
@@ -109,11 +110,11 @@ impl CodecTraits for NumcodecsPackBitsCodec {
         &self,
         _version: ZarrVersion,
         _options: &CodecMetadataOptions,
-    ) -> Option<Configuration> {
-        Some(Configuration::default())
+    ) -> Result<Option<Configuration>, CodecCreateError> {
+        Ok(Some(Configuration::default()))
     }
 
-    fn partial_decoder_capability(&self) -> PartialDecoderCapability {
+    fn partial_decoder_capability(&self, _options: &CodecOptions) -> PartialDecoderCapability {
         PartialDecoderCapability {
             partial_read: true,
             partial_decode: true,
@@ -306,21 +307,8 @@ impl ArrayToArrayCodecTraits for NumcodecsPackBitsCodecBound {
             .decode(bytes.into_fixed()?, shape, options, resources)
     }
 
-    fn decode_into(
-        &self,
-        bytes: ArrayBytes<'_>,
-        shape: &[NonZeroU64],
-        target: &mut ArrayBytesTarget<'_>,
-        options: &CodecOptions,
-        resources: &ComputeResources,
-    ) -> Result<(), CodecError> {
-        self.packbits.decode_into(
-            BytesDecodeInput::from(bytes.into_fixed()?),
-            shape,
-            target,
-            options,
-            resources,
-        )
+    fn as_direct_decoder(&self) -> Option<&dyn zarrs_codec::ArrayToArrayCodecDirectDecodeTraits> {
+        Some(self)
     }
 
     fn partial_decoder(
@@ -394,6 +382,26 @@ impl ArrayToArrayCodecTraits for NumcodecsPackBitsCodecBound {
     }
 }
 
+// SAFETY: `decode_into_direct` decodes with the trusted `packbits` array-to-bytes codec.
+unsafe impl zarrs_codec::ArrayToArrayCodecDirectDecodeTraits for NumcodecsPackBitsCodecBound {
+    fn decode_into_direct(
+        &self,
+        bytes: ArrayBytes<'_>,
+        shape: &[NonZeroU64],
+        target: &mut ArrayBytesTarget<'_>,
+        options: &CodecOptions,
+        resources: &ComputeResources,
+    ) -> Result<(), CodecError> {
+        self.packbits.decode_into(
+            BytesDecodeInput::from(bytes.into_fixed()?),
+            shape,
+            target,
+            options,
+            resources,
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::num::NonZeroU64;
@@ -402,14 +410,13 @@ mod tests {
     use zarrs_codec::{
         Codec, CodecCreateError, CodecMetadataOptions, CodecOptions, CodecSpecificOptions,
         ComputeResources, CowBytes, Resources, SyncBytesPartialDecoderTraits,
-        UnboundArrayToArrayCodecTraits, UnboundArrayToBytesCodecTraits,
+        UnboundArrayToArrayCodecTraits,
     };
     use zarrs_metadata::v2::MetadataV2;
     use zarrs_metadata::v3::MetadataV3;
     use zarrs_plugin::ExtensionName;
 
     use super::NumcodecsPackBitsCodec;
-    use crate::array::codec::BytesCodec;
     use crate::array::element::{Element, ElementOwned};
     use crate::array::{ArraySubset, FillValue, data_type};
 
@@ -448,9 +455,9 @@ mod tests {
         };
         let options = CodecMetadataOptions::default();
         assert_eq!(codec.name_v2().as_deref(), Some("packbits"));
-        assert!(codec.configuration_v2(&options).unwrap().is_empty());
+        assert!(codec.configuration_v2(&options)?.unwrap().is_empty());
         assert_eq!(codec.name_v3().as_deref(), Some("numcodecs.packbits"));
-        assert!(codec.configuration_v3(&options).unwrap().is_empty());
+        assert!(codec.configuration_v3(&options)?.unwrap().is_empty());
         let bound = codec.with_context(
             data_type::bool(),
             Some(FillValue::from(false)),
@@ -556,9 +563,9 @@ mod tests {
             };
             let options = CodecMetadataOptions::default();
             assert_eq!(codec.name_v3().as_deref(), Some("numcodecs.packbits"));
-            assert!(codec.configuration_v3(&options).unwrap().is_empty());
+            assert!(codec.configuration_v3(&options)?.unwrap().is_empty());
             assert_eq!(codec.name_v2().as_deref(), Some("packbits"));
-            assert!(codec.configuration_v2(&options).unwrap().is_empty());
+            assert!(codec.configuration_v2(&options)?.unwrap().is_empty());
             let bound = codec.with_context(
                 data_type::bool(),
                 Some(FillValue::from(false)),
@@ -638,12 +645,12 @@ mod tests {
     fn codec_numcodecs_packbits_partial_decode_batched() -> Result<(), Box<dyn std::error::Error>> {
         let options = CodecOptions::default();
         let shape = [NonZeroU64::new(8).unwrap(), NonZeroU64::new(9).unwrap()];
-        let Codec::ArrayToArray(codec) =
+        let Codec::ArrayToArray(unbound_codec) =
             Codec::from_metadata(&MetadataV3::new("numcodecs.packbits"))?
         else {
             panic!("expected an array to array codec");
         };
-        let codec = codec.with_context(
+        let codec = unbound_codec.with_context(
             data_type::bool(),
             Some(FillValue::from(false)),
             &CodecSpecificOptions::default(),
@@ -658,22 +665,16 @@ mod tests {
             )?
             .into_fixed()?
             .into_static();
-        let encoded_shape = codec.encoded_shape(&shape)?;
         let input = Arc::new(CountingPartialDecoder(encoded, 0.into(), 0.into()));
-        let input_handle = Arc::new(BytesCodec::default())
-            .with_context(
-                data_type::uint8(),
-                Some(FillValue::from(0u8)),
-                &CodecSpecificOptions::default(),
-            )?
-            .partial_decoder(
-                input.clone(),
-                &encoded_shape,
-                &options,
-                &Resources::default(),
-            )?;
-        let partial_decoder =
-            codec.partial_decoder(input_handle, &shape, &options, &Resources::default())?;
+        let partial_decoder = crate::array::codec::test_helpers::a2a_partial_decoder(
+            unbound_codec,
+            data_type::bool(),
+            Some(FillValue::from(false)),
+            input.clone(),
+            &shape,
+            &options,
+            &Resources::default(),
+        )?;
         let decoded = partial_decoder.partial_decode(
             &ArraySubset::new_with_ranges(&[2..6, 1..5]),
             &options,

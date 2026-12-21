@@ -12,7 +12,9 @@ use crate::array::{
     ArrayBytes, ArrayError, ArraySubset, ChunkShapeTraits, CodecOptions, Indexer, Resources,
     chunk_shape_to_array_shape,
 };
-use zarrs_codec::{ArrayBytesTarget, SyncArrayPartialDecoderTraits};
+use zarrs_codec::{
+    ArrayBytesTarget, SyncArrayPartialDecoderDecodeIntoExt as _, SyncArrayPartialDecoderTraits,
+};
 
 impl ChunkCacheType for SyncChunkCacheTypePartialDecoder {
     fn size(&self) -> usize {
@@ -65,15 +67,15 @@ impl SealedSync for SyncChunkCacheTypePartialDecoder {
     where
         C: SyncChunkCacheTraits<Value = Self> + ?Sized,
     {
-        let shape = chunk_shape_to_array_shape(&validate_chunk_indices(array, chunk_indices)?);
+        let chunk_shape = validate_chunk_indices(array, chunk_indices)?;
+        let shape = chunk_shape_to_array_shape(&chunk_shape);
         let decoder = retrieve_partial_decoder(cache, array, chunk_indices, options, resources)?;
         if decoder.exists()? {
-            Ok(Some(
-                decoder
-                    .partial_decode(&ArraySubset::new_with_shape(shape), options, resources)?
-                    .into_owned()
-                    .into(),
-            ))
+            let bytes = decoder
+                .partial_decode(&ArraySubset::new_with_shape(shape), options, resources)?
+                .into_owned();
+            bytes.validate(chunk_shape.num_elements_u64(), array.data_type())?;
+            Ok(Some(Arc::new(bytes)))
         } else {
             Ok(None)
         }
@@ -90,12 +92,11 @@ impl SealedSync for SyncChunkCacheTypePartialDecoder {
     where
         C: SyncChunkCacheTraits<Value = Self> + ?Sized,
     {
-        Ok(
-            Self::partial_decoder(cache, array, chunk_indices, options, resources)?
-                .partial_decode(indexer, options, resources)?
-                .into_owned()
-                .into(),
-        )
+        let bytes = Self::partial_decoder(cache, array, chunk_indices, options, resources)?
+            .partial_decode(indexer, options, resources)?
+            .into_owned();
+        bytes.validate(indexer.len(), array.data_type())?;
+        Ok(Arc::new(bytes))
     }
 
     fn retrieve_chunk_into<C>(
@@ -139,7 +140,8 @@ impl SealedSync for SyncChunkCacheTypePartialDecoder {
         C: SyncChunkCacheTraits<Value = Self> + ?Sized,
     {
         validate_partial_chunk_indexer(array, chunk_indices, indexer, output_target)?;
-        retrieve_partial_decoder(cache, array, chunk_indices, options, resources)?
+        let decoder = retrieve_partial_decoder(cache, array, chunk_indices, options, resources)?;
+        decoder
             .partial_decode_into(indexer, output_target, options, resources)
             .map_err(ArrayError::from)
     }

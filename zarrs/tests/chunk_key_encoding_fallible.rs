@@ -1,17 +1,23 @@
 #![allow(missing_docs)]
 
+use std::borrow::Cow;
 use std::error::Error;
 use std::sync::Arc;
 use zarrs::array::Resources;
 
 use itertools::Itertools;
+use zarrs::array::chunk_key_encoding::DefaultChunkKeyEncoding;
 use zarrs::array::chunk_key_encoding::api::{
-    ChunkKeyEncoding, ChunkKeyEncodingCreateError, ChunkKeyEncodingError, ChunkKeyEncodingPlugin,
-    ChunkKeyEncodingTraits,
+    ChunkKeyEncodingCreateError, ChunkKeyEncodingError, ChunkKeyEncodingPlugin,
+    ChunkKeyEncodingRuntimePlugin, register_chunk_key_encoding, unregister_chunk_key_encoding,
 };
-use zarrs::array::{Array, ArrayBuilder, ArrayError, ArrayShape, data_type};
+use zarrs::array::{
+    Array, ArrayBuilder, ArrayCreateError, ArrayError, ArrayMetadata, ArrayShape, ChunkKeyEncoding,
+    ChunkKeyEncodingExt, ChunkKeyEncodingTraits, data_type,
+};
 use zarrs::metadata::Configuration;
 use zarrs::metadata::v3::MetadataV3;
+use zarrs::plugin::{ExtensionName, ZarrVersion};
 use zarrs::storage::store::MemoryStore;
 
 type TestResult = Result<(), Box<dyn Error>>;
@@ -37,7 +43,7 @@ struct ThreeDimensionalChunkKeyEncoding;
 
 impl ChunkKeyEncodingTraits for ThreeDimensionalChunkKeyEncoding {
     fn create(_metadata: &MetadataV3) -> Result<ChunkKeyEncoding, ChunkKeyEncodingCreateError> {
-        Ok(Self.into())
+        Ok(Arc::new(Self))
     }
 
     fn configuration(&self) -> Configuration {
@@ -58,7 +64,8 @@ impl ChunkKeyEncodingTraits for ThreeDimensionalChunkKeyEncoding {
 
 fn array(shape: ArrayShape, chunk_shape: ArrayShape) -> Result<Array<MemoryStore>, Box<dyn Error>> {
     let mut builder = ArrayBuilder::new(shape, chunk_shape, data_type::uint8(), 0u8);
-    builder.chunk_key_encoding(ThreeDimensionalChunkKeyEncoding);
+    let encoding = Arc::new(ThreeDimensionalChunkKeyEncoding);
+    builder.chunk_key_encoding(encoding);
     Ok(builder.build(Arc::new(MemoryStore::default()), "/array")?)
 }
 
@@ -116,5 +123,79 @@ fn a_supported_dimensionality_still_round_trips() -> TestResult {
     assert!(array.retrieve_encoded_chunk(&[1, 1, 1])?.is_some());
     array.erase_chunk(&[1, 1, 1])?;
     assert!(array.retrieve_encoded_chunk(&[1, 1, 1])?.is_none());
+    Ok(())
+}
+
+#[test]
+fn chunk_key_encoding_metadata_round_trips() -> TestResult {
+    for metadata in [
+        MetadataV3::new("zarrs.test_three_dimensional"),
+        serde_json::from_str(r#"{"name":"default","configuration":{"separator":"."}}"#)?,
+    ] {
+        let encoding = ChunkKeyEncoding::from_metadata(&metadata)?;
+        let round_trip = ArrayBuilder::new([4, 4, 4], [2, 2, 2], data_type::uint8(), 0u8)
+            .chunk_key_encoding(encoding)
+            .build_metadata()?;
+        assert_eq!(round_trip.chunk_key_encoding, metadata);
+    }
+    Ok(())
+}
+
+#[derive(Debug)]
+struct UnnamedChunkKeyEncoding;
+
+impl ExtensionName for UnnamedChunkKeyEncoding {
+    fn name(&self, _version: ZarrVersion) -> Option<Cow<'static, str>> {
+        None
+    }
+}
+
+impl ChunkKeyEncodingTraits for UnnamedChunkKeyEncoding {
+    fn create(_metadata: &MetadataV3) -> Result<ChunkKeyEncoding, ChunkKeyEncodingCreateError> {
+        Ok(Arc::new(Self))
+    }
+
+    fn configuration(&self) -> Configuration {
+        Configuration::default()
+    }
+
+    fn encode(&self, chunk_grid_indices: &[u64]) -> Result<String, ChunkKeyEncodingError> {
+        DefaultChunkKeyEncoding::default().encode(chunk_grid_indices)
+    }
+}
+
+#[test]
+fn unnamed_chunk_key_encoding_fails_when_built() -> TestResult {
+    let encoding = ChunkKeyEncoding::new(UnnamedChunkKeyEncoding);
+    let assert_create_error = |err| {
+        assert!(matches!(
+            err,
+            ArrayCreateError::ChunkKeyEncodingCreateError(ChunkKeyEncodingCreateError::Other(ref message))
+                if message.contains("no Zarr V3 name")
+        ));
+    };
+
+    let store = Arc::new(MemoryStore::new());
+    let mut builder = ArrayBuilder::new([4], [2], data_type::uint8(), 0u8);
+    let mut metadata = builder.build_metadata()?;
+    builder.chunk_key_encoding(encoding);
+    assert_create_error(builder.build_metadata().unwrap_err());
+    assert_create_error(builder.build(store.clone(), "/array").unwrap_err());
+
+    // A runtime plugin can open an array even when its encoding has no serialization name.
+    let name = "zarrs.test_unnamed_chunk_key_encoding";
+    metadata.chunk_key_encoding = MetadataV3::new(name);
+    let handle = register_chunk_key_encoding(ChunkKeyEncodingRuntimePlugin::new(
+        move |candidate| candidate == name,
+        UnnamedChunkKeyEncoding::create,
+    ));
+    let array = Array::new_with_metadata(store.clone(), "/array", ArrayMetadata::V3(metadata));
+    assert!(unregister_chunk_key_encoding(&handle));
+
+    let array = array?;
+    let mut copied = ArrayBuilder::from_array(&array);
+    assert_create_error(copied.build_metadata().unwrap_err());
+    copied.chunk_key_encoding(Arc::new(DefaultChunkKeyEncoding::default()));
+    copied.build(store, "/array")?;
     Ok(())
 }

@@ -6,6 +6,12 @@
 //!
 //! This crate includes an in-memory store implementation. See [`zarrs` storage support](https://docs.rs/zarrs/latest/zarrs/index.html#storage-support) for a list of stores that implement the `zarrs_storage` API.
 //!
+//! ## Durability
+//! A write that has returned is not necessarily durable (e.g. surviving a power failure).
+//! [`SyncWritableStorageTraits::flush`] and `AsyncWritableStorageTraits::flush` make the writes
+//! before them durable, so that writes can share the cost of synchronisation.
+//! See [implementing `flush`](SyncWritableStorageTraits#implementing-flush).
+//!
 //! ## Async stores
 //! With the `async` feature, implement the `Async*StorageTraits` with `#[maybe_send_sync::async_trait]`.
 //! This requires a direct dependency on [`maybe_send_sync`](https://docs.rs/maybe_send_sync) with the `async_trait` feature, under that name:
@@ -21,6 +27,8 @@
 //! - the MIT license [LICENSE-MIT](https://docs.rs/crate/zarrs_storage/latest/source/LICENCE-MIT) or <http://opensource.org/licenses/MIT>, at your option.
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
+mod node_name;
+mod node_path;
 pub mod storage_adapter;
 mod storage_handle;
 mod storage_sync;
@@ -43,6 +51,8 @@ pub mod store_test;
 
 use std::sync::Arc;
 
+pub use node_name::{NodeName, NodeNameError};
+pub use node_path::{NodePath, NodePathError};
 pub use storage_value_io::StorageValueIO;
 pub use store_key::{StoreKey, StoreKeyError, StoreKeys};
 pub use store_prefix::{StorePrefix, StorePrefixError, StorePrefixes};
@@ -57,8 +67,8 @@ pub use self::storage_async::{
 };
 pub use self::storage_handle::StorageHandle;
 pub use self::storage_sync::{
-    discover_children, store_set_partial_many, SyncAtomicRenameStorageTraits,
-    SyncListableStorageTraits, SyncReadableListableStorageTraits, SyncReadableStorageTraits,
+    discover_children, store_set_partial_many, SyncListableStorageTraits,
+    SyncReadableListableStorageTraits, SyncReadableStorageTraits,
     SyncReadableWritableListableStorageTraits, SyncReadableWritableStorageTraits,
     SyncWritableStorageTraits,
 };

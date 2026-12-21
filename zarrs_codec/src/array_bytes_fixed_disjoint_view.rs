@@ -13,7 +13,7 @@ use crate::{
     CodecError, InvalidBytesLengthError, InvalidNumberOfElementsError, SubsetOutOfBoundsError,
     write_copy_of_slice,
 };
-use zarrs_storage::byte_range::{ByteRange, InvalidByteRangeError};
+use zarrs_byte_range::{ByteRange, InvalidByteRangeError};
 
 /// A disjoint view of the bytes in an array with a fixed-length data type.
 ///
@@ -82,6 +82,15 @@ fn checked_num_elements(shape: &[u64]) -> Option<u64> {
             .iter()
             .try_fold(1u64, |num_elements, &size| num_elements.checked_mul(size))
     }
+}
+
+/// Return `true` if `order` is a permutation of `0..dimensionality`.
+pub(crate) fn is_valid_permutation(order: &[usize], dimensionality: usize) -> bool {
+    order.len() == dimensionality
+        && !order
+            .iter()
+            .enumerate()
+            .any(|(i, &axis)| axis >= dimensionality || order[..i].contains(&axis))
 }
 
 /// The element offset of `start` in a grid with `strides` from `offset`.
@@ -371,6 +380,30 @@ impl<'a> ArrayBytesFixedDisjointView<'a> {
         }
     }
 
+    fn permuted_layout(&self, order: &[usize]) -> Option<(ArrayIndices, ArrayIndices)> {
+        if !is_valid_permutation(order, self.shape.len()) {
+            return None;
+        }
+        let shape = order.iter().map(|&axis| self.shape[axis]).collect();
+        let strides = order.iter().map(|&axis| self.strides[axis]).collect();
+        Some((shape, strides))
+    }
+
+    fn reshaped_layout(&self, shape: &[u64]) -> Option<(ArrayIndices, ArrayIndices)> {
+        let num_elements = checked_num_elements(shape)?;
+        if num_elements != self.num_elements {
+            return None;
+        }
+        let strides = if shape == self.shape.as_slice() {
+            self.strides.clone()
+        } else if num_elements == 0 {
+            shape.iter().map(|_| 0).collect()
+        } else {
+            reshaped_strides(&self.shape, &self.strides, shape)?
+        };
+        Some((shape.iter().copied().collect(), strides))
+    }
+
     /// Return a view of the same elements with permuted dimensions.
     ///
     /// Dimension `i` of the returned view is dimension `order[i]` of this view, like [`ndarray::ArrayBase::permuted_axes`].
@@ -379,17 +412,7 @@ impl<'a> ArrayBytesFixedDisjointView<'a> {
     /// [`ndarray::ArrayBase::permuted_axes`]: https://docs.rs/ndarray/latest/ndarray/struct.ArrayBase.html#method.permuted_axes
     #[must_use]
     pub fn permuted_axes(&mut self, order: &[usize]) -> Option<ArrayBytesFixedDisjointView<'_>> {
-        let dimensionality = self.shape.len();
-        if order.len() != dimensionality
-            || order
-                .iter()
-                .enumerate()
-                .any(|(i, &axis)| axis >= dimensionality || order[..i].contains(&axis))
-        {
-            return None;
-        }
-        let shape = order.iter().map(|&axis| self.shape[axis]).collect();
-        let strides = order.iter().map(|&axis| self.strides[axis]).collect();
+        let (shape, strides) = self.permuted_layout(order)?;
         // SAFETY: the returned view borrows `self` mutably, so this view cannot be accessed while it is live.
         unsafe { self.with_layout(self.offset, shape, strides) }.ok()
     }
@@ -402,19 +425,54 @@ impl<'a> ArrayBytesFixedDisjointView<'a> {
     /// Returns [`None`] if `shape` has a different number of elements, or the merged dimensions are not uniformly spaced.
     #[must_use]
     pub fn reshaped(&mut self, shape: &[u64]) -> Option<ArrayBytesFixedDisjointView<'_>> {
-        let num_elements = checked_num_elements(shape)?;
-        if num_elements != self.num_elements {
-            return None;
-        }
-        let strides = if shape == self.shape.as_slice() {
-            self.strides.clone()
-        } else if num_elements == 0 {
-            shape.iter().map(|_| 0).collect()
-        } else {
-            reshaped_strides(&self.shape, &self.strides, shape)?
-        };
+        let (shape, strides) = self.reshaped_layout(shape)?;
         // SAFETY: the returned view borrows `self` mutably, so this view cannot be accessed while it is live.
-        unsafe { self.with_layout(self.offset, shape.iter().copied().collect(), strides) }.ok()
+        unsafe { self.with_layout(self.offset, shape, strides) }.ok()
+    }
+
+    /// Permute the dimensions of this view in place, keeping its lifetime.
+    ///
+    /// Dimension `i` becomes dimension `order[i]` of this view.
+    /// Returns `false` without modifying this view if `order` is not a permutation of its dimensions.
+    #[must_use]
+    pub fn permute_axes_in_place(&mut self, order: &[usize]) -> bool {
+        let Some((shape, strides)) = self.permuted_layout(order) else {
+            return false;
+        };
+        let Ok(runs) = ContiguousLinearisedIndices::new_strided(
+            self.offset,
+            std::iter::zip(shape.iter().copied(), strides.iter().copied()),
+        ) else {
+            return false;
+        };
+        self.shape = shape;
+        self.strides = strides;
+        self.runs = runs;
+        true
+    }
+
+    /// Reshape this view in place to `shape` in C order, keeping its lifetime.
+    ///
+    /// Returns `false` without modifying this view if `shape` has a different number of elements
+    /// or merged dimensions are not uniformly spaced.
+    #[must_use]
+    pub fn reshape_in_place(&mut self, shape: &[u64]) -> bool {
+        if shape == self.shape.as_slice() {
+            return true;
+        }
+        let Some((new_shape, strides)) = self.reshaped_layout(shape) else {
+            return false;
+        };
+        let Ok(runs) = ContiguousLinearisedIndices::new_strided(
+            self.offset,
+            std::iter::zip(new_shape.iter().copied(), strides.iter().copied()),
+        ) else {
+            return false;
+        };
+        self.shape = new_shape;
+        self.strides = strides;
+        self.runs = runs;
+        true
     }
 
     /// Return the size in bytes of each element.
@@ -485,7 +543,7 @@ impl<'a> ArrayBytesFixedDisjointView<'a> {
     /// # Safety
     /// The bytes may be uninitialised, so they must be written before they are read.
     /// The caller must never write uninitialised values to the slice, and must initialise all of it before reporting success to the owner of the view's bytes, which may then assume that they are initialised.
-    /// For example, an [`ArrayToBytesCodecTraits::decode_into`](crate::ArrayToBytesCodecTraits::decode_into) implementation must initialise the slice before returning `Ok`.
+    /// For example, an [`ArrayToBytesCodecDirectDecodeTraits::decode_into_direct`](crate::ArrayToBytesCodecDirectDecodeTraits::decode_into_direct) implementation must initialise the slice before returning `Ok`.
     ///
     /// # Panics
     /// Panics if an offset into the internal bytes reference exceeds [`usize::MAX`].
@@ -753,8 +811,12 @@ impl<'a> ArrayBytesFixedDisjointView<'a> {
         bytes: &[u8],
     ) -> Result<(), CodecError> {
         let size = self.data_type_size;
-        if bytes.len() != positions.len() * size {
-            return Err(InvalidBytesLengthError::new(bytes.len(), positions.len() * size).into());
+        let expected = positions
+            .len()
+            .checked_mul(size)
+            .ok_or_else(|| CodecError::Other("scatter byte length overflows usize".into()))?;
+        if bytes.len() != expected {
+            return Err(InvalidBytesLengthError::new(bytes.len(), expected).into());
         }
         let mut element_indices = self.element_indices();
         if size == 0 {
@@ -798,6 +860,23 @@ impl<'a> ArrayBytesFixedDisjointView<'a> {
                 let index = element_indices.get(position)?;
                 // SAFETY: `index` is an element of the view, which is disjoint from other views.
                 write_copy_of_slice(unsafe { self.region_mut(index, size) }, fill_value);
+            }
+        });
+        Ok(())
+    }
+
+    /// Fill every byte of the selected elements with `byte`.
+    pub(crate) fn fill_elements_with_byte(
+        &mut self,
+        positions: &[usize],
+        byte: u8,
+    ) -> Result<(), CodecError> {
+        let mut indices = self.element_indices();
+        with_small_len!(self.data_type_size, |size| {
+            for &position in positions {
+                let index = indices.get(position)?;
+                // SAFETY: each checked index addresses one element of this exclusively borrowed view.
+                unsafe { self.region_mut(index, size) }.fill(MaybeUninit::new(byte));
             }
         });
         Ok(())

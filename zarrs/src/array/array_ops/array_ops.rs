@@ -7,9 +7,9 @@ use super::{
 };
 #[cfg(doc)]
 use super::{Array, ArrayMutOps};
+use zarrs_codec::ArrayToBytesCodec;
 #[cfg(doc)]
 use zarrs_codec::ArrayToBytesCodecSubchunkingTraits;
-use zarrs_codec::ArrayToBytesCodecTraits;
 
 /// Core array operations.
 pub trait ArrayOps {
@@ -174,7 +174,7 @@ pub trait ArrayOps {
     /// Returns [`None`] if the array does not expose subchunks.
     /// See [`subchunk_codecs`](Self::subchunk_codecs).
     #[must_use]
-    fn subchunk_codec(&self) -> Option<&Arc<dyn ArrayToBytesCodecTraits>> {
+    fn subchunk_codec(&self) -> Option<&ArrayToBytesCodec> {
         self.subchunk_codec_at_level(0)
     }
 
@@ -183,7 +183,7 @@ pub trait ArrayOps {
     /// Each codec encodes and decodes subchunks in the input domain of the subchunking codec at
     /// that level; see [`ArrayToBytesCodecSubchunkingTraits::subchunk_codecs`].
     #[must_use]
-    fn subchunk_codecs(&self) -> &[Arc<dyn ArrayToBytesCodecTraits>];
+    fn subchunk_codecs(&self) -> &[ArrayToBytesCodec];
 
     /// Return the subchunk codec at `level`, if any.
     ///
@@ -191,7 +191,7 @@ pub trait ArrayOps {
     /// Returns [`None`] if `level` is beyond the subchunk grid hierarchy.
     /// See [`subchunk_codecs`](Self::subchunk_codecs).
     #[must_use]
-    fn subchunk_codec_at_level(&self, level: usize) -> Option<&Arc<dyn ArrayToBytesCodecTraits>> {
+    fn subchunk_codec_at_level(&self, level: usize) -> Option<&ArrayToBytesCodec> {
         self.subchunk_codecs().get(level)
     }
 

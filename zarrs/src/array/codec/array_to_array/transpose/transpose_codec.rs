@@ -81,14 +81,14 @@ impl CodecTraits for TransposeCodec {
         &self,
         _version: ZarrVersion,
         _options: &CodecMetadataOptions,
-    ) -> Option<Configuration> {
+    ) -> Result<Option<Configuration>, CodecCreateError> {
         let configuration = TransposeCodecConfiguration::V1(TransposeCodecConfigurationV1 {
             order: self.order.clone(),
         });
-        Some(configuration.into())
+        Ok(Some(configuration.into()))
     }
 
-    fn partial_decoder_capability(&self) -> PartialDecoderCapability {
+    fn partial_decoder_capability(&self, _options: &CodecOptions) -> PartialDecoderCapability {
         PartialDecoderCapability {
             partial_read: true,
             partial_decode: true,
@@ -172,7 +172,7 @@ impl zarrs_codec::ArrayToArrayCodecGeometryTraits for TransposeCodecBound {
             chunk_shapes.push(ChunkEdgeLengths::encode(&edge_lengths));
         }
 
-        Ok(ChunkGridEncoded::Array(ChunkGrid::new(
+        Ok(ChunkGridEncoded::Array(Arc::new(
             RectilinearChunkGrid::new(array_shape, &chunk_shapes)?,
         )))
     }
@@ -247,6 +247,10 @@ impl zarrs_codec::ArrayToArrayCodecGeometryTraits for TransposeCodecBound {
 
 #[cfg_attr(feature = "async", maybe_send_sync::async_trait)]
 impl ArrayToArrayCodecTraits for TransposeCodecBound {
+    fn as_direct_decoder(&self) -> Option<&dyn zarrs_codec::ArrayToArrayCodecDirectDecodeTraits> {
+        Some(self)
+    }
+
     fn into_dyn(self: Arc<Self>) -> Arc<dyn ArrayToArrayCodecTraits> {
         self as Arc<dyn ArrayToArrayCodecTraits>
     }
@@ -291,18 +295,6 @@ impl ArrayToArrayCodecTraits for TransposeCodecBound {
             &inverse_permutation(&self.order.0),
             &self.data_type,
         )
-    }
-
-    fn encoded_target<'t>(
-        &self,
-        decoded_shape: &[NonZeroU64],
-        target: &'t mut ArrayBytesTarget<'_>,
-    ) -> Option<ArrayBytesTarget<'t>> {
-        // Encoded dimension `i` is decoded dimension `order[i]`
-        if self.order.0.len() != decoded_shape.len() {
-            return None;
-        }
-        target.permuted_axes(&self.order.0)
     }
 
     fn partial_decoder(
@@ -380,6 +372,21 @@ impl ArrayToArrayCodecTraits for TransposeCodecBound {
     }
 }
 
+// SAFETY: `encoded_target` permutes the axes of `target`, so it addresses exactly the same data and mask elements.
+unsafe impl zarrs_codec::ArrayToArrayCodecDirectDecodeTraits for TransposeCodecBound {
+    fn encoded_target<'t>(
+        &self,
+        decoded_shape: &[NonZeroU64],
+        target: &'t mut ArrayBytesTarget<'_>,
+    ) -> Option<ArrayBytesTarget<'t>> {
+        // Encoded dimension `i` is decoded dimension `order[i]`
+        if self.order.0.len() != decoded_shape.len() {
+            return None;
+        }
+        target.permuted_axes(&self.order.0)
+    }
+}
+
 /// Map the edge lengths of `encoded_subchunk_grid` through `order_inverse` to a grid over `array_shape`.
 fn untranspose_subchunk_grid(
     array_shape: Vec<u64>,
@@ -403,7 +410,7 @@ fn untranspose_subchunk_grid(
             Ok(ChunkEdgeLengths::encode(&edge_lengths))
         })
         .collect::<Result<Vec<_>, ChunkGridCreateError>>()?;
-    Ok(ChunkGrid::new(RectilinearChunkGrid::new(
+    Ok(Arc::new(RectilinearChunkGrid::new(
         array_shape,
         &chunk_shapes,
     )?))

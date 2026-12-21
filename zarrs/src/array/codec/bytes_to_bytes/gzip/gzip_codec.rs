@@ -10,7 +10,7 @@ use super::{
 };
 use crate::array::{BytesRepresentation, CowBytes};
 use zarrs_codec::{
-    BytesToBytesCodecDecodeInto, BytesToBytesCodecTraits, CodecCreateError, CodecError,
+    BytesToBytesCodecDirectDecodeTraits, BytesToBytesCodecTraits, CodecCreateError, CodecError,
     CodecMetadataOptions, CodecOptions, CodecTraits, ComputeResources, PartialDecoderCapability,
     PartialEncoderCapability, RecommendedConcurrency,
 };
@@ -56,14 +56,14 @@ impl CodecTraits for GzipCodec {
         &self,
         _version: ZarrVersion,
         _options: &CodecMetadataOptions,
-    ) -> Option<Configuration> {
+    ) -> Result<Option<Configuration>, CodecCreateError> {
         let configuration = GzipCodecConfiguration::V1(GzipCodecConfigurationV1 {
             level: self.compression_level,
         });
-        Some(configuration.into())
+        Ok(Some(configuration.into()))
     }
 
-    fn partial_decoder_capability(&self) -> PartialDecoderCapability {
+    fn partial_decoder_capability(&self, _options: &CodecOptions) -> PartialDecoderCapability {
         PartialDecoderCapability {
             partial_read: false,
             partial_decode: false,
@@ -118,7 +118,7 @@ impl BytesToBytesCodecTraits for GzipCodec {
         Ok(CowBytes::from(out))
     }
 
-    fn as_decode_into(&self) -> Option<&dyn BytesToBytesCodecDecodeInto> {
+    fn as_direct_decoder(&self) -> Option<&dyn BytesToBytesCodecDirectDecodeTraits> {
         Some(self)
     }
 
@@ -140,8 +140,8 @@ impl BytesToBytesCodecTraits for GzipCodec {
 }
 
 // SAFETY: `read_decoded_bytes_into` zero-initialises `output` before reading into it.
-unsafe impl BytesToBytesCodecDecodeInto for GzipCodec {
-    fn decode_into(
+unsafe impl BytesToBytesCodecDirectDecodeTraits for GzipCodec {
+    fn decode_into_direct(
         &self,
         encoded_value: CowBytes<'_>,
         _decoded_representation: &BytesRepresentation,

@@ -7,7 +7,7 @@ use zarrs_plugin::ZarrVersion;
 use super::{ShuffleCodecConfiguration, ShuffleCodecConfigurationV1};
 use crate::array::{BytesRepresentation, CowBytes};
 use zarrs_codec::{
-    BytesToBytesCodecDecodeInto, BytesToBytesCodecTraits, CodecError, CodecMetadataOptions,
+    BytesToBytesCodecDirectDecodeTraits, BytesToBytesCodecTraits, CodecError, CodecMetadataOptions,
     CodecOptions, CodecTraits, ComputeResources, InvalidBytesLengthError, PartialDecoderCapability,
     PartialEncoderCapability, RecommendedConcurrency,
 };
@@ -91,14 +91,14 @@ impl CodecTraits for ShuffleCodec {
         &self,
         _version: ZarrVersion,
         _options: &CodecMetadataOptions,
-    ) -> Option<Configuration> {
+    ) -> Result<Option<Configuration>, CodecCreateError> {
         let configuration = ShuffleCodecConfiguration::V1(ShuffleCodecConfigurationV1 {
             elementsize: self.elementsize,
         });
-        Some(configuration.into())
+        Ok(Some(configuration.into()))
     }
 
-    fn partial_decoder_capability(&self) -> PartialDecoderCapability {
+    fn partial_decoder_capability(&self, _options: &CodecOptions) -> PartialDecoderCapability {
         PartialDecoderCapability {
             partial_read: false,
             partial_decode: false,
@@ -172,7 +172,7 @@ impl BytesToBytesCodecTraits for ShuffleCodec {
         Ok(CowBytes::from(decoded_value))
     }
 
-    fn as_decode_into(&self) -> Option<&dyn BytesToBytesCodecDecodeInto> {
+    fn as_direct_decoder(&self) -> Option<&dyn BytesToBytesCodecDirectDecodeTraits> {
         Some(self)
     }
 
@@ -185,8 +185,8 @@ impl BytesToBytesCodecTraits for ShuffleCodec {
 }
 
 // SAFETY: `unshuffle` initialises every byte of `output` from the equal-length encoded bytes.
-unsafe impl BytesToBytesCodecDecodeInto for ShuffleCodec {
-    fn decode_into(
+unsafe impl BytesToBytesCodecDirectDecodeTraits for ShuffleCodec {
+    fn decode_into_direct(
         &self,
         encoded_value: CowBytes<'_>,
         _decoded_representation: &BytesRepresentation,

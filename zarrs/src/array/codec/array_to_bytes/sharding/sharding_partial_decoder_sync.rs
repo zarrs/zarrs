@@ -1,6 +1,6 @@
 use std::num::NonZeroU64;
 use std::sync::Arc;
-use zarrs_codec::Resources;
+use zarrs_codec::{Resources, SyncArrayPartialDecoderDecodeIntoExt as _};
 
 #[cfg(not(target_arch = "wasm32"))]
 use rayon::prelude::*;
@@ -18,10 +18,11 @@ use crate::array::{
     DataType, Indexer, ravel_indices,
 };
 use zarrs_codec::{
-    ArrayBytesTarget, ArrayCodecTraits, ArrayToBytesCodecTraits, ByteIntervalPartialDecoder,
-    CodecError, CodecOptions, ExpectedOptionalBytesError, InvalidNumberOfElementsError,
+    ArrayBytesTarget, ArrayCodecTraits, ArrayToBytesCodecDecodeIntoExt, ArrayToBytesCodecTraits,
+    ByteIntervalPartialDecoder, CodecError, CodecOptions, InvalidNumberOfElementsError,
     SyncArrayPartialDecoderSubchunkingTraits, SyncArrayPartialDecoderTraits,
-    SyncBytesPartialDecoderTraits, copy_fill_value_into, decode_into_array_bytes_target,
+    SyncBytesPartialDecoderTraits, copy_fill_value_into, copy_fill_value_into_elements,
+    decode_into_array_bytes_target, decode_into_array_bytes_target_elements,
 };
 use zarrs_storage::StorageError;
 use zarrs_storage::byte_range::{ByteLength, ByteOffset, ByteRange};
@@ -183,10 +184,7 @@ impl<T: SyncBytesPartialDecoderTraits + ?Sized + 'static> SyncArrayPartialDecode
         _options: &CodecOptions,
         _resources: &Resources,
     ) -> Result<Vec<Option<ChunkGrid>>, CodecError> {
-        nested_local_subchunk_grids(
-            ChunkGrid::new(self.subchunk_grid.clone()),
-            &self.inner_codecs,
-        )
+        nested_local_subchunk_grids(Arc::new(self.subchunk_grid.clone()), &self.inner_codecs)
     }
 }
 
@@ -224,7 +222,22 @@ impl<T: SyncBytesPartialDecoderTraits + ?Sized + 'static> SyncArrayPartialDecode
         )
     }
 
-    fn partial_decode_into(
+    fn as_direct_decoder(
+        &self,
+    ) -> Option<&dyn zarrs_codec::SyncArrayPartialDecoderDirectDecodeTraits> {
+        Some(self)
+    }
+
+    fn supports_partial_decode(&self) -> bool {
+        self.input_handle.supports_partial_decode()
+    }
+}
+
+// SAFETY: Each subchunk fills its disjoint portion of the selection through checked decoder dispatch or a complete fill.
+unsafe impl<T: SyncBytesPartialDecoderTraits + ?Sized + 'static>
+    zarrs_codec::SyncArrayPartialDecoderDirectDecodeTraits for ShardingPartialDecoder<T>
+{
+    fn partial_decode_into_direct(
         &self,
         indexer: &dyn Indexer,
         output_target: &mut ArrayBytesTarget<'_>,
@@ -240,9 +253,6 @@ impl<T: SyncBytesPartialDecoderTraits + ?Sized + 'static> SyncArrayPartialDecode
         }
         let data_type = self.inner_codecs.data_type();
         let fixed = optional_innermost(data_type).is_fixed();
-        if fixed {
-            indexer.validate(self.subchunk_grid.array_shape())?;
-        }
         match (fixed, indexer.as_array_subset(), output_target) {
             // Fixed length data (including optional data with fixed length inner data)
             // Subchunks are placed by their position in the subset, which needs a target with the subset shape
@@ -274,10 +284,11 @@ impl<T: SyncBytesPartialDecoderTraits + ?Sized + 'static> SyncArrayPartialDecode
                     )
                 } else {
                     let decoded_value = self.partial_decode(indexer, options, resources)?;
-                    decode_into_array_bytes_target(&decoded_value, output_target)
+                    decode_into_array_bytes_target(data_type, &decoded_value, output_target)
                 }
             }
-            (true, None, output_target) if !data_type.is_optional() => {
+            (true, None, output_target) => {
+                indexer.validate(self.subchunk_grid.array_shape())?;
                 partial_decode_fixed_indexer_into(
                     &self.input_handle,
                     &self.subchunk_grid,
@@ -292,13 +303,9 @@ impl<T: SyncBytesPartialDecoderTraits + ?Sized + 'static> SyncArrayPartialDecode
             }
             (_, _, output_target) => {
                 let decoded_value = self.partial_decode(indexer, options, resources)?;
-                decode_into_array_bytes_target(&decoded_value, output_target)
+                decode_into_array_bytes_target(data_type, &decoded_value, output_target)
             }
         }
-    }
-
-    fn supports_partial_decode(&self) -> bool {
-        self.input_handle.supports_partial_decode()
     }
 }
 
@@ -311,6 +318,7 @@ fn get_subchunk_partial_decoder<T: SyncBytesPartialDecoderTraits + ?Sized + 'sta
     byte_offset: ByteOffset,
     byte_length: ByteLength,
 ) -> Result<Arc<dyn SyncArrayPartialDecoderTraits>, CodecError> {
+    super::validate_subchunk_encoded_size(inner_codecs, subchunk_shape, byte_length)?;
     inner_codecs
         .clone()
         .partial_decoder(
@@ -323,16 +331,23 @@ fn get_subchunk_partial_decoder<T: SyncBytesPartialDecoderTraits + ?Sized + 'sta
             options,
             resources,
         )
-        .map_err(|err| {
-            if let CodecError::InvalidByteRangeError(_) = err {
-                CodecError::Other(
-                    "The shard index references out-of-bounds bytes. The chunk may be corrupted."
-                        .to_string(),
-                )
-            } else {
-                err
-            }
-        })
+        .map_err(super::subchunk_range_error)
+}
+
+/// Read the encoded bytes of a whole subchunk at `offset` of `size` bytes.
+fn retrieve_whole_subchunk<'a, T: SyncBytesPartialDecoderTraits + ?Sized>(
+    input_handle: &'a Arc<T>,
+    subchunk_shape: &[NonZeroU64],
+    inner_codecs: &CodecChainBound,
+    options: &CodecOptions,
+    resources: &Resources,
+    offset: ByteOffset,
+    size: ByteLength,
+) -> Result<Option<CowBytes<'a>>, CodecError> {
+    super::validate_subchunk_encoded_size(inner_codecs, subchunk_shape, size)?;
+    input_handle
+        .partial_decode(ByteRange::FromStart(offset, Some(size)), options, resources)
+        .map_err(super::subchunk_range_error)
 }
 
 #[expect(clippy::too_many_arguments)]
@@ -351,6 +366,7 @@ fn partial_decode_fixed_array_subset_into<T: SyncBytesPartialDecoderTraits + ?Si
     let fill_value = inner_codecs
         .fill_value()
         .ok_or(CodecError::UndefinedFillValue)?;
+    array_subset.validate(subchunk_grid.array_shape())?;
     if array_subset.len() != output_target.num_elements() {
         return Err(InvalidNumberOfElementsError::new(
             array_subset.len(),
@@ -385,7 +401,31 @@ fn partial_decode_fixed_array_subset_into<T: SyncBytesPartialDecoderTraits + ?Si
         let chunk_output_overlap_subset = chunk_subset_overlap.relative_to(&array_subset_start)?;
         // SAFETY: chunks represent disjoint array subsets
         let mut subchunk_target = unsafe { output_target.subdivide(chunk_output_overlap_subset) }?;
-        if let Some((offset, size)) = offset_size {
+        if let Some((offset, size)) = offset_size
+            && chunk_subset_overlap == chunk_subset
+        {
+            // Decode the whole subchunk without partial decoders
+            let subchunk_shape = chunk_subset.chunk_shape().expect("nonempty subchunk");
+            if let Some(bytes) = retrieve_whole_subchunk(
+                input_handle,
+                &subchunk_shape,
+                inner_codecs,
+                options,
+                &resources,
+                offset,
+                size,
+            )? {
+                inner_codecs.decode_into(
+                    bytes.into(),
+                    &subchunk_shape,
+                    &mut subchunk_target,
+                    options,
+                    resources.compute(),
+                )
+            } else {
+                copy_fill_value_into(data_type, fill_value, &mut subchunk_target)
+            }
+        } else if let Some((offset, size)) = offset_size {
             // Partially decode the subchunk
             let inner_partial_decoder = get_subchunk_partial_decoder(
                 input_handle,
@@ -462,7 +502,29 @@ fn partial_decode_merged_array_subset<T: SyncBytesPartialDecoderTraits + ?Sized 
             .expect("subchunk always within shard");
         let chunk_subset_overlap = array_subset.overlap(&chunk_subset)?;
 
-        let chunk_subset_bytes = if let Some((offset, size)) = offset_size {
+        let chunk_subset_bytes = if let Some((offset, size)) = offset_size
+            && chunk_subset_overlap == chunk_subset
+        {
+            // Decode the whole subchunk without partial decoders
+            let subchunk_shape = chunk_subset.chunk_shape().expect("nonempty subchunk");
+            let bytes = retrieve_whole_subchunk(
+                input_handle,
+                &subchunk_shape,
+                inner_codecs,
+                options,
+                &resources,
+                offset,
+                size,
+            )?;
+            super::decode_whole_subchunk(
+                inner_codecs,
+                &subchunk_shape,
+                chunk_subset.num_elements(),
+                bytes,
+                options,
+                &resources,
+            )?
+        } else if let Some((offset, size)) = offset_size {
             // Partially decode the subchunk
             let inner_partial_decoder = get_subchunk_partial_decoder(
                 input_handle,
@@ -524,7 +586,7 @@ fn partial_decode_indexer<T: SyncBytesPartialDecoderTraits + ?Sized + 'static>(
     let Some(shard_index) = shard_index else {
         return super::partial_decode_empty_shard(data_type, fill_value, indexer);
     };
-    let groups = super::group_indices_by_subchunk(subchunk_grid, subchunk_shape, indexer);
+    let groups = super::group_indices_by_subchunk(subchunk_grid, subchunk_shape, indexer)?;
     let (subchunk_concurrent_limit, resources) =
         super::get_concurrent_target_and_partial_resources(
             inner_codecs,
@@ -578,13 +640,15 @@ fn partial_decode_fixed_indexer_into<T: SyncBytesPartialDecoderTraits + ?Sized +
     output_target: &mut ArrayBytesTarget<'_>,
 ) -> Result<(), CodecError> {
     let data_type = inner_codecs.data_type();
+    // Reject a mismatched target before decoding any subchunk
+    output_target.check_data_type(data_type)?;
     let fill_value = inner_codecs
         .fill_value()
         .ok_or(CodecError::UndefinedFillValue)?;
     let Some(shard_index) = shard_index else {
         return copy_fill_value_into(data_type, fill_value, output_target);
     };
-    let groups = super::group_indices_by_subchunk(subchunk_grid, subchunk_shape, indexer);
+    let groups = super::group_indices_by_subchunk(subchunk_grid, subchunk_shape, indexer)?;
     let (subchunk_concurrent_limit, resources) =
         super::get_concurrent_target_and_partial_resources(
             inner_codecs,
@@ -619,9 +683,6 @@ fn partial_decode_fixed_indexer_into<T: SyncBytesPartialDecoderTraits + ?Sized +
         };
     }
 
-    let ArrayBytesTarget::Fixed(output_view) = output_target else {
-        return Err(ExpectedOptionalBytesError.into());
-    };
     let decoded = groups
         .into_iter()
         .collect::<Vec<_>>()
@@ -632,8 +693,7 @@ fn partial_decode_fixed_indexer_into<T: SyncBytesPartialDecoderTraits + ?Sized +
                     Ok::<_, CodecError>(
                         decoder
                             .partial_decode(&group, options, &resources)?
-                            .into_owned()
-                            .into_fixed()?,
+                            .into_owned(),
                     )
                 })
                 .transpose()?;
@@ -642,9 +702,9 @@ fn partial_decode_fixed_indexer_into<T: SyncBytesPartialDecoderTraits + ?Sized +
         .collect::<Result<Vec<_>, _>>()?;
     for (positions, bytes) in decoded {
         if let Some(bytes) = bytes {
-            output_view.copy_elements_from_slice(&positions, &bytes)?;
+            decode_into_array_bytes_target_elements(data_type, &bytes, &positions, output_target)?;
         } else {
-            output_view.fill_elements(&positions, fill_value.as_ne_bytes())?;
+            copy_fill_value_into_elements(data_type, fill_value, &positions, output_target)?;
         }
     }
     Ok(())

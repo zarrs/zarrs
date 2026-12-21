@@ -284,9 +284,16 @@ const BASELINE: &[(&str, usize, usize, usize)] = &[
         21012,
     ),
     ("store_array_subset_sharded", 1380, 462_966, 139_675),
+    (
+        "store_array_subset_sharded_many_shards",
+        412,
+        540_016,
+        70907,
+    ),
     ("store_chunk_uncompressed_borrowed", 5, 131_138, 131_122),
     ("store_chunk_zstd", 6, 131_674, 131_658),
     ("store_chunks_sharded", 1372, 462_790, 139_579),
+    ("store_chunks_sharded_many_shards", 409, 539_968, 70907),
 ];
 
 /// The baseline of `name`.
@@ -518,6 +525,36 @@ fn store_array_subset_partial_chunks_zstd() {
         array
             .store_array_subset(
                 &subset,
+                data.as_slice(),
+                &Resources::default().with_compute_target(1),
+            )
+            .unwrap();
+    });
+}
+
+#[test]
+fn store_chunks_sharded_many_shards() {
+    let array = array(&[128, 128], true, Some(&[32, 32]));
+    let data = data();
+    measure_and_check("store_chunks_sharded_many_shards", &array, |array| {
+        array
+            .store_chunks(
+                &ArraySubset::new_with_ranges(&[0..2, 0..2]),
+                data.as_slice(),
+                &Resources::default().with_compute_target(1),
+            )
+            .unwrap();
+    });
+}
+
+#[test]
+fn store_array_subset_sharded_many_shards() {
+    let array = array(&[128, 128], true, Some(&[32, 32]));
+    let data = data();
+    measure_and_check("store_array_subset_sharded_many_shards", &array, |array| {
+        array
+            .store_array_subset(
+                &array.subset_all(),
                 data.as_slice(),
                 &Resources::default().with_compute_target(1),
             )

@@ -25,6 +25,9 @@ pub enum IndexerError {
     /// The indexer has an incompatible length.
     #[error("indexer has an incompatible length {_0}, expected {_1}")]
     IncompatibleLength(u64, u64),
+    /// The number of indices/elements of the indexer exceeds [`u64::MAX`].
+    #[error("indexer length exceeds u64::MAX")]
+    LengthOverflow,
 }
 
 impl IndexerError {
@@ -47,6 +50,38 @@ impl IndexerError {
     }
 }
 
+/// Return the number of elements of a region with `shape`, or [`None`] if it exceeds [`u64::MAX`].
+pub(crate) fn checked_num_elements(shape: &[u64]) -> Option<u64> {
+    match shape
+        .iter()
+        .try_fold(1u64, |acc, &size| acc.checked_mul(size))
+    {
+        // A zero-sized dimension after an overflowing product still makes the region empty
+        None if shape.contains(&0) => Some(0),
+        num_elements => num_elements,
+    }
+}
+
+/// Validate a collection of `indexers` against an array with `array_shape`, including that their total length fits in a [`u64`].
+fn validate_collection<T: Indexer>(
+    indexers: &[T],
+    array_shape: &[u64],
+) -> Result<(), IndexerError> {
+    indexers.iter().try_fold(0u64, |len, indexer| {
+        indexer.validate(array_shape)?;
+        len.checked_add(indexer.len())
+            .ok_or(IndexerError::LengthOverflow)
+    })?;
+    Ok(())
+}
+
+/// Return the total length of a collection of `indexers`, saturating at [`u64::MAX`].
+fn collection_len<T: Indexer>(indexers: &[T]) -> u64 {
+    indexers
+        .iter()
+        .fold(0u64, |len, indexer| len.saturating_add(indexer.len()))
+}
+
 /// Validate an array subset shaped indexer against an array with `array_shape`.
 ///
 /// # Errors
@@ -58,7 +93,7 @@ pub(crate) fn validate_array_subset(
     validate_start_shape(&subset.start(), &subset.shape(), array_shape)
 }
 
-/// Validate the region with `start` and `shape` against `array_shape`.
+/// Validate the region with `start` and `shape` against `array_shape`, including that its number of elements fits in a [`u64`].
 pub(crate) fn validate_start_shape(
     start: &[u64],
     shape: &[u64],
@@ -74,14 +109,16 @@ pub(crate) fn validate_start_shape(
             shape.len(),
             array_shape.len(),
         ))
-    } else if inbounds_start_shape(start, shape, array_shape) {
-        Ok(())
-    } else {
+    } else if !inbounds_start_shape(start, shape, array_shape) {
         // The end saturates so that an end beyond `u64::MAX` is reported rather than wrapping
         let end_exc = std::iter::zip(start, shape)
             .map(|(&start, &size)| start.saturating_add(size))
             .collect();
         Err(IndexerError::new_oob(end_exc, array_shape.to_vec()))
+    } else if checked_num_elements(shape).is_none() {
+        Err(IndexerError::LengthOverflow)
+    } else {
+        Ok(())
     }
 }
 
@@ -97,6 +134,9 @@ pub trait Indexer: MaybeSend + MaybeSync {
     fn dimensionality(&self) -> usize;
 
     /// The number of indices/elements.
+    ///
+    /// Saturates at [`u64::MAX`].
+    /// [`Indexer::validate`] rejects an indexer whose length exceeds [`u64::MAX`], so the length of a validated indexer is exact.
     #[must_use]
     fn len(&self) -> u64;
 
@@ -157,7 +197,7 @@ pub trait Indexer: MaybeSend + MaybeSync {
     /// matching dimensionality.
     ///
     /// # Errors
-    /// Returns [`IndexerError`] if the `array_shape` has an incompatible dimensionality or does not encapsulate the indices.
+    /// Returns [`IndexerError`] if the `array_shape` has an incompatible dimensionality or does not encapsulate the indices, or if the length of the indexer exceeds [`u64::MAX`].
     fn validate(&self, array_shape: &[u64]) -> Result<(), IndexerError>;
 
     /// Return the indexer as an [`ArraySubsetTraits`].
@@ -231,12 +271,11 @@ impl<T: Indexer> Indexer for &[T] {
     }
 
     fn validate(&self, array_shape: &[u64]) -> Result<(), IndexerError> {
-        self.iter()
-            .try_for_each(|indexer| indexer.validate(array_shape))
+        validate_collection(self, array_shape)
     }
 
     fn len(&self) -> u64 {
-        self.iter().map(T::len).sum()
+        collection_len(self)
     }
 
     fn output_shape(&self) -> Vec<u64> {
@@ -294,7 +333,7 @@ impl<T: Indexer> Indexer for Vec<T> {
     }
 
     fn len(&self) -> u64 {
-        self.iter().map(T::len).sum()
+        collection_len(self)
     }
 
     fn is_empty(&self) -> bool {
@@ -335,7 +374,7 @@ impl<T: Indexer, const N: usize> Indexer for [T; N] {
     }
 
     fn len(&self) -> u64 {
-        self.iter().map(T::len).sum()
+        collection_len(self)
     }
 
     fn is_empty(&self) -> bool {
@@ -645,6 +684,37 @@ impl<const N: usize> Indexer for [Range<u64>; N] {
 mod tests {
     use super::*;
     use crate::ArraySubset;
+
+    #[test]
+    fn length_overflow() {
+        let shape = [1u64 << 32, 1 << 32];
+        let ranges = [0..1u64 << 32, 0..1 << 32];
+        let subset = ArraySubset::new_with_shape(shape);
+        for indexer in [&ranges as &dyn Indexer, &subset as &dyn Indexer] {
+            assert_eq!(indexer.len(), u64::MAX);
+            assert!(matches!(
+                indexer.validate(&shape),
+                Err(IndexerError::LengthOverflow)
+            ));
+        }
+
+        // A zero-sized dimension makes the region empty, even after an overflowing product
+        let empty = [0..1u64 << 32, 0..1 << 32, 0..0];
+        assert_eq!(empty.len(), 0);
+        assert!(empty.validate(&[1 << 32, 1 << 32, 0]).is_ok());
+
+        // Each subset is valid, but four of them are too long in total
+        let quarter = ArraySubset::new_with_shape([1u64 << 32, 1 << 30]);
+        let subsets = vec![quarter; 4];
+        assert_eq!(Indexer::len(&subsets), u64::MAX);
+        assert!(matches!(
+            subsets.validate(&shape),
+            Err(IndexerError::LengthOverflow)
+        ));
+        let three = &subsets[..3];
+        assert_eq!(Indexer::len(&three), 3 << 62);
+        assert!(three.validate(&shape).is_ok());
+    }
 
     #[test]
     fn collection_order_empty_and_large() {

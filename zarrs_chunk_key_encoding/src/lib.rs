@@ -9,12 +9,12 @@
 
 use std::sync::{Arc, LazyLock};
 
-use derive_more::{Deref, From};
+use derive_more::Deref;
 use zarrs_metadata::Configuration;
 use zarrs_metadata::v3::MetadataV3;
 use zarrs_plugin::{
     ExtensionAliases, ExtensionName, MaybeSend, MaybeSync, Plugin, RuntimePlugin, RuntimeRegistry,
-    ZarrVersion, ZarrVersion3,
+    ZarrVersion3,
 };
 
 /// A chunk key encoding creation error.
@@ -94,15 +94,10 @@ impl From<String> for ChunkKeyEncodingError {
     }
 }
 
-/// A chunk key encoding.
-#[derive(Debug, Clone, From, Deref)]
-pub struct ChunkKeyEncoding(Arc<dyn ChunkKeyEncodingTraits>);
-
-impl<T: ChunkKeyEncodingTraits + 'static> From<Arc<T>> for ChunkKeyEncoding {
-    fn from(chunk_key_encoding: Arc<T>) -> Self {
-        Self(chunk_key_encoding)
-    }
-}
+/// A shared chunk key encoding implementing [`ChunkKeyEncodingTraits`].
+///
+/// Import [`ChunkKeyEncodingExt`] to construct an encoding.
+pub type ChunkKeyEncoding = Arc<dyn ChunkKeyEncodingTraits>;
 
 /// A chunk key encoding plugin.
 #[derive(Deref)]
@@ -150,43 +145,27 @@ pub fn unregister_chunk_key_encoding(handle: &ChunkKeyEncodingRuntimeRegistryHan
     CHUNK_KEY_ENCODING_RUNTIME_REGISTRY.unregister(handle)
 }
 
-impl ExtensionName for ChunkKeyEncoding {
-    fn name(&self, version: ZarrVersion) -> Option<std::borrow::Cow<'static, str>> {
-        self.0.name(version)
-    }
-}
-
-impl ChunkKeyEncoding {
-    /// Create a chunk key encoding.
-    pub fn new<T: ChunkKeyEncodingTraits + 'static>(chunk_key_encoding: T) -> Self {
-        let chunk_key_encoding: Arc<dyn ChunkKeyEncodingTraits> = Arc::new(chunk_key_encoding);
-        chunk_key_encoding.into()
-    }
-
-    /// Create the metadata for the chunk key encoding.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the chunk key encoding has no name for V3.
+/// Construction methods for [`ChunkKeyEncoding`].
+pub trait ChunkKeyEncodingExt: Sized {
+    /// Wrap a concrete chunk key encoding in a shared handle.
     #[must_use]
-    pub fn metadata(&self) -> MetadataV3 {
-        let name = self
-            .name_v3()
-            .expect("chunk key encoding must have a V3 name");
-        let configuration = self.0.configuration();
-        if configuration.is_empty() {
-            MetadataV3::new(name.into_owned())
-        } else {
-            MetadataV3::new_with_configuration(name.into_owned(), configuration)
-        }
-    }
+    fn new<T: ChunkKeyEncodingTraits + 'static>(chunk_key_encoding: T) -> Self;
 
     /// Create a chunk key encoding from metadata.
     ///
-    /// # Errors
+    /// Runtime-registered plugins take precedence over compile-time registered plugins.
     ///
-    /// Returns [`ChunkKeyEncodingCreateError`] if the metadata is invalid or not associated with a registered chunk key encoding plugin.
-    pub fn from_metadata(metadata: &MetadataV3) -> Result<Self, ChunkKeyEncodingCreateError> {
+    /// # Errors
+    /// Returns a [`ChunkKeyEncodingCreateError`] if the metadata is invalid or not associated with a registered chunk key encoding plugin.
+    fn from_metadata(metadata: &MetadataV3) -> Result<Self, ChunkKeyEncodingCreateError>;
+}
+
+impl ChunkKeyEncodingExt for ChunkKeyEncoding {
+    fn new<T: ChunkKeyEncodingTraits + 'static>(chunk_key_encoding: T) -> Self {
+        Arc::new(chunk_key_encoding)
+    }
+
+    fn from_metadata(metadata: &MetadataV3) -> Result<Self, ChunkKeyEncodingCreateError> {
         let name = metadata.name();
 
         // Check runtime registry first (higher priority)
@@ -213,15 +192,6 @@ impl ChunkKeyEncoding {
         Err(ChunkKeyEncodingCreateError::Unsupported {
             name: name.to_string(),
         })
-    }
-}
-
-impl<T> From<T> for ChunkKeyEncoding
-where
-    T: ChunkKeyEncodingTraits + 'static,
-{
-    fn from(chunk_key_encoding: T) -> Self {
-        Self::new(chunk_key_encoding)
     }
 }
 

@@ -107,14 +107,29 @@ impl<T: ?Sized> BytesCodecPartial<T> {
     ) -> Result<Vec<(u64, CowBytes<'b>)>, CodecError> {
         let chunk_shape = bytemuck::must_cast_slice(&self.shape);
         let byte_ranges = indexer.iter_contiguous_byte_ranges(chunk_shape, self.data_type_size)?;
-        Ok(byte_ranges
-            .scan(0usize, |offset_in, range_out| {
-                let len = usize::try_from(range_out.end - range_out.start).unwrap();
-                let value = CowBytes::from(&encoded[*offset_in..*offset_in + len]);
-                *offset_in += len;
-                Some((range_out.start, value))
-            })
-            .collect())
+        let mut offset_in = 0usize;
+        let mut offset_bytes = Vec::with_capacity(byte_ranges.size_hint().0);
+        for range_out in byte_ranges {
+            let len = range_out
+                .end
+                .checked_sub(range_out.start)
+                .and_then(|len| usize::try_from(len).ok())
+                .ok_or_else(|| {
+                    CodecError::Other("invalid byte range in bytes partial encode".to_string())
+                })?;
+            let offset_end = offset_in
+                .checked_add(len)
+                .filter(|&end| end <= encoded.len())
+                .ok_or_else(|| {
+                    CodecError::Other("byte ranges exceed the encoded partial update".to_string())
+                })?;
+            offset_bytes.push((
+                range_out.start,
+                CowBytes::from(&encoded[offset_in..offset_end]),
+            ));
+            offset_in = offset_end;
+        }
+        Ok(offset_bytes)
     }
 
     /// Encode a missing chunk initialised with the fill value and updated with `bytes` at `indexer`.
@@ -284,6 +299,8 @@ where
                 options,
                 resources,
             )
+        } else if self.is_omittable(bytes, options) {
+            Ok(())
         } else {
             let chunk_bytes = self.encode_missing(indexer, bytes)?;
             self.input_output_handle
@@ -338,6 +355,8 @@ where
             self.input_output_handle
                 .partial_encode_many(Box::new(offset_bytes.into_iter()), options, resources)
                 .await
+        } else if self.is_omittable(bytes, options) {
+            Ok(())
         } else {
             let chunk_bytes = self.encode_missing(indexer, bytes)?;
             self.input_output_handle

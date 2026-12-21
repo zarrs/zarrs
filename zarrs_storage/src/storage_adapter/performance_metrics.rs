@@ -123,7 +123,7 @@ impl<TStorage: ?Sized + SyncReadableStorageTraits> SyncReadableStorageTraits
         key: &StoreKey,
         byte_ranges: ByteRangeIterator<'a>,
     ) -> Result<SyncMaybeBytesIterator<'a>, StorageError> {
-        let size_hint_lower_bound = byte_ranges.size_hint().0;
+        let may_have_byte_ranges = byte_ranges.size_hint().1 != Some(0);
         let values = self.storage.get_partial_many(key, byte_ranges)?;
         if let Some(values) = values {
             let values = values.collect::<Vec<_>>();
@@ -135,7 +135,7 @@ impl<TStorage: ?Sized + SyncReadableStorageTraits> SyncReadableStorageTraits
             self.reads.fetch_add(values.len(), Ordering::Relaxed);
             Ok(Some(Box::new(values.into_iter())))
         } else {
-            if size_hint_lower_bound > 0 {
+            if may_have_byte_ranges {
                 // If the key is found to be empty, consider that as a read
                 self.reads.fetch_add(1, Ordering::Relaxed);
             }
@@ -221,6 +221,10 @@ impl<TStorage: ?Sized + SyncWritableStorageTraits> SyncWritableStorageTraits
     fn supports_set_partial(&self) -> bool {
         self.storage.supports_set_partial()
     }
+
+    fn flush(&self) -> Result<(), StorageError> {
+        self.storage.flush()
+    }
 }
 
 #[cfg(feature = "async")]
@@ -243,7 +247,7 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits> AsyncReadableStorageTraits
         key: &StoreKey,
         byte_ranges: ByteRangeIterator<'a>,
     ) -> Result<AsyncMaybeBytesIterator<'a>, StorageError> {
-        let size_hint_lower_bound = byte_ranges.size_hint().0;
+        let may_have_byte_ranges = byte_ranges.size_hint().1 != Some(0);
         let values = self.storage.get_partial_many(key, byte_ranges).await?;
         if let Some(values) = values {
             use futures::{stream, StreamExt};
@@ -256,7 +260,7 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits> AsyncReadableStorageTraits
             self.reads.fetch_add(values.len(), Ordering::Relaxed);
             Ok(Some(Box::pin(stream::iter(values))))
         } else {
-            if size_hint_lower_bound > 0 {
+            if may_have_byte_ranges {
                 // If the key is found to be empty, consider that as a read
                 self.reads.fetch_add(1, Ordering::Relaxed);
             }
@@ -347,6 +351,10 @@ impl<TStorage: ?Sized + AsyncWritableStorageTraits> AsyncWritableStorageTraits
     fn supports_set_partial(&self) -> bool {
         self.storage.supports_set_partial()
     }
+
+    async fn flush(&self) -> Result<(), StorageError> {
+        self.storage.flush().await
+    }
 }
 
 #[cfg(test)]
@@ -354,6 +362,7 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
+    use crate::byte_range::ByteRange;
     #[cfg(feature = "async")]
     use crate::storage_adapter::sync_to_async::{
         SyncToAsyncSpawnBlocking, SyncToAsyncStorageAdapter,
@@ -396,6 +405,35 @@ mod tests {
         assert_eq!(store.writes(), 0);
         assert_eq!(store.keys_erased(), 0);
         assert_eq!(store.size_queries(), 0);
+    }
+
+    #[ambisync::test(
+        sync(fns("async_{}"), types("Async{} => Sync{}")),
+        async(feature = "async")
+    )]
+    async fn async_missing_key_partial_read_zero_lower_bound() {
+        let store = PerformanceMetricsStorageAdapter::new(Arc::new(MemoryStore::new()));
+        let key = StoreKey::new("missing").unwrap();
+
+        let empty = AsyncReadableStorageTraits::get_partial_many(
+            &store,
+            &key,
+            Box::new(std::iter::empty()),
+        )
+        .await
+        .unwrap();
+        assert!(empty.is_none());
+        assert_eq!(store.reads(), 0);
+
+        let ranges = [ByteRange::FromStart(0, Some(2))]
+            .into_iter()
+            .filter(|_| true);
+        assert_eq!(ranges.size_hint().0, 0);
+        let missing = AsyncReadableStorageTraits::get_partial_many(&store, &key, Box::new(ranges))
+            .await
+            .unwrap();
+        assert!(missing.is_none());
+        assert_eq!(store.reads(), 1);
     }
 
     #[cfg(feature = "async")]

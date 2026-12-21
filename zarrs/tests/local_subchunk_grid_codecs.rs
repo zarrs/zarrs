@@ -32,6 +32,51 @@ fn build(case: &Case) -> Result<Arc<Array<MemoryStore>>, Box<dyn Error>> {
     Ok(array)
 }
 
+#[cfg(feature = "transpose")]
+#[test]
+fn chain_uses_the_forwarded_decoders_target_transform() -> TestResult {
+    use subchunk_grid_cases::DefaultPartialTransposeCodec;
+    use unsafe_cell_slice::UnsafeCellSlice;
+    use zarrs::array::ArraySubset;
+    use zarrs::array::codec::TransposeOrder;
+    use zarrs_codec::ArrayBytesFixedDisjointView;
+
+    let mut case = cases()
+        .into_iter()
+        .find(|case| case.name == "default_partial_transpose")
+        .unwrap();
+    let codec = Arc::new(DefaultPartialTransposeCodec::new(TransposeOrder::new(&[
+        1, 0,
+    ])?));
+    case.codec = Some(codec.clone());
+    let array = case.builder().build(Arc::new(MemoryStore::new()), "/")?;
+    let resources = Resources::default();
+    let count = case.chunk_shape.iter().product::<u64>();
+    let values: Vec<u16> = (0..count).map(|i| u16::try_from(i).unwrap()).collect();
+    array.store_chunk(&case.chunk_indices, values.as_slice(), &resources)?;
+    codec.calls().take();
+    let mut output = vec![0u16; values.len()];
+    // SAFETY: the target has exclusive access to the entire output.
+    let view = unsafe {
+        ArrayBytesFixedDisjointView::new(
+            UnsafeCellSlice::new(bytemuck::cast_slice_mut::<_, u8>(&mut output)),
+            2,
+            &case.chunk_shape,
+            ArraySubset::new_with_shape(case.chunk_shape.clone()),
+        )?
+    };
+    array.retrieve_chunk_into(&case.chunk_indices, &mut view.into(), &resources)?;
+    assert_eq!(output, values);
+    let calls = codec.calls().take();
+    assert!(
+        calls.encoded_target >= 1,
+        "target transform used: {calls:?}"
+    );
+    assert_eq!(calls.decode_into_direct, 0, "no direct decode: {calls:?}");
+    assert_eq!(calls.decode, 0, "no decode-and-copy fallback: {calls:?}");
+    Ok(())
+}
+
 #[test]
 fn local_subchunk_grid_propagates_through_partial_decoders() -> TestResult {
     for case in cases() {

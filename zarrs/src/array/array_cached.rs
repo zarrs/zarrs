@@ -1,8 +1,8 @@
+use ambisync::ambisync;
 use std::sync::Arc;
 
-#[cfg(feature = "async")]
+#[ambisync]
 use super::cache::AsyncArrayCache;
-use super::cache::SyncArrayCache;
 use super::{Array, Indexer};
 use zarrs_codec::{CodecCreateError, CodecSpecificOptions};
 use zarrs_storage::{MaybeSend, MaybeSync};
@@ -194,58 +194,31 @@ impl<TStorage: ?Sized, C: ?Sized> ArrayCached<TStorage, C> {
     }
 }
 
-impl<TStorage: ?Sized + MaybeSend + MaybeSync, C: SyncArrayCache + ?Sized>
+#[ambisync]
+impl<TStorage: ?Sized + MaybeSend + MaybeSync, C: AsyncArrayCache + ?Sized>
     ArrayCached<TStorage, C>
 {
     /// Invalidate everything cached for the array.
     ///
     /// Writes through `ArrayCached` invalidate what they change, so this is only needed after writes that bypass it.
-    pub fn invalidate(&self) {
-        self.cache.invalidate_cached_all(self.array.as_ref());
-    }
-
-    /// Invalidate everything cached for the chunk at `chunk_indices`.
-    ///
-    /// See [`ArrayCached::invalidate`].
-    pub fn invalidate_chunk(&self, chunk_indices: &[u64]) {
-        self.cache
-            .invalidate_cached_chunk(self.array.as_ref(), chunk_indices);
-    }
-
-    /// Invalidate everything cached for the chunks of `chunks`.
-    ///
-    /// See [`ArrayCached::invalidate`].
-    pub fn invalidate_chunks(&self, chunks: &dyn Indexer) {
-        self.cache
-            .invalidate_cached_chunks(self.array.as_ref(), chunks);
-    }
-}
-
-#[cfg(feature = "async")]
-impl<TStorage: ?Sized + MaybeSend + MaybeSync, C: AsyncArrayCache + ?Sized>
-    ArrayCached<TStorage, C>
-{
-    /// Asynchronously invalidate everything cached for the array.
-    ///
-    /// See [`ArrayCached::invalidate`].
     pub async fn async_invalidate(&self) {
         self.cache
             .async_invalidate_cached_all(self.array.as_ref())
             .await;
     }
 
-    /// Asynchronously invalidate everything cached for the chunk at `chunk_indices`.
+    /// Invalidate everything cached for the chunk at `chunk_indices`.
     ///
-    /// See [`ArrayCached::invalidate`].
+    /// See [`ArrayCached::async_invalidate`].
     pub async fn async_invalidate_chunk(&self, chunk_indices: &[u64]) {
         self.cache
             .async_invalidate_cached_chunk(self.array.as_ref(), chunk_indices)
             .await;
     }
 
-    /// Asynchronously invalidate everything cached for the chunks of `chunks`.
+    /// Invalidate everything cached for the chunks of `chunks`.
     ///
-    /// See [`ArrayCached::invalidate`].
+    /// See [`ArrayCached::async_invalidate`].
     pub async fn async_invalidate_chunks(&self, chunks: &dyn Indexer) {
         self.cache
             .async_invalidate_cached_chunks(self.array.as_ref(), chunks)

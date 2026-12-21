@@ -171,3 +171,112 @@ fn adapter_collection_errors_empty_and_missing() {
     assert_eq!(source.0.load(Ordering::SeqCst), 2);
     assert_eq!(*log.lock().unwrap(), Vec::<u8>::new());
 }
+
+#[test]
+fn adapters_forward_flush() {
+    use std::sync::Mutex;
+    use zarrs_storage::storage_adapter::performance_metrics::PerformanceMetricsStorageAdapter;
+    use zarrs_storage::{
+        AsyncWritableStorageTraits, CowBytes, OffsetBytesIterator, StorageHandle, StorePrefix,
+        SyncWritableStorageTraits,
+    };
+
+    #[derive(Default)]
+    struct FlushCounter(AtomicUsize);
+
+    impl FlushCounter {
+        fn take(&self) -> usize {
+            self.0.swap(0, Ordering::SeqCst)
+        }
+    }
+
+    impl SyncWritableStorageTraits for FlushCounter {
+        fn set(&self, _key: &StoreKey, _value: CowBytes<'_>) -> Result<(), StorageError> {
+            Ok(())
+        }
+        fn set_partial_many<'a>(
+            &'a self,
+            _key: &StoreKey,
+            _offset_values: OffsetBytesIterator<'a>,
+        ) -> Result<(), StorageError> {
+            Ok(())
+        }
+        fn erase(&self, _key: &StoreKey) -> Result<(), StorageError> {
+            Ok(())
+        }
+        fn erase_prefix(&self, _prefix: &StorePrefix) -> Result<(), StorageError> {
+            Ok(())
+        }
+        fn supports_set_partial(&self) -> bool {
+            false
+        }
+
+        fn flush(&self) -> Result<(), StorageError> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    #[maybe_send_sync::async_trait]
+    impl AsyncWritableStorageTraits for FlushCounter {
+        async fn set(&self, _key: &StoreKey, _value: CowBytes<'_>) -> Result<(), StorageError> {
+            Ok(())
+        }
+        async fn set_partial_many<'a>(
+            &'a self,
+            _key: &StoreKey,
+            _offset_values: OffsetBytesIterator<'a>,
+        ) -> Result<(), StorageError> {
+            Ok(())
+        }
+        async fn erase(&self, _key: &StoreKey) -> Result<(), StorageError> {
+            Ok(())
+        }
+        async fn erase_prefix(&self, _prefix: &StorePrefix) -> Result<(), StorageError> {
+            Ok(())
+        }
+        fn supports_set_partial(&self) -> bool {
+            false
+        }
+
+        async fn flush(&self) -> Result<(), StorageError> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    let inner = Arc::new(FlushCounter::default());
+    let rt = tokio::runtime::Runtime::new().unwrap();
+
+    let handle = StorageHandle::new(inner.clone());
+    SyncWritableStorageTraits::flush(&handle).unwrap();
+    assert_eq!(inner.take(), 1);
+    rt.block_on(AsyncWritableStorageTraits::flush(&handle))
+        .unwrap();
+    assert_eq!(inner.take(), 1);
+
+    let metrics = PerformanceMetricsStorageAdapter::new(inner.clone());
+    SyncWritableStorageTraits::flush(&metrics).unwrap();
+    assert_eq!(inner.take(), 1);
+    rt.block_on(AsyncWritableStorageTraits::flush(&metrics))
+        .unwrap();
+    assert_eq!(inner.take(), 1);
+
+    let log = Arc::new(Mutex::new(Vec::<u8>::new()));
+    let usage = UsageLogStorageAdapter::new(inner.clone(), log.clone(), String::new);
+    SyncWritableStorageTraits::flush(&usage).unwrap();
+    assert_eq!(inner.take(), 1);
+    rt.block_on(AsyncWritableStorageTraits::flush(&usage))
+        .unwrap();
+    assert_eq!(inner.take(), 1);
+    let log_text = String::from_utf8(log.lock().unwrap().clone()).unwrap();
+    assert_eq!(log_text.matches("flush() -> Ok(())").count(), 2);
+
+    let s2a = SyncToAsyncStorageAdapter::new(inner.clone(), TokioSpawnBlocking);
+    rt.block_on(s2a.flush()).unwrap();
+    assert_eq!(inner.take(), 1);
+
+    let a2s = AsyncToSyncStorageAdapter::new(inner.clone(), TokioBlockOn(rt));
+    a2s.flush().unwrap();
+    assert_eq!(inner.take(), 1);
+}

@@ -4,7 +4,7 @@
 mod decode_into_test_util;
 
 pub mod bytes;
-pub mod codec_chain;
+pub use zarrs_codec::codec_chain;
 pub mod optional;
 pub mod packbits;
 pub mod vlen;

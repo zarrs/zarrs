@@ -69,7 +69,13 @@ fn retrieve_packed<'a>(
     }
     for (packed_elements, bit_range) in encoded_bytes.iter().zip(bit_ranges) {
         let expected_len = byte_range(bit_range);
-        let expected_len = usize::try_from(expected_len.end - expected_len.start).unwrap();
+        let expected_len = expected_len
+            .end
+            .checked_sub(expected_len.start)
+            .and_then(|len| usize::try_from(len).ok())
+            .ok_or_else(|| {
+                CodecError::Other("invalid packbits byte range: start exceeds end".to_string())
+            })?;
         if packed_elements.len() != expected_len {
             return Err(InvalidBytesLengthError::new(packed_elements.len(), expected_len).into());
         }
@@ -112,6 +118,13 @@ fn partial_decode<'a>(
     let bit_ranges = indexer
         .iter_contiguous_byte_ranges(bytemuck::must_cast_slice(shape), element_size_bits_usize)?
         .collect::<Vec<_>>();
+    for bit_range in &bit_ranges {
+        if bit_range.start > bit_range.end {
+            return Err(CodecError::Other(
+                "invalid packbits bit range: start exceeds end".to_string(),
+            ));
+        }
+    }
 
     // The padding encoding byte and encoded length are only checked when decoding, as checking them here
     // would add byte ranges to every partial decode.
@@ -142,7 +155,9 @@ fn partial_decode<'a>(
     let mut bytes_dec: Vec<u8> = Vec::with_capacity(decoded_len);
     let mut bytes_dec_remaining = &mut bytes_dec.spare_capacity_mut()[..decoded_len];
     for (packed_elements, bit_range) in encoded_bytes.into_iter().zip(&bit_ranges) {
-        let num_elements = (bit_range.end - bit_range.start) / element_size_bits;
+        let num_elements = bit_range.end.checked_sub(bit_range.start).ok_or_else(|| {
+            CodecError::Other("invalid packbits bit range: start exceeds end".to_string())
+        })? / element_size_bits;
         let (bytes_dec_range, remaining) = std::mem::take(&mut bytes_dec_remaining)
             .split_at_mut_checked(usize::try_from(num_elements).unwrap() * data_type_size_dec)
             .ok_or("the packbits byte ranges exceed the decoded elements")?;

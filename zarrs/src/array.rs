@@ -57,10 +57,11 @@ use crate::convert::{ArrayMetadataV2ToV3Error, array_metadata_v2_to_v3};
 use crate::node::NodePath;
 pub use zarrs_chunk_grid::{
     ArrayIndices, ArrayShape, ArraySubset, ArraySubsetError, ArraySubsetTraits, ChunkGrid,
-    ChunkGridCreateError, ChunkGridTraits, ChunkGridTraitsIterators, ChunkShape, ChunkShapeTraits,
-    IncompatibleDimensionError, IncompatibleDimensionalityError, Indexer, IndexerError, iterators,
+    ChunkGridCreateError, ChunkGridExt, ChunkGridTraits, ChunkGridTraitsIterators, ChunkShape,
+    ChunkShapeTraits, IncompatibleDimensionError, IncompatibleDimensionalityError, Indexer,
+    IndexerError, iterators,
 };
-pub use zarrs_chunk_key_encoding::{ChunkKeyEncoding, ChunkKeyEncodingTraits};
+pub use zarrs_chunk_key_encoding::{ChunkKeyEncoding, ChunkKeyEncodingExt, ChunkKeyEncodingTraits};
 pub use zarrs_codec::{
     ArrayBytes, ArrayBytesError, ArrayBytesFixedDisjointView,
     ArrayBytesFixedDisjointViewCreateError, ArrayBytesMask, ArrayBytesMaskCreateError,
@@ -68,24 +69,31 @@ pub use zarrs_codec::{
     ArrayBytesOffsetsIter, ArrayBytesOffsetsOutOfBoundsError, ArrayBytesOffsetsRangesIter,
     ArrayBytesOffsetsSlice, ArrayBytesOptional, ArrayBytesTarget, ArrayBytesTargetOptional,
     ArrayBytesVariableLength, ArrayCodecTraits, ArrayPartialDecoderNoSubchunkingTraits,
-    ArrayToArrayCodecTraits, ArrayToBytesCodecSubchunkingTraits, ArrayToBytesCodecTraits,
-    BytesDecodeInput, BytesDecodeSource, BytesRepresentation, BytesToBytesCodecTraits,
-    ChunkGridDecoded, ChunkGridDecodedRef, Codec, CodecCreateError, CodecError,
-    CodecMetadataOptions, CodecOptions, CodecSpecificOptions, CodecTraits, CodecTraitsV2,
-    CodecTraitsV3, ComputeResources, CowBytes, IncompatibleOptionalMaskError,
-    RecommendedConcurrency, Resources, SyncArrayPartialDecoderSubchunkingTraits,
-    SyncArrayPartialDecoderTraits, SyncArrayPartialEncoderTraits, SyncBytesPartialDecoderTraits,
-    SyncBytesPartialEncoderTraits, UnboundArrayToArrayCodecTraits, UnboundArrayToBytesCodecTraits,
+    ArrayToArrayCodec, ArrayToArrayCodecDecodeIntoExt, ArrayToArrayCodecTraits, ArrayToBytesCodec,
+    ArrayToBytesCodecDecodeIntoExt, ArrayToBytesCodecSubchunkingTraits, ArrayToBytesCodecTraits,
+    BytesDecodeInput, BytesDecodeSource, BytesRepresentation, BytesToBytesCodec,
+    BytesToBytesCodecTraits, ChunkGridDecoded, ChunkGridDecodedRef, Codec, CodecCreateError,
+    CodecError, CodecMetadataOptions, CodecOptions, CodecSpecificOptions, CodecTraits,
+    CodecTraitsV2, CodecTraitsV3, ComputeResources, CowBytes, IncompatibleOptionalMaskError,
+    RecommendedConcurrency, Resources, SyncArrayPartialDecoder,
+    SyncArrayPartialDecoderDecodeIntoExt, SyncArrayPartialDecoderSubchunkingTraits,
+    SyncArrayPartialDecoderTraits, SyncArrayPartialEncoder, SyncArrayPartialEncoderTraits,
+    SyncBytesPartialDecoder, SyncBytesPartialDecoderTraits, SyncBytesPartialEncoder,
+    SyncBytesPartialEncoderTraits, UnboundArrayToArrayCodec, UnboundArrayToArrayCodecTraits,
+    UnboundArrayToBytesCodec, UnboundArrayToBytesCodecTraits, ValidateChecksums,
     WithOptionalMaskError, copy_fill_value_into, update_array_bytes,
 };
 #[cfg(feature = "async")]
 pub use zarrs_codec::{
+    AsyncArrayPartialDecoder, AsyncArrayPartialDecoderDecodeIntoExt,
     AsyncArrayPartialDecoderSubchunkingTraits, AsyncArrayPartialDecoderTraits,
-    AsyncArrayPartialEncoderTraits, AsyncBytesPartialDecoderTraits, AsyncBytesPartialEncoderTraits,
+    AsyncArrayPartialEncoder, AsyncArrayPartialEncoderTraits, AsyncBytesPartialDecoder,
+    AsyncBytesPartialDecoderTraits, AsyncBytesPartialEncoder, AsyncBytesPartialEncoderTraits,
 };
 pub use zarrs_data_type::{
     DataType, DataTypeTraits, DataTypeTraitsV2, DataTypeTraitsV3, FillValue,
 };
+use zarrs_metadata::Configuration;
 pub use zarrs_metadata::v2::ArrayMetadataV2;
 use zarrs_metadata::v2::DataTypeMetadataV2;
 use zarrs_metadata::v3::MetadataV3;
@@ -423,14 +431,14 @@ pub fn chunk_shape_to_array_shape(chunk_shape: &[std::num::NonZeroU64]) -> Array
 ///     - [`SyncBytesPartialDecoderTraits`], [`AsyncBytesPartialDecoderTraits`]
 ///   - Chunk grids ([`zarrs_chunk_grid`]): [`ChunkGridTraits`]
 ///   - Chunk key encodings ([`zarrs_chunk_key_encoding`]): [`ChunkKeyEncodingTraits`]
-///   - Storage transformers ([`crate::array::storage_transformer`]): [`StorageTransformerTraits`]
+///   - Storage transformers ([`zarrs_storage_transformer`]): [`StorageTransformerTraits`]
 ///
 /// Extensions are registered via the following:
 /// - Data types: [`DataTypePluginV2`](zarrs_data_type::DataTypePluginV2), [`DataTypePluginV3`](zarrs_data_type::DataTypePluginV3) [`DataTypeRuntimePluginV2`](zarrs_data_type::DataTypeRuntimePluginV2), [`DataTypeRuntimePluginV3`](zarrs_data_type::DataTypeRuntimePluginV3)
 /// - Codecs: [`CodecPluginV3`](zarrs_codec::CodecPluginV3), [`CodecPluginV2`](zarrs_codec::CodecPluginV2), [`CodecRuntimePluginV2`](zarrs_codec::CodecRuntimePluginV2), [`CodecRuntimePluginV3`](zarrs_codec::CodecRuntimePluginV3)
 /// - Chunk grids: [`ChunkGridPlugin`](zarrs_chunk_grid::ChunkGridPlugin), [`ChunkGridRuntimePlugin`](zarrs_chunk_grid::ChunkGridRuntimePlugin)
 /// - Chunk key encodings: [`ChunkKeyEncodingPlugin`](zarrs_chunk_key_encoding::ChunkKeyEncodingPlugin), [`ChunkKeyEncodingRuntimePlugin`](zarrs_chunk_key_encoding::ChunkKeyEncodingRuntimePlugin)
-/// - Storage transformers: [`StorageTransformerPlugin`](crate::array::storage_transformer::StorageTransformerPlugin), [`StorageTransformerRuntimePlugin`](crate::array::storage_transformer::StorageTransformerRuntimePlugin)
+/// - Storage transformers: [`StorageTransformerPlugin`](zarrs_storage_transformer::StorageTransformerPlugin), [`StorageTransformerRuntimePlugin`](zarrs_storage_transformer::StorageTransformerRuntimePlugin)
 #[derive(Debug)]
 pub struct Array<TStorage: ?Sized> {
     /// The storage (including storage transformers).
@@ -444,7 +452,7 @@ pub struct Array<TStorage: ?Sized> {
     /// The subchunk grid hierarchy exposed by the codec chain, outermost first.
     subchunk_grids: Vec<zarrs_codec::ChunkGridDecoded>,
     /// The subchunk codec hierarchy exposed by the codec chain, outermost first.
-    subchunk_codecs: Vec<Arc<dyn ArrayToBytesCodecTraits>>,
+    subchunk_codecs: Vec<ArrayToBytesCodec>,
     /// The mapping from chunk grid cell coordinates to keys in the underlying store.
     chunk_key_encoding: ChunkKeyEncoding,
     /// Provides an element value to use for uninitialised portions of the Zarr array. It encodes the underlying data type.
@@ -670,7 +678,7 @@ impl<TStorage: ?Sized> Array<TStorage> {
             DataType::from_metadata(&v2.dtype).map_err(ArrayCreateError::DataTypeCreateError)?;
 
         // Create chunk grid from V2 chunks
-        let chunk_grid = ChunkGrid::new(
+        let chunk_grid: ChunkGrid = Arc::new(
             RegularChunkGrid::new(v2.shape.clone(), v2.chunks.clone())
                 .map_err(|e| ArrayCreateError::ChunkGridCreateError(e.into()))?,
         );
@@ -722,8 +730,7 @@ impl<TStorage: ?Sized> Array<TStorage> {
         };
 
         // Create chunk key encoding from V2 dimension separator
-        let chunk_key_encoding =
-            ChunkKeyEncoding::new(V2ChunkKeyEncoding::new(v2.dimension_separator));
+        let chunk_key_encoding = Arc::new(V2ChunkKeyEncoding::new(v2.dimension_separator));
 
         // V2 has no storage transformers or dimension names
         let storage_transformers = StorageTransformerChain::default();
@@ -952,6 +959,14 @@ fn codec_default_name(metadata: &MetadataV3, version: impl Into<ZarrVersion>) ->
     Cow::Owned(metadata.name().to_string())
 }
 
+fn extension_metadata(name: String, configuration: Configuration) -> MetadataV3 {
+    if configuration.is_empty() {
+        MetadataV3::new(name)
+    } else {
+        MetadataV3::new_with_configuration(name, configuration)
+    }
+}
+
 /// Get the default name for a chunk grid by creating an instance from metadata.
 ///
 /// Returns the default name if the chunk grid can be created, otherwise returns the input name.
@@ -962,7 +977,7 @@ fn chunk_grid_default_name(
     version: impl Into<ZarrVersion>,
 ) -> Cow<'static, str> {
     let version = version.into();
-    if let Ok(chunk_grid) = zarrs_chunk_grid::ChunkGrid::from_metadata(metadata, array_shape)
+    if let Ok(chunk_grid) = ChunkGrid::from_metadata(metadata, array_shape)
         && let Some(name) = chunk_grid.name(version)
     {
         return name;
@@ -1099,9 +1114,9 @@ fn create_codec_chain_from_v2(
 ) -> Result<CodecChain, crate::convert::ArrayMetadataV2ToV3Error> {
     use crate::convert::ArrayMetadataV2ToV3Error;
 
-    let mut array_to_array: Vec<Arc<dyn UnboundArrayToArrayCodecTraits>> = vec![];
-    let mut array_to_bytes: Option<Arc<dyn UnboundArrayToBytesCodecTraits>> = None;
-    let mut bytes_to_bytes: Vec<Arc<dyn BytesToBytesCodecTraits>> = vec![];
+    let mut array_to_array: Vec<UnboundArrayToArrayCodec> = vec![];
+    let mut array_to_bytes: Option<UnboundArrayToBytesCodec> = None;
+    let mut bytes_to_bytes: Vec<BytesToBytesCodec> = vec![];
 
     // Insert transpose for F-order arrays
     #[cfg(feature = "transpose")]
@@ -1262,6 +1277,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "crc32c")]
     fn array_metadata_opt_codecs_as_objects() {
         let metadata: ArrayMetadata = r#"{
             "zarr_format": 3,

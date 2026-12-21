@@ -55,8 +55,8 @@ pub trait ArrayMutOps: ArrayOps {
     /// `array_shape` must have the same length as the current [`shape`](super::ArrayOps::shape).
     ///
     /// # Errors
-    /// Returns an [`ArrayCreateError`] if `array_shape` changes the array dimensionality, or the
-    /// chunk grid is not compatible with `array_shape`.
+    /// Returns an [`ArrayCreateError`] if `array_shape` changes the array dimensionality,
+    /// or if the chunk grid cannot produce metadata or is incompatible with `array_shape`.
     #[allow(clippy::missing_errors_doc)]
     fn set_shape(&mut self, array_shape: ArrayShape) -> Result<&mut Self, super::ArrayCreateError>;
 

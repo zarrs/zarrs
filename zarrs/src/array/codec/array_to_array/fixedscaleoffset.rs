@@ -97,6 +97,7 @@ pub use zarrs_data_type::codec_traits::fixedscaleoffset::{
 
 #[cfg(test)]
 mod tests {
+    use zarrs_codec::ArrayToArrayCodecDecodeIntoExt as _;
 
     use std::num::NonZeroU64;
     use std::sync::Arc;
@@ -283,6 +284,7 @@ mod tests {
         let codec = FixedScaleOffsetCodec::new_with_configuration(&configuration).unwrap();
         let configuration = codec
             .configuration_v3(&zarrs_codec::CodecMetadataOptions::default())
+            .unwrap()
             .unwrap();
         assert_eq!(
             serde_json::to_string(&configuration).unwrap(),

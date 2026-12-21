@@ -81,6 +81,10 @@ impl SyncWritableStorageTraits for FailingStore {
     fn supports_set_partial(&self) -> bool {
         self.store.supports_set_partial()
     }
+
+    fn flush(&self) -> Result<(), StorageError> {
+        self.store.flush()
+    }
 }
 
 #[test]

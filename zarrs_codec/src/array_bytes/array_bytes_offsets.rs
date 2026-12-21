@@ -2,9 +2,9 @@ use std::iter::FusedIterator;
 use std::ops::Range;
 
 use bytes::Bytes;
+use cowbytes::CowBytes;
 use derive_more::derive::Display;
 use thiserror::Error;
-use zarrs_storage::CowBytes;
 
 mod private {
     pub trait Sealed {}

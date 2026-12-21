@@ -2,19 +2,22 @@ use std::mem::MaybeUninit;
 use std::sync::Arc;
 
 #[cfg(feature = "async")]
-use crate::{AsyncBytesPartialDecoderTraits, AsyncBytesPartialEncoderTraits};
+use crate::{AsyncBytesPartialDecoder, AsyncBytesPartialEncoder};
 use crate::{
     BytesRepresentation, BytesToBytesCodecPartialDefault, CodecCreateError, CodecError,
     CodecOptions, CodecSpecificOptions, CodecTraits, ComputeResources, CowBytes,
-    InvalidBytesLengthError, RecommendedConcurrency, Resources, SyncBytesPartialDecoderTraits,
-    SyncBytesPartialEncoderTraits, slice_assume_init_mut, write_copy_of_slice,
+    InvalidBytesLengthError, RecommendedConcurrency, Resources, SyncBytesPartialDecoder,
+    SyncBytesPartialEncoder, slice_assume_init_mut, write_copy_of_slice,
 };
+
+/// A shared bytes-to-bytes codec.
+pub type BytesToBytesCodec = Arc<dyn BytesToBytesCodecTraits>;
 
 /// Traits for bytes to bytes codecs.
 #[cfg_attr(feature = "async", maybe_send_sync::async_trait)]
 pub trait BytesToBytesCodecTraits: CodecTraits + core::fmt::Debug {
     /// Return a dynamic version of the codec.
-    fn into_dyn(self: Arc<Self>) -> Arc<dyn BytesToBytesCodecTraits>;
+    fn into_dyn(self: Arc<Self>) -> BytesToBytesCodec;
 
     /// Return a version of this codec reconfigured with the provided codec-specific options.
     ///
@@ -28,7 +31,7 @@ pub trait BytesToBytesCodecTraits: CodecTraits + core::fmt::Debug {
     fn with_codec_specific_options(
         self: Arc<Self>,
         opts: &CodecSpecificOptions,
-    ) -> Result<Arc<dyn BytesToBytesCodecTraits>, CodecCreateError> {
+    ) -> Result<BytesToBytesCodec, CodecCreateError> {
         Ok(self.into_dyn())
     }
 
@@ -76,8 +79,8 @@ pub trait BytesToBytesCodecTraits: CodecTraits + core::fmt::Debug {
     /// It does not promise to avoid decoder state or workspace allocations.
     ///
     /// The default implementation returns [`None`].
-    /// Implement [`BytesToBytesCodecDecodeInto`] and return `Some(self)` to decode directly.
-    fn as_decode_into(&self) -> Option<&dyn BytesToBytesCodecDecodeInto> {
+    /// Implement [`BytesToBytesCodecDirectDecodeTraits`] and return `Some(self)` to decode directly.
+    fn as_direct_decoder(&self) -> Option<&dyn BytesToBytesCodecDirectDecodeTraits> {
         None
     }
 
@@ -90,11 +93,11 @@ pub trait BytesToBytesCodecTraits: CodecTraits + core::fmt::Debug {
     #[allow(unused_variables)]
     fn partial_decoder(
         self: Arc<Self>,
-        input_handle: Arc<dyn SyncBytesPartialDecoderTraits>,
+        input_handle: SyncBytesPartialDecoder,
         decoded_representation: &BytesRepresentation,
         options: &CodecOptions,
         resources: &Resources,
-    ) -> Result<Arc<dyn SyncBytesPartialDecoderTraits>, CodecError> {
+    ) -> Result<SyncBytesPartialDecoder, CodecError> {
         Ok(Arc::new(BytesToBytesCodecPartialDefault::new_bytes(
             input_handle,
             *decoded_representation,
@@ -111,11 +114,11 @@ pub trait BytesToBytesCodecTraits: CodecTraits + core::fmt::Debug {
     #[allow(unused_variables)]
     fn partial_encoder(
         self: Arc<Self>,
-        input_output_handle: Arc<dyn SyncBytesPartialEncoderTraits>,
+        input_output_handle: SyncBytesPartialEncoder,
         decoded_representation: &BytesRepresentation,
         options: &CodecOptions,
         resources: &Resources,
-    ) -> Result<Arc<dyn SyncBytesPartialEncoderTraits>, CodecError> {
+    ) -> Result<SyncBytesPartialEncoder, CodecError> {
         Ok(Arc::new(BytesToBytesCodecPartialDefault::new_bytes(
             input_output_handle,
             *decoded_representation,
@@ -133,11 +136,11 @@ pub trait BytesToBytesCodecTraits: CodecTraits + core::fmt::Debug {
     #[allow(unused_variables)]
     async fn async_partial_decoder(
         self: Arc<Self>,
-        input_handle: Arc<dyn AsyncBytesPartialDecoderTraits>,
+        input_handle: AsyncBytesPartialDecoder,
         decoded_representation: &BytesRepresentation,
         options: &CodecOptions,
         resources: &Resources,
-    ) -> Result<Arc<dyn AsyncBytesPartialDecoderTraits>, CodecError> {
+    ) -> Result<AsyncBytesPartialDecoder, CodecError> {
         Ok(Arc::new(BytesToBytesCodecPartialDefault::new_bytes(
             input_handle,
             *decoded_representation,
@@ -155,11 +158,11 @@ pub trait BytesToBytesCodecTraits: CodecTraits + core::fmt::Debug {
     #[allow(unused_variables)]
     async fn async_partial_encoder(
         self: Arc<Self>,
-        input_output_handle: Arc<dyn AsyncBytesPartialEncoderTraits>,
+        input_output_handle: AsyncBytesPartialEncoder,
         decoded_representation: &BytesRepresentation,
         options: &CodecOptions,
         resources: &Resources,
-    ) -> Result<Arc<dyn AsyncBytesPartialEncoderTraits>, CodecError> {
+    ) -> Result<AsyncBytesPartialEncoder, CodecError> {
         Ok(Arc::new(BytesToBytesCodecPartialDefault::new_bytes(
             input_output_handle,
             *decoded_representation,
@@ -170,15 +173,15 @@ pub trait BytesToBytesCodecTraits: CodecTraits + core::fmt::Debug {
 
 /// Direct decoding of a bytes to bytes codec into a preallocated output.
 ///
-/// Return a codec from [`BytesToBytesCodecTraits::as_decode_into`] to use it.
+/// Return a codec from [`BytesToBytesCodecTraits::as_direct_decoder`] to use it.
 /// Callers usually decode through [`BytesDecodeSource::decode_into`](crate::BytesDecodeSource::decode_into),
 /// which falls back to [`BytesToBytesCodecTraits::decode`] for codecs without a direct decoder.
 ///
 /// # Safety
-/// Callers may assume that `output` is initialised when [`decode_into`](Self::decode_into) returns `Ok`, so an implementation must:
+/// Callers may assume that `output` is initialised when [`decode_into_direct`](Self::decode_into_direct) returns `Ok`, so an implementation must:
 /// - initialise every byte of `output` before returning `Ok`, and
 /// - never write uninitialised values to `output`.
-pub unsafe trait BytesToBytesCodecDecodeInto: BytesToBytesCodecTraits {
+pub unsafe trait BytesToBytesCodecDirectDecodeTraits: BytesToBytesCodecTraits {
     /// Decode chunk bytes into a preallocated output buffer.
     ///
     /// `output` may be uninitialised.
@@ -187,7 +190,7 @@ pub unsafe trait BytesToBytesCodecDecodeInto: BytesToBytesCodecTraits {
     ///
     /// # Errors
     /// Returns [`CodecError`] if a codec fails or the decoded length is not the length of `output`.
-    fn decode_into(
+    fn decode_into_direct(
         &self,
         encoded_value: CowBytes<'_>,
         decoded_representation: &BytesRepresentation,
@@ -199,7 +202,7 @@ pub unsafe trait BytesToBytesCodecDecodeInto: BytesToBytesCodecTraits {
 
 /// Copy `decoded_value` into `output`, which must be the same length.
 ///
-/// This is for implementations of [`BytesToBytesCodecDecodeInto::decode_into`] that decode into an allocation.
+/// This is for implementations of [`BytesToBytesCodecDirectDecodeTraits::decode_into_direct`] that decode into an allocation.
 ///
 /// # Errors
 /// Returns an [`InvalidBytesLengthError`] if the length of `decoded_value` is not the length of `output`.
@@ -219,7 +222,7 @@ pub fn copy_decoded_bytes_into(
 
 /// Read the decoded bytes of `decoded` into `output`, which must be exactly the length of the decoded bytes.
 ///
-/// This is for implementations of [`BytesToBytesCodecDecodeInto::decode_into`] that decode through a [`Read`](std::io::Read) decoder.
+/// This is for implementations of [`BytesToBytesCodecDirectDecodeTraits::decode_into_direct`] that decode through a [`Read`](std::io::Read) decoder.
 /// It stops at the first decoded byte past the end of `output` rather than decoding the remainder, so a stream that is much larger than `output` is not expanded.
 ///
 /// # Errors

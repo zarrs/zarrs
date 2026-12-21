@@ -252,6 +252,10 @@ impl<T: SyncWritableStorageTraits> SyncWritableStorageTraits for FailingWritesSt
     fn supports_set_partial(&self) -> bool {
         self.storage.supports_set_partial()
     }
+
+    fn flush(&self) -> Result<(), StorageError> {
+        self.storage.flush()
+    }
 }
 
 /// A partial encode of an existing chunk whose write fails.

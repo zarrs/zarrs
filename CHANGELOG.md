@@ -49,6 +49,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Codecs: `cast_value`, `numcodecs.packbits` (V2: `packbits`)
 
 ### Arrays
+- **Breaking change.** `ChunkGrid` is an `Arc<dyn ChunkGridTraits>` alias. Import `zarrs::array::ChunkGridExt` to call `ChunkGrid::new(grid)` and `ChunkGrid::from_metadata`.
+  - Use `ExtensionName::name_v3()` and `ChunkGridTraits::configuration()` to read the components previously returned by `metadata()`.
+  - `ArrayBuilder::{new_with_chunk_grid,chunk_grid}` take `ChunkGrid` directly. Pass an existing `Arc<ConcreteGrid>` or wrap a concrete grid with `Arc::new(grid)`.
+  - `ArrayMutOps::set_shape` returns a chunk grid creation error for an unnamed grid. `ArrayBuilder::{shape,from_array}` defer that error until `build` or `build_metadata`.
+- **Breaking change.** `ChunkKeyEncoding` is an `Arc<dyn ChunkKeyEncodingTraits>` alias. Import `zarrs::array::ChunkKeyEncodingExt` to call `ChunkKeyEncoding::new(encoding)` and `ChunkKeyEncoding::from_metadata`.
+  - Use `ExtensionName::name_v3()` and `ChunkKeyEncodingTraits::configuration()` to read the components previously returned by `metadata()`.
+  - `ArrayBuilder::chunk_key_encoding` takes `ChunkKeyEncoding` directly. Pass an existing `Arc<ConcreteEncoding>` or wrap a concrete encoding with `Arc::new(encoding)`.
+  - Building an array or its metadata returns a chunk key encoding creation error if the encoding has no Zarr V3 name.
 - **Breaking**: Pass `Resources` per array and chunk-cache operation instead of setting the compute target in `CodecOptions` or `Config`
   - `chunk_concurrent_minimum` is private array state initialized from `Config`; `concurrency_chunks_and_codec` takes the minimum directly instead of `CodecOptions`
 - **Breaking**: Add operation traits decoupling array methods from the `Array` type: `ArrayOps`, `ArrayMutOps`, `{Sync,Async}ArrayReadOps`, `{Sync,Async}ArrayWriteOps`, and `{Sync,Async}ArrayUpdateOps`
@@ -110,6 +118,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Add the `array_caching` example, which counts the storage reads of repeated reads through each kind of cache
   - Retrieve complete cached chunks without extracting a subset
   - Fix chunk subset retrieval from a chunk cache to validate the chunk subset and chunk indices if a chunk is absent, rather than returning fill values
+  - Validate partially decoded `ArrayBytes` returned by encoded and partial-decoder chunk caches
   - Fix a possible deadlock of chunk caches when `rayon` tasks retrieve the same uncached chunk, e.g. parallel reads of overlapping regions of a sharded array
   - Fix invalidating a whole chunk cache to discard retrievals in progress, as invalidating a chunk does, so a chunk read before a write is not cached after it
 - Subchunks
@@ -163,16 +172,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking**: `node::data_key` takes the chunk key as a `&str` and returns `Result<StoreKey, StoreKeyError>`
 - Add `GroupOpenOptions` and `Group::new_with_metadata_opt`
 - Implement `Clone`, `Copy`, `Debug`, and `Default` for `MetadataRetrieveVersion`, and `Copy` for `GroupMetadataOptions`
-- `NodePath` uses `camino::Utf8PathBuf` internally instead of `std::path::PathBuf`
-  - Add `NodePath::as_utf8_path()` for direct access to `camino::Utf8Path`
+- Move `NodeName`, `NodeNameError`, `NodePath`, and `NodePathError` into `zarrs_storage` (re-exported at `zarrs::node`)
+- `NodePath` stores a `String` internally instead of `std::path::PathBuf`, preserving component-wise ordering across platforms
   - Implement `FromStr` for `NodePath`, preserving `TryFrom<&str>` support
 - Retrieve child-node metadata concurrently in asynchronous hierarchy discovery
+- Fix `Hierarchy::tree_of` listing sibling nodes that share a name prefix (e.g. `/ab` under `/a`)
+- Fix `Hierarchy::tree` indentation of node names containing `\` on Windows
 
 ### Codecs
+- **Breaking change.** Codec configuration methods return `Result<Option<Configuration>, CodecCreateError>` so nested codecs can propagate metadata errors. Replace `CodecChain::create_metadatas` with `try_metadata`.
+- Scatter fixed-length optional values and their validity masks directly into the output when partially decoding sharded chunks with a generic indexer
+- **Breaking**: `ArrayToBytesCodecTraits::decode_into` and `{Sync,Async}ArrayPartialDecoderTraits::partial_decode_into` move to the blanket-implemented `ArrayToBytesCodecDecodeIntoExt` and `{Sync,Async}ArrayPartialDecoderDecodeIntoExt` traits, which cannot be overridden and must be in scope to call them; `zarrs::array` re-exports them and `ArrayToArrayCodecDecodeIntoExt`
+  - To decode directly into (possibly uninitialised) targets, implement the `unsafe` `ArrayToBytesCodecDirectDecodeTraits::decode_into_direct` or `{Sync,Async}ArrayPartialDecoderDirectDecodeTraits::partial_decode_into_direct` and return `Some(self)` from the new `as_direct_decoder`; otherwise `decode_into` and `partial_decode_into` decode and copy
+- Expose `CodecChain` and `CodecChainBound` from `zarrs_codec`, retaining the existing `zarrs` re-exports
 
 `zarrs_codec` 0.2.1 → 0.3.0 (**Breaking**): `Sync`-prefixed sync partial codec traits and dual `ByteIntervalPartialDecoder<T>`; per-operation resources and deferred decoding; codecs bind to a data type and fill value at array creation; owned, subdividable, strided decode targets; `CowBytes` bytes; subchunk-grid traits replace partial decode granularity; `u32`/`u64` `ArrayBytesOffsets`; `ArrayBytesMask` guarantees optional masks are 0 or 1
 
 #### General
+- Add `ComputeResources::new` to construct compute resources with an explicit target
+- Borrow the chunk shape during encoding when the codec chain has no array-to-array stages
+- Avoid allocating codec representation vectors during whole-chunk decoding when the corresponding codec stages are absent
+- Avoid allocating unused codec representation vectors when computing recommended concurrency
+- Add aliases for shared codec and partial codec handles, re-exported from `zarrs::array` and available through `zarrs::array::codec::api`
 - **Breaking**: `ArrayBytes` and `ArrayBytesTarget` are non-exhaustive, so downstream matches require a wildcard arm
 - **Breaking**: `update_array_bytes` takes `&DataType` instead of `DataTypeSize`, validating each optional layer, and `CodecError::CodecCreateError` holds a `Box<CodecCreateError>` to keep array results small
 - Return errors when fill requests or expected optional mask lengths exceed platform limits
@@ -193,6 +214,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Direct run copying enforces the same selection-count limit as extraction, irrespective of the target layout
 - Map ascending element positions in output views by stepping through their contiguous regions, rather than unravelling each position
 - Add pure element, subset, and chunk-local subchunk grid mappings for built-in array-to-array codecs
+- Add `permute_axes_in_place` and `reshape_in_place` to `ArrayBytesFixedDisjointView` and `ArrayBytesTarget`
 - Re-export `ArrayBytesTargetOptional`, `ArrayBytesMask[CreateError]`, `IncompatibleOptionalMaskError`, and `WithOptionalMaskError` from `zarrs::array`
 - Decode through codec chains directly into output views, forwarding deferred decoding through transparent nested chains
 - Decode through `bitround`, `reshape`, `squeeze` and `transpose` codecs directly into output views by remapping the view to the encoded shape, rather than decoding into an intermediate buffer and copying
@@ -202,16 +224,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     - The chunk is erased if the update is entirely the fill value and `store_empty_chunks` is disabled, as with other partial encoders
     - Following bytes-to-bytes codecs (e.g. `zstd`) no longer decode the existing chunk, so an undecodable chunk can be replaced
   - Fix `Array::[async_]partial_encoder` leaving trailing bytes of the previous chunk if a bytes-to-bytes codec (e.g. `zstd`) re-encoded the chunk shorter, which could make it undecodable
-  - Fix partial chunk writes with `experimental_partial_encoding` storing a missing chunk if only the fill value is written, unless `store_empty_chunks` is enabled
+  - Fix partial chunk writes with `experimental_partial_encoding` (and direct `bytes` partial encoders) storing a missing chunk if only the fill value is written, unless `store_empty_chunks` is enabled
     - *Behavioural change*: an empty partial chunk write no longer stores a missing chunk, even if `store_empty_chunks` is enabled
+  - Fix partial decode and partial encode of lossy array-to-array codecs (`bitround`, `numcodecs.fixedscaleoffset`) to return the outer fill value for missing chunks and avoid erasing non-fill chunks whose encoded representation matches the encoded fill value
+  - Return errors instead of panicking on overflowing chunk/shard shapes or invalid custom `Indexer` coordinates and inverted byte ranges in `CodecChainBound`, `sharding_indexed`, `bytes`, and `packbits` partial codecs
   - Fix partial codecs to validate indexers against their own decoded shape
 - Fix the partial decode granularity potentially being incorrect with multiple array-to-array codecs
 - Fix the partial decoder cache in a codec chain to receive the encoded shape and data type
+- **Breaking**: `CodecTraits::partial_decoder_capability` takes `&CodecOptions`, and a codec chain selects its partial decoder cache using the options of each partial decoder
 
 #### `sharding_indexed`
 - Support subchunk shapes that do not evenly divide the shard shape ([#233](https://github.com/zarrs/zarrs/issues/233))
   - Subchunks straddling the shard boundary are clipped to the shard shape, as proposed in [zarr-specs #370](https://github.com/zarr-developers/zarr-specs/pull/370)
   - Existing arrays with such subchunk shapes can be opened, but `ArrayBuilder::build` rejects them until they are part of the specification
+- Decode subchunks that a partial read covers entirely with the inner codecs, rather than creating a partial decoder for each
 - Add `SubchunkWriteOrder::{Lexicographic,Colexicographic,Morton}` for writing subchunks in row-major, column-major, or Morton (Z-order) order
   - *Deprecated*: `SubchunkWriteOrder::C` is soft deprecated in favour of `SubchunkWriteOrder::Lexicographic` and will be removed in a future release
   - **Breaking**: Remove `SubchunkWriteOrder::Random`; use `SubchunkWriteOrder::Unordered` for the same behaviour
@@ -222,8 +248,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Avoid copying each encoded inner chunk
 - Fix decoding optional data types, which could be encoded but not decoded
 - Fix a panic or incorrect data when partially decoding empty subchunks with generic indexers
-- Fix async `partial_decode_into` to use the same subchunk-aware path as sync decoding
+- Fix async `partial_decode` and `partial_decode_into` to use the same subchunk-aware path as sync decoding
 - Fix `decode_into` and `partial_decode_into` failing if the output target has the same number of elements as the decoded shard or subset, but a different shape or dimensionality
+- Validate shard index entries when decoded, rejecting entries that overflow, overlap a leading index, exceed the shard data, or disagree with a fixed inner encoded size
+- Fix shard compaction to validate subchunk ranges and skip shards that would not shrink (such as shared subchunks)
 - Fix the partial encoder
   - Rewrite the shard compactly when its output does not support partial encoding (e.g. when followed by bytes-to-bytes codecs), rather than accumulating superseded subchunks
   - Replace a rewritten shard rather than erasing it first, so a failed write leaves the shard intact
@@ -295,6 +323,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `crc32c`/`adler32`/`fletcher32`: Reuse the input allocation (if possible) when appending/stripping the checksum
 - `crc32c`/`adler32`/`fletcher32`: Fix partial decoders returning incorrect bytes for a `ByteRange::Suffix` request with the checksum at the end
 - `numcodecs.fletcher32`: Fix checksums of data with an odd length, which omitted the last byte, and read those written by `zarrs` 0.19 to 0.23 for backwards compatibility
+- `crc32c`/`adler32`/`fletcher32`: Validate the checksum on partial reads, and configure that with the new `ValidateChecksums` mode instead of the `validate_checksums` boolean
+  - **Breaking**: `CodecOptions::validate_checksums` and `Config::validate_checksums` are a `ValidateChecksums` (`Always` (default), `WholeChunks` or `Never`), and a serialised `Config` stores the mode as a string
+  - `Always` validates every decode, so a partial read decodes the entire encoded chunk; `WholeChunks` only validates whole-chunk decodes (including a whole subchunk of a shard) and strips the checksum on partial reads, which read only the requested bytes; `Never` never validates
 - `numcodecs.fixedscaleoffset`: Decode directly into output views whose contiguous regions have at least 16 elements
 - `numcodecs.fixedscaleoffset`: Decode twice as fast, and encode faster, by transforming elements into a pre-sized output
 - `numcodecs.fixedscaleoffset`: Fix encoding to match `numcodecs`
@@ -329,6 +360,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Reading/writing completely out-of-bounds chunks is an error
   - Querying completely out-of-bounds chunks always returns `None`
   - Zero sized array dimensions are no longer functionally _unlimited_ with certain chunk grids (e.g. `regular`)
+- Return errors rather than panicking when reading an array subset, chunk or chunk subset with more than `u64::MAX` elements, and reject such indexers in `Indexer::validate` with the new `IndexerError::LengthOverflow`
 - Avoid an intermediate allocation in `RegularBoundedChunkGrid::subset`
 
 ### Chunk key encodings
@@ -338,9 +370,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Encode chunk store keys directly with `ChunkKeyEncodingTraits::encode_into` in one allocation, rather than allocating per index and growing the key
 
 ### Storage
+- **Breaking change.** Replace `StorageTransformerChain::create_metadatas` with `try_metadata`. Building an array or its metadata returns a creation error for a storage transformer without a Zarr V3 name.
 
-`zarrs_storage` 0.4.5 → 0.5.0 (**Breaking**): `Sync`-prefixed sync storage traits/aliases, `MemoryStore` supports both sync and async (removing `AsyncMemoryStore`), `set`/`set_partial` take `CowBytes`, `MaybeSend`/`MaybeSync` re-exported from `maybe_send_sync`, async traits implemented with `#[maybe_send_sync::async_trait]`; size-query metrics; `zarrs_filesystem` 0.3.14 → 0.4.0 (**Breaking**): rename `FilesystemStore` to `SyncFilesystemStore` (with `FilesystemStore` alias), no per-key serialisation, byte-range fixes
-
+- `zarrs_storage` 0.4.5 → 0.5.0 (**Breaking**): `Sync`-prefixed sync storage traits/aliases, `MemoryStore` supports both sync and async (removing `AsyncMemoryStore`), `set`/`set_partial` take `CowBytes`, `MaybeSend`/`MaybeSync` re-exported from `maybe_send_sync`, async traits implemented with `#[maybe_send_sync::async_trait]`, byte ranges extracted to `zarrs_byte_range` (re-exported as `zarrs_storage::byte_range`), `NodeName`/`NodePath` moved from `zarrs`, size-query metrics. Implementations must provide `flush`. Built-in filesystem atomic writes replace `AtomicWriteStorageAdapter` and `AtomicRenameStorageTraits`. [Storage changelog](zarrs_storage/CHANGELOG.md)
+- `zarrs_filesystem` 0.3.14 → 0.4.0 (**Breaking**): rename `FilesystemStore` to `SyncFilesystemStore` (with `FilesystemStore` alias), no per-key serialisation, byte-range fixes. Whole-value writes are atomic by default, and the default `WriteSync::Deferred` leaves synchronisation to `flush`. [Filesystem changelog](zarrs_filesystem/CHANGELOG.md)
+- Move the storage transformer API into the `zarrs_storage_transformer` crate, re-exported as `zarrs::array::storage_transformer`
+- **Breaking**: Split the storage creation methods of `StorageTransformerTraits` into `SyncStorageTransformerTraits` and `AsyncStorageTransformerTraits`, opted into via `StorageTransformerTraits::{into_sync,into_async}`
 - **Breaking**: Storage transformer creation (`try_create_storage_transformer`, `StorageTransformerTraits::create`, `StorageTransformerChain::from_metadata`, `StorageTransformer[Runtime]Plugin`) returns the new `StorageTransformerCreateError` rather than `PluginCreateError`
 - Fix partial encoding to check whether the storage transformed by the storage transformers of an array supports partial sets, rather than the underlying store
 - Fix `[async_]erase_metadata` to erase array metadata through the storage transformers of the array, consistent with `[async_]store_metadata`
@@ -370,11 +405,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - This covers `MaybeSend`/`MaybeSync` bounds, async traits, `AsyncChunkCacheInit`, and `AsyncMaybeBytesIterator` (a `LocalBoxStream` where relaxed)
   - Implement async traits with `#[maybe_send_sync::async_trait]`, from a direct `maybe_send_sync` dependency with the `async_trait` feature
 - Add the `maybe_send_sync` dependency, replacing the direct `async-trait` dependency
-- Add the `cowbytes` and `camino` dependencies, whose types are part of the public API
+- Add the `cowbytes` dependency, whose types are part of the public API
 - Add the `ambisync` dependency, which derives synchronous code from asynchronous code
 - *Deprecated*: Soft deprecate the `sharding` feature flag, as the sharding codec and associated utilities are always available
 - Avoid unused asynchronous dependencies and unnecessary native-library builds
-- Bump internal dependencies: `rayon_iter_concurrent_limit` 0.3.0, `base64` 0.23.1, `getrandom` 0.4.3, `itertools` 0.15.0, `quick_cache` 0.7.0, `blusc` 0.0.7, `serial_test` 3.5.0, `unsafe_cell_slice` 0.2.4, `pco` 1.1.0, `flate2` 1.1.9, `bzip2` 0.6.1, `zstd` 0.14.4
+- Bump internal dependencies: `rayon_iter_concurrent_limit` 0.3.0, `base64` 0.23.1, `getrandom` 0.4.3, `itertools` 0.15.0, `quick_cache` 0.7.0, `blusc` 0.0.8, `serial_test` 3.5.0, `unsafe_cell_slice` 0.2.4, `pco` 1.1.0, `flate2` 1.1.9, `bzip2` 0.6.1, `zstd` 0.14.4
 
 ### Internal
 - Add array-operation, sharding encode/decode, and sync/async I/O latency benchmarks, and allocation regression checks for general array operations

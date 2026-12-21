@@ -14,6 +14,10 @@ use zarrs_codec::*;
 use zarrs_data_type::{DataType, FillValue};
 use zarrs_plugin::{ExtensionName, ZarrVersion};
 
+#[path = "support/fixed_data_type.rs"]
+mod fixed_data_type;
+use fixed_data_type::fixed_data_type;
+
 #[derive(Debug, Default)]
 struct Producer {
     normal: AtomicUsize,
@@ -28,7 +32,10 @@ impl ExtensionName for Producer {
 }
 
 impl CodecTraits for Producer {
-    fn partial_decoder_capability(&self) -> zarrs_codec::PartialDecoderCapability {
+    fn partial_decoder_capability(
+        &self,
+        _options: &zarrs_codec::CodecOptions,
+    ) -> zarrs_codec::PartialDecoderCapability {
         zarrs_codec::PartialDecoderCapability {
             partial_read: false,
             partial_decode: false,
@@ -44,8 +51,8 @@ impl CodecTraits for Producer {
         &self,
         _: ZarrVersion,
         _: &CodecMetadataOptions,
-    ) -> Option<zarrs_metadata::Configuration> {
-        None
+    ) -> Result<Option<zarrs_metadata::Configuration>, CodecCreateError> {
+        Ok(None)
     }
 }
 
@@ -86,14 +93,14 @@ impl BytesToBytesCodecTraits for Producer {
             Ok(bytes)
         }
     }
-    fn as_decode_into(&self) -> Option<&dyn BytesToBytesCodecDecodeInto> {
+    fn as_direct_decoder(&self) -> Option<&dyn BytesToBytesCodecDirectDecodeTraits> {
         Some(self)
     }
 }
 
 // SAFETY: `copy_decoded_bytes_into` initialises all of `output` on success.
-unsafe impl BytesToBytesCodecDecodeInto for Producer {
-    fn decode_into(
+unsafe impl BytesToBytesCodecDirectDecodeTraits for Producer {
+    fn decode_into_direct(
         &self,
         bytes: CowBytes<'_>,
         repr: &BytesRepresentation,
@@ -115,6 +122,7 @@ unsafe impl BytesToBytesCodecDecodeInto for Producer {
 struct Receiver {
     pointer: usize,
     calls: AtomicUsize,
+    data_type: DataType,
 }
 impl ArrayCodecTraits for Receiver {
     fn recommended_concurrency(
@@ -127,7 +135,7 @@ impl ArrayCodecTraits for Receiver {
         self
     }
     fn data_type(&self) -> &DataType {
-        panic!("unused")
+        &self.data_type
     }
     fn fill_value(&self) -> Option<&FillValue> {
         panic!("unused")
@@ -243,6 +251,7 @@ fn default_receiver_preserves_unique_allocation_and_checks_target_length() {
             let receiver = Receiver {
                 pointer: bytes.as_ptr() as usize,
                 calls: AtomicUsize::new(0),
+                data_type: fixed_data_type(1, 0),
             };
             let producer = Producer::default();
             let input = if deferred {

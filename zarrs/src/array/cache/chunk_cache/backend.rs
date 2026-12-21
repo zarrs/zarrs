@@ -335,7 +335,7 @@ impl<CT: ChunkCacheType> Cache<CT> {
         CachedValue { value, weight }
     }
 
-    #[cfg(feature = "async")]
+    #[cfg(any(feature = "async", test))]
     pub(super) fn inner(&self) -> &InnerCache<CT> {
         &self.cache
     }

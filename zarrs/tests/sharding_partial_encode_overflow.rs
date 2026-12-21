@@ -12,7 +12,8 @@ use zarrs::storage::{SyncReadableStorageTraits, SyncWritableStorageTraits};
 use zarrs_codec::CodecOptions;
 
 fn indexes(location: ShardingIndexLocation) -> Vec<Vec<u8>> {
-    let mut spans = vec![(u64::MAX - 1, 5), (u64::MAX - 2, 1)];
+    // Only overflows when appending a subchunk; overflowing spans are rejected when the index is decoded
+    let mut spans = vec![(u64::MAX - 2, 1)];
     if location == ShardingIndexLocation::End {
         spans.push((u64::MAX - 10, 1)); // Only the appended index overflows.
     }

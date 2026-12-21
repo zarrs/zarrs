@@ -1066,6 +1066,7 @@ fn array_metadata(
             let name = codec.name_v3().ok_or("vlen codec has no V3 name")?;
             let configuration = codec
                 .configuration_v3(&CodecMetadataOptions::default())
+                .map_err(|err| err.to_string())?
                 .ok_or("vlen codec has no V3 configuration")?;
             vec![json!({"name": name, "configuration": configuration})]
         }

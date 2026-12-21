@@ -75,10 +75,8 @@ mod tests {
     use zarrs_codec::{ComputeResources, CowBytes};
 
     use super::*;
-    use crate::array::{ArraySubset, BytesRepresentation, ChunkShapeTraits, Indexer, data_type};
-    use zarrs_codec::{
-        BytesToBytesCodecTraits, CodecError, CodecOptions, SyncBytesPartialDecoderTraits,
-    };
+    use crate::array::{ArraySubset, BytesRepresentation, ChunkShapeTraits, data_type};
+    use zarrs_codec::{BytesToBytesCodecTraits, CodecError, CodecOptions};
     use zarrs_storage::byte_range::ByteRange;
 
     const JSON_VALID1: &str = r#"
@@ -185,12 +183,6 @@ mod tests {
     fn codec_blosc_partial_decode() {
         let shape = vec![NonZeroU64::new(2).unwrap(); 3];
         let data_type = data_type::uint16();
-        let data_type_size = data_type
-            .as_fixed()
-            .expect("expected fixed data type")
-            .size();
-        let array_size = shape.num_elements_usize() * data_type_size;
-        let bytes_representation = BytesRepresentation::FixedSize(array_size as u64);
 
         let elements: Vec<u16> = (0..shape.num_elements_usize() as u16).collect();
         let bytes = crate::array::transmute_to_bytes_vec(elements);
@@ -199,6 +191,7 @@ mod tests {
             serde_json::from_str(JSON_VALID2).unwrap();
         let codec = Arc::new(BloscCodec::new_with_configuration(&codec_configuration).unwrap());
 
+        let decoded_len = bytes.len();
         let encoded = codec
             .encode(
                 CowBytes::from(bytes),
@@ -206,29 +199,28 @@ mod tests {
                 &ComputeResources::default(),
             )
             .unwrap();
-        let decoded_regions = ArraySubset::new_with_ranges(&[0..2, 1..2, 0..1])
-            .iter_contiguous_byte_ranges(bytemuck::must_cast_slice(&shape), data_type_size)
-            .unwrap()
-            .map(ByteRange::new);
+        let decoded_region = ArraySubset::new_with_ranges(&[0..2, 1..2, 0..1]);
         let input_handle = Arc::new(encoded);
-        let partial_decoder = codec
-            .partial_decoder(
-                input_handle.clone(),
-                &bytes_representation,
-                &CodecOptions::default(),
-                &Resources::default(),
-            )
-            .unwrap();
-        assert_eq!(partial_decoder.size_held(), input_handle.size_held()); // blosc partial decoder does not hold bytes
+        let partial_decoder = crate::array::codec::test_helpers::b2b_partial_decoder(
+            codec,
+            data_type,
+            Some(crate::array::FillValue::from(0u16)),
+            input_handle,
+            &shape,
+            &CodecOptions::default(),
+            &Resources::default(),
+        )
+        .unwrap();
+        assert_eq!(partial_decoder.size_held(), decoded_len);
         let decoded = partial_decoder
-            .partial_decode_many(
-                Box::new(decoded_regions),
+            .partial_decode(
+                &decoded_region,
                 &CodecOptions::default(),
                 &Resources::default(),
             )
             .unwrap()
-            .unwrap()
-            .concat();
+            .into_fixed()
+            .unwrap();
 
         let decoded: Vec<u16> = decoded
             .as_chunks::<2>()
@@ -342,16 +334,8 @@ mod tests {
     #[tokio::test]
     #[cfg_attr(miri, ignore)]
     async fn codec_blosc_async_partial_decode() {
-        use crate::array::Indexer;
-
         let shape = vec![NonZeroU64::new(2).unwrap(); 3];
         let data_type = data_type::uint16();
-        let data_type_size = data_type
-            .as_fixed()
-            .expect("expected fixed data type")
-            .size();
-        let array_size = shape.num_elements_usize() * data_type_size;
-        let bytes_representation = BytesRepresentation::FixedSize(array_size as u64);
 
         let elements: Vec<u16> = (0..shape.num_elements_usize() as u16).collect();
         let bytes = crate::array::transmute_to_bytes_vec(elements);
@@ -367,30 +351,29 @@ mod tests {
                 &ComputeResources::default(),
             )
             .unwrap();
-        let decoded_regions = ArraySubset::new_with_ranges(&[0..2, 1..2, 0..1])
-            .iter_contiguous_byte_ranges(bytemuck::must_cast_slice(&shape), data_type_size)
-            .unwrap()
-            .map(ByteRange::new);
+        let decoded_region = ArraySubset::new_with_ranges(&[0..2, 1..2, 0..1]);
         let input_handle = Arc::new(encoded);
-        let partial_decoder = codec
-            .async_partial_decoder(
-                input_handle,
-                &bytes_representation,
-                &CodecOptions::default(),
-                &Resources::default(),
-            )
-            .await
-            .unwrap();
+        let partial_decoder = crate::array::codec::test_helpers::b2b_async_partial_decoder(
+            codec,
+            data_type,
+            Some(crate::array::FillValue::from(0u16)),
+            input_handle,
+            &shape,
+            &CodecOptions::default(),
+            &Resources::default(),
+        )
+        .await
+        .unwrap();
         let decoded = partial_decoder
-            .partial_decode_many(
-                Box::new(decoded_regions),
+            .partial_decode(
+                &decoded_region,
                 &CodecOptions::default(),
                 &Resources::default(),
             )
             .await
             .unwrap()
-            .unwrap()
-            .concat();
+            .into_fixed()
+            .unwrap();
 
         let decoded: Vec<u16> = decoded
             .as_chunks::<2>()

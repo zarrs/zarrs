@@ -538,6 +538,7 @@ mod tests {
     use std::mem::MaybeUninit;
     use std::num::NonZeroU64;
     use std::sync::Arc;
+    use zarrs_codec::ArrayToBytesCodecDecodeIntoExt as _;
 
     use num::Integer;
     use zarrs_data_type::FillValue;
@@ -1001,7 +1002,8 @@ mod tests {
                 assert_eq!(decoded, expected, "{data_type:?} {layout:?}");
 
                 // Partial decoding
-                let partial_decoder = codec.partial_decoder(
+                let partial_decoder = crate::array::codec::test_helpers::bound_a2b_partial_decoder(
+                    codec,
                     Arc::new(encoded),
                     &chunk_shape,
                     &options,
@@ -1045,9 +1047,9 @@ mod tests {
         ] {
             let options = CodecMetadataOptions::default();
             assert_eq!(codec.name_v3().as_deref(), Some("packbits"));
-            assert!(codec.configuration_v3(&options).is_some());
+            assert!(codec.configuration_v3(&options)?.is_some());
             assert!(codec.name_v2().is_none());
-            assert!(codec.configuration_v2(&options).is_none());
+            assert!(codec.configuration_v2(&options)?.is_none());
             codec.with_context(
                 data_type::float32(),
                 Some(FillValue::from(0.0f32)),
@@ -1105,14 +1107,14 @@ mod tests {
             // Partial decoding
             let decoded_region = ArraySubset::new_with_ranges(&[1..4, 1..4]);
             let input_handle = Arc::new(encoded);
-            let partial_decoder = codec
-                .partial_decoder(
-                    input_handle.clone(),
-                    &chunk_shape,
-                    &CodecOptions::default(),
-                    &Resources::default(),
-                )
-                .unwrap();
+            let partial_decoder = crate::array::codec::test_helpers::bound_a2b_partial_decoder(
+                codec,
+                input_handle.clone(),
+                &chunk_shape,
+                &CodecOptions::default(),
+                &Resources::default(),
+            )
+            .unwrap();
             assert_eq!(partial_decoder.size_held(), input_handle.size_held()); // packbits partial decoder does not hold bytes
             let decoded_partial_chunk = partial_decoder
                 .partial_decode(
@@ -1316,7 +1318,8 @@ mod tests {
             assert_eq!(bytes, decoded);
 
             // Partial decoding must skip the padding byte, including across separate rows.
-            let partial_decoder = codec.partial_decoder(
+            let partial_decoder = crate::array::codec::test_helpers::bound_a2b_partial_decoder(
+                codec,
                 Arc::new(encoded),
                 &chunk_shape,
                 &CodecOptions::default(),
@@ -1464,24 +1467,22 @@ mod tests {
                 )?
             );
             assert_eq!(
-                converted
-                    .clone()
-                    .partial_decoder(
-                        Arc::new(encoded.clone()),
-                        &chunk_shape,
-                        &options,
-                        &Resources::default()
-                    )?
-                    .partial_decode(&subset, &options, &Resources::default())?,
-                codec
-                    .clone()
-                    .partial_decoder(
-                        Arc::new(encoded.clone()),
-                        &chunk_shape,
-                        &options,
-                        &Resources::default()
-                    )?
-                    .partial_decode(&subset, &options, &Resources::default())?
+                crate::array::codec::test_helpers::bound_a2b_partial_decoder(
+                    converted.clone(),
+                    Arc::new(encoded.clone()),
+                    &chunk_shape,
+                    &options,
+                    &Resources::default(),
+                )?
+                .partial_decode(&subset, &options, &Resources::default())?,
+                crate::array::codec::test_helpers::bound_a2b_partial_decoder(
+                    codec.clone(),
+                    Arc::new(encoded.clone()),
+                    &chunk_shape,
+                    &options,
+                    &Resources::default(),
+                )?
+                .partial_decode(&subset, &options, &Resources::default())?
             );
         }
         Ok(())
@@ -1525,16 +1526,15 @@ mod tests {
                     )?
                     .into_static();
                 let partial_decode = |encoded: &CowBytes<'static>| {
-                    codec
-                        .clone()
-                        .partial_decoder(
-                            Arc::new(encoded.clone()),
-                            &chunk_shape,
-                            &options,
-                            &Resources::default(),
-                        )?
-                        .partial_decode(&subset, &options, &Resources::default())
-                        .map(ArrayBytes::into_owned)
+                    crate::array::codec::test_helpers::bound_a2b_partial_decoder(
+                        codec.clone(),
+                        Arc::new(encoded.clone()),
+                        &chunk_shape,
+                        &options,
+                        &Resources::default(),
+                    )?
+                    .partial_decode(&subset, &options, &Resources::default())
+                    .map(ArrayBytes::into_owned)
                 };
                 codec.decode(
                     encoded.clone(),
@@ -1585,7 +1585,8 @@ mod tests {
                 }
 
                 // Short byte ranges are not unpacked as zeros
-                let partial_decoder = codec.clone().partial_decoder(
+                let partial_decoder = crate::array::codec::test_helpers::bound_a2b_partial_decoder(
+                    codec.clone(),
                     Arc::new(TruncatingPartialDecoder(encoded.clone())),
                     &chunk_shape,
                     &options,
@@ -1634,8 +1635,9 @@ mod tests {
             let decoded = f32::from_array_bytes(&data_type, decoded)?;
             assert_eq!(decoded, elements);
 
-            let partial_decoder = codec
-                .async_partial_decoder(
+            let partial_decoder =
+                crate::array::codec::test_helpers::bound_a2b_async_partial_decoder(
+                    codec,
                     Arc::new(encoded),
                     &chunk_shape,
                     &options,
@@ -1705,12 +1707,14 @@ mod tests {
                     assert_eq!(elements, i16::from_array_bytes(&data_type, decoded)?);
 
                     // Partial decoding
-                    let partial_decoder = codec.partial_decoder(
-                        Arc::new(encoded),
-                        &chunk_shape,
-                        &CodecOptions::default(),
-                        &Resources::default(),
-                    )?;
+                    let partial_decoder =
+                        crate::array::codec::test_helpers::bound_a2b_partial_decoder(
+                            codec,
+                            Arc::new(encoded),
+                            &chunk_shape,
+                            &CodecOptions::default(),
+                            &Resources::default(),
+                        )?;
                     let decoded_partial_chunk = partial_decoder.partial_decode(
                         &ArraySubset::new_with_ranges(&[2..5, 1..4]),
                         &CodecOptions::default(),
@@ -1854,6 +1858,7 @@ mod tests {
                 }
                 let mut expected = vec![0xa5; len * size];
                 zarrs_codec::decode_into_array_bytes_target(
+                    codec.data_type(),
                     &decoded,
                     &mut target(&mut expected, size, offset, &shape, &strides),
                 )?;
@@ -1918,7 +1923,8 @@ mod tests {
         assert_eq!(elements, i8::from_array_bytes(&data_type, decoded)?);
 
         // Partial decoding
-        let partial_decoder = codec.partial_decoder(
+        let partial_decoder = crate::array::codec::test_helpers::bound_a2b_partial_decoder(
+            codec,
             Arc::new(encoded),
             &chunk_shape,
             &CodecOptions::default(),
@@ -1972,7 +1978,8 @@ mod tests {
             assert_eq!(elements, i16::from_array_bytes(&data_type, decoded)?);
 
             // Partial decoding
-            let partial_decoder = codec.partial_decoder(
+            let partial_decoder = crate::array::codec::test_helpers::bound_a2b_partial_decoder(
+                codec,
                 Arc::new(encoded),
                 &chunk_shape,
                 &CodecOptions::default(),
@@ -2118,7 +2125,8 @@ mod tests {
             assert_eq!(elements, i8::from_array_bytes(&data_type, decoded)?);
 
             // Partial decoding
-            let partial_decoder = codec.partial_decoder(
+            let partial_decoder = crate::array::codec::test_helpers::bound_a2b_partial_decoder(
+                codec,
                 Arc::new(encoded),
                 &chunk_shape,
                 &CodecOptions::default(),
@@ -2178,7 +2186,8 @@ mod tests {
             assert_eq!(elements, i8::from_array_bytes(&data_type, decoded)?);
 
             // Partial decoding
-            let partial_decoder = codec.partial_decoder(
+            let partial_decoder = crate::array::codec::test_helpers::bound_a2b_partial_decoder(
+                codec,
                 Arc::new(encoded),
                 &chunk_shape,
                 &CodecOptions::default(),

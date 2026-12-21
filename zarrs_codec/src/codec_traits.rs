@@ -4,7 +4,7 @@ use zarrs_metadata::v3::MetadataV3;
 use zarrs_plugin::{ExtensionName, MaybeSend, MaybeSync, ZarrVersion};
 
 use crate::{
-    Codec, CodecCreateError, CodecMetadataOptions, PartialDecoderCapability,
+    Codec, CodecCreateError, CodecMetadataOptions, CodecOptions, PartialDecoderCapability,
     PartialEncoderCapability,
 };
 
@@ -49,25 +49,41 @@ pub trait CodecTraitsV3 {
 pub trait CodecTraits: ExtensionName + MaybeSend + MaybeSync {
     /// Create the codec configuration.
     ///
-    /// A hidden codec (e.g. a cache) will return [`None`], since it will not have any associated metadata.
+    /// Returns `Ok(None)` when the codec has no configuration for this version or these options.
+    /// A [`CodecChain`](crate::CodecChain) omits these codecs from its metadata.
+    ///
+    /// # Errors
+    /// Returns a [`CodecCreateError`] if the configuration cannot be created.
     fn configuration(
         &self,
         version: ZarrVersion,
         options: &CodecMetadataOptions,
-    ) -> Option<Configuration>;
+    ) -> Result<Option<Configuration>, CodecCreateError>;
 
     /// Create the Zarr V3 codec configuration.
-    fn configuration_v3(&self, options: &CodecMetadataOptions) -> Option<Configuration> {
+    ///
+    /// # Errors
+    /// Returns a [`CodecCreateError`] if the configuration cannot be created.
+    fn configuration_v3(
+        &self,
+        options: &CodecMetadataOptions,
+    ) -> Result<Option<Configuration>, CodecCreateError> {
         self.configuration(ZarrVersion::V3, options)
     }
 
     /// Create the Zarr V2 codec configuration.
-    fn configuration_v2(&self, options: &CodecMetadataOptions) -> Option<Configuration> {
+    ///
+    /// # Errors
+    /// Returns a [`CodecCreateError`] if the configuration cannot be created.
+    fn configuration_v2(
+        &self,
+        options: &CodecMetadataOptions,
+    ) -> Result<Option<Configuration>, CodecCreateError> {
         self.configuration(ZarrVersion::V2, options)
     }
 
     /// Returns the partial decoder capability of this codec.
-    fn partial_decoder_capability(&self) -> PartialDecoderCapability;
+    fn partial_decoder_capability(&self, options: &CodecOptions) -> PartialDecoderCapability;
 
     /// Returns the partial encoder capability of this codec.
     fn partial_encoder_capability(&self) -> PartialEncoderCapability;

@@ -11,15 +11,15 @@ pub use blosc_codec_impl::BloscCodec;
 use std::mem::MaybeUninit;
 
 use zarrs_codec::{
-    BytesRepresentation, BytesToBytesCodecDecodeInto, CodecError, CodecOptions, ComputeResources,
-    CowBytes, InvalidBytesLengthError,
+    BytesRepresentation, BytesToBytesCodecDirectDecodeTraits, CodecError, CodecOptions,
+    ComputeResources, CowBytes, InvalidBytesLengthError,
 };
 
 use super::blosc_impl::{blosc_decompress_bytes_into, blosc_validate};
 
 // SAFETY: `blosc_decompress_bytes_into` fails unless it initialises exactly `output.len()` bytes.
-unsafe impl BytesToBytesCodecDecodeInto for BloscCodec {
-    fn decode_into(
+unsafe impl BytesToBytesCodecDirectDecodeTraits for BloscCodec {
+    fn decode_into_direct(
         &self,
         encoded_value: CowBytes<'_>,
         _decoded_representation: &BytesRepresentation,

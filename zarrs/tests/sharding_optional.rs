@@ -5,6 +5,8 @@
 use std::fmt::Debug;
 use std::num::NonZeroU64;
 use std::sync::Arc;
+#[cfg(feature = "async")]
+use zarrs_codec::AsyncArrayPartialDecoderDecodeIntoExt as _;
 
 use unsafe_cell_slice::UnsafeCellSlice;
 use zarrs::array::codec::ShardingCodecBuilder;
@@ -13,8 +15,9 @@ use zarrs::array::{
 };
 use zarrs::storage::store::MemoryStore;
 use zarrs_codec::{
-    ArrayBytes, ArrayBytesFixedDisjointView, ArrayBytesMask, ArrayBytesTarget, CodecOptions,
-    CodecSpecificOptions, Resources, UnboundArrayToBytesCodecTraits,
+    ArrayBytes, ArrayBytesFixedDisjointView, ArrayBytesMask, ArrayBytesTarget,
+    ArrayToBytesCodecTraits, CodecOptions, CodecSpecificOptions, Resources,
+    SyncArrayPartialDecoderDecodeIntoExt as _,
 };
 
 const SHAPE: [u64; 2] = [8, 6];
@@ -40,20 +43,21 @@ fn optional_innermost(data_type: &DataType) -> (&DataType, usize) {
     (data_type, depth)
 }
 
-/// Decode `$subset` of fixed length (optional) `$data_type` data with `$decode_into` into a new target.
+/// Decode fixed length (optional) `$data_type` data of `$shape` with `$decode_into` into a new target.
 macro_rules! decode_into_new {
-    ($data_type:expr, $subset:expr, |$target:ident| $decode_into:expr) => {{
+    ($data_type:expr, $shape:expr, |$target:ident| $decode_into:expr) => {{
         let (inner_data_type, depth) = optional_innermost($data_type);
         let data_type_size = inner_data_type
             .as_fixed()
             .expect("expected fixed data type")
             .size();
-        let shape = $subset.shape().to_vec();
-        let num_elements = usize::try_from($subset.num_elements())?;
+        let shape: Vec<u64> = $shape;
+        let num_elements = usize::try_from(shape.iter().product::<u64>())?;
         let mut data = vec![0u8; num_elements * data_type_size];
         let mut masks = vec![vec![0u8; num_elements]; depth];
         {
             let subset = ArraySubset::new_with_shape(shape.clone());
+            // SAFETY: the data buffer is accessed only through this view during decoding.
             let data_view = unsafe {
                 ArrayBytesFixedDisjointView::new(
                     UnsafeCellSlice::new(&mut data),
@@ -64,13 +68,16 @@ macro_rules! decode_into_new {
             };
             let mask_views = masks
                 .iter_mut()
-                .map(|mask| unsafe {
-                    ArrayBytesFixedDisjointView::new(
-                        UnsafeCellSlice::new(mask),
-                        1,
-                        &shape,
-                        subset.clone(),
-                    )
+                .map(|mask| {
+                    // SAFETY: masks are distinct from the data and each other.
+                    unsafe {
+                        ArrayBytesFixedDisjointView::new(
+                            UnsafeCellSlice::new(mask),
+                            1,
+                            &shape,
+                            subset.clone(),
+                        )
+                    }
                 })
                 .collect::<Result<Vec<_>, _>>()?;
             let mut $target = ArrayBytesTarget::from(data_view)
@@ -128,13 +135,17 @@ async fn sharding_optional_codec<T: ElementOwned + Clone + PartialEq + Debug>(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let shard_shape = SHARD_SHAPE.map(|size| NonZeroU64::new(size).unwrap());
     let shard_elements = &elements[..usize::try_from(SHARD_SHAPE.iter().product::<u64>())?];
-    let codec = ShardingCodecBuilder::new(
-        SUBCHUNK_SHAPE
-            .map(|size| NonZeroU64::new(size).unwrap())
-            .to_vec(),
-        &data_type,
+    let codec = zarrs::array::codec::CodecChain::new(
+        vec![],
+        ShardingCodecBuilder::new(
+            SUBCHUNK_SHAPE
+                .map(|size| NonZeroU64::new(size).unwrap())
+                .to_vec(),
+            &data_type,
+        )
+        .build_arc(),
+        vec![],
     )
-    .build_arc()
     .with_context(
         data_type.clone(),
         Some(FillValue::new_optional_null()),
@@ -160,11 +171,24 @@ async fn sharding_optional_codec<T: ElementOwned + Clone + PartialEq + Debug>(
     assert_eq!(T::from_array_bytes(&data_type, decoded)?, shard_elements);
 
     // Partial decode with a generic indexer
+    let select_indexer = |indexer: &[Vec<u64>]| {
+        select(
+            shard_elements,
+            &indexer.iter().map(|i| [i[0], i[1]]).collect::<Vec<_>>(),
+        )
+    };
     let indexer = vec![vec![0, 0], vec![3, 5], vec![2, 3], vec![0, 1], vec![3, 0]];
-    let expected = select(
-        shard_elements,
-        &indexer.iter().map(|i| [i[0], i[1]]).collect::<Vec<_>>(),
-    );
+    let expected = select_indexer(&indexer);
+    // Generic indexers spanning multiple subchunks or one subchunk (missing in some tests)
+    let indexers = [
+        {
+            let mut repeated = indexer.clone();
+            repeated.push(vec![0, 0]);
+            repeated
+        },
+        vec![vec![2, 2], vec![3, 3], vec![2, 3]],
+        vec![vec![1, 1], vec![0, 0]],
+    ];
     let partial_decoder = codec.clone().partial_decoder(
         Arc::new(encoded.clone()),
         &shard_shape,
@@ -186,9 +210,29 @@ async fn sharding_optional_codec<T: ElementOwned + Clone + PartialEq + Debug>(
     let decoded = partial_decoder.partial_decode(&subset, &options, &Resources::default())?;
     assert_eq!(T::from_array_bytes(&data_type, decoded)?, expected_subset);
     if fixed {
-        let decoded = decode_into_new!(&data_type, subset, |target| partial_decoder
-            .partial_decode_into(&subset, &mut target, &options, &Resources::default()));
+        let decoded = decode_into_new!(&data_type, subset.shape().to_vec(), |target| {
+            partial_decoder.partial_decode_into(
+                &subset,
+                &mut target,
+                &options,
+                &Resources::default(),
+            )
+        });
         assert_eq!(T::from_array_bytes(&data_type, decoded)?, expected_subset);
+        for indexer in &indexers {
+            let decoded = decode_into_new!(&data_type, vec![indexer.len() as u64], |target| {
+                partial_decoder.partial_decode_into(
+                    indexer,
+                    &mut target,
+                    &options,
+                    &Resources::default(),
+                )
+            });
+            assert_eq!(
+                T::from_array_bytes(&data_type, decoded)?,
+                select_indexer(indexer)
+            );
+        }
     }
 
     #[cfg(feature = "async")]
@@ -211,10 +255,23 @@ async fn sharding_optional_codec<T: ElementOwned + Clone + PartialEq + Debug>(
             .await?;
         assert_eq!(T::from_array_bytes(&data_type, decoded)?, expected_subset);
         if fixed {
-            let decoded = decode_into_new!(&data_type, subset, |target| partial_decoder
-                .partial_decode_into(&subset, &mut target, &options, &Resources::default())
-                .await);
+            let decoded = decode_into_new!(&data_type, subset.shape().to_vec(), |target| {
+                partial_decoder
+                    .partial_decode_into(&subset, &mut target, &options, &Resources::default())
+                    .await
+            });
             assert_eq!(T::from_array_bytes(&data_type, decoded)?, expected_subset);
+            for indexer in &indexers {
+                let decoded = decode_into_new!(&data_type, vec![indexer.len() as u64], |target| {
+                    partial_decoder
+                        .partial_decode_into(indexer, &mut target, &options, &Resources::default())
+                        .await
+                });
+                assert_eq!(
+                    T::from_array_bytes(&data_type, decoded)?,
+                    select_indexer(indexer)
+                );
+            }
         }
     }
     Ok(())

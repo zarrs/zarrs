@@ -1,6 +1,9 @@
 use inherent::inherent;
 use zarrs_codec::ArrayToBytesCodecTraits;
 
+use crate::array::ChunkGridExt;
+use crate::array::chunk_grid::chunk_grid_metadata;
+
 use super::{
     Arc, Array, ArrayCreateError, ArrayMetadata, ArrayMetadataOptions, ArrayMutOps, ArrayShape,
     ChunkGrid, CodecCreateError, CodecOptions, CodecSpecificOptions, DimensionName, ElementOrder,
@@ -72,14 +75,16 @@ impl<TStorage: ?Sized> ArrayMutOps for Array<TStorage> {
             ));
         }
 
-        self.chunk_grid = ChunkGrid::from_metadata(&self.chunk_grid.metadata(), &array_shape)
-            .map_err(ArrayCreateError::ChunkGridCreateError)?;
-        self.subchunk_grids = self
+        let chunk_grid_metadata = chunk_grid_metadata(self.chunk_grid.as_ref())?;
+        let chunk_grid = ChunkGrid::from_metadata(&chunk_grid_metadata, &array_shape)?;
+        let subchunk_grids = self
             .codecs_bound
             .as_subchunking()
-            .map(|codec| codec.decoded_subchunk_grids((&self.chunk_grid).into()))
+            .map(|codec| codec.decoded_subchunk_grids((&chunk_grid).into()))
             .transpose()?
             .unwrap_or_default();
+        self.chunk_grid = chunk_grid;
+        self.subchunk_grids = subchunk_grids;
         match Arc::make_mut(&mut self.metadata) {
             ArrayMetadata::V3(metadata) => {
                 metadata.shape = array_shape;

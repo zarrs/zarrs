@@ -1,5 +1,5 @@
 use std::sync::{Arc, Mutex};
-use zarrs_codec::CowBytes;
+use zarrs_codec::{CowBytes, SyncArrayPartialDecoderDecodeIntoExt as _};
 
 #[cfg(feature = "async")]
 use super::SyncPartialDecoderAsAsync;
@@ -8,17 +8,16 @@ use super::{
     validate_partial_chunk_indexer, validate_target_num_elements,
 };
 #[cfg(feature = "async")]
-use crate::array::cache::{AsyncCachedArray, AsyncChunkCacheTraits, SealedAsync};
-use crate::array::cache::{
-    CachedArrayMeta, ChunkCacheType, ChunkCacheTypeEncoded, SealedSync, SyncCachedArray,
-    SyncChunkCacheTraits,
-};
+use crate::array::cache::SealedAsync;
+#[ambisync::ambisync]
+use crate::array::cache::{AsyncCachedArray, AsyncChunkCacheTraits};
+use crate::array::cache::{CachedArrayMeta, ChunkCacheType, ChunkCacheTypeEncoded, SealedSync};
 use crate::array::{
     ArrayBytes, ArrayError, ChunkShape, ChunkShapeTraits, CodecOptions, Indexer, Resources,
 };
-#[cfg(feature = "async")]
+#[ambisync::ambisync]
 use zarrs_codec::AsyncArrayPartialDecoderTraits;
-use zarrs_codec::{ArrayBytesTarget, ArrayToBytesCodecTraits, SyncArrayPartialDecoderTraits};
+use zarrs_codec::{ArrayBytesTarget, ArrayToBytesCodecDecodeIntoExt as _, ArrayToBytesCodecTraits};
 
 impl ChunkCacheType for ChunkCacheTypeEncoded {
     fn size(&self) -> usize {
@@ -141,7 +140,8 @@ fn partial_decode_encoded_into(
     if encoded.is_none() {
         return copy_array_fill_value_into(array, output_target);
     }
-    partial_decoder_over_encoded(array, encoded, chunk_shape, options, resources)?
+    let decoder = partial_decoder_over_encoded(array, encoded, chunk_shape, options, resources)?;
+    decoder
         .partial_decode_into(indexer, output_target, options, resources)
         .map_err(ArrayError::from)
 }
@@ -188,10 +188,11 @@ impl SealedSync for ChunkCacheTypeEncoded {
     where
         C: SyncChunkCacheTraits<Value = Self> + ?Sized,
     {
-        Self::partial_decoder(cache, array, chunk_indices, options, resources)?
-            .partial_decode(indexer, options, resources)
-            .map(|bytes| bytes.into_owned().into())
-            .map_err(ArrayError::from)
+        let bytes = Self::partial_decoder(cache, array, chunk_indices, options, resources)?
+            .partial_decode(indexer, options, resources)?
+            .into_owned();
+        bytes.validate(indexer.len(), array.data_type())?;
+        Ok(Arc::new(bytes))
     }
 
     fn retrieve_chunk_into<C>(
@@ -327,11 +328,12 @@ impl SealedAsync for ChunkCacheTypeEncoded {
     where
         C: AsyncChunkCacheTraits<Value = Self> + ?Sized,
     {
-        async_partial_decoder_sync(cache, array, chunk_indices, options, resources)
+        let bytes = async_partial_decoder_sync(cache, array, chunk_indices, options, resources)
             .await?
-            .partial_decode(indexer, options, resources)
-            .map(|bytes| bytes.into_owned().into())
-            .map_err(ArrayError::from)
+            .partial_decode(indexer, options, resources)?
+            .into_owned();
+        bytes.validate(indexer.len(), array.data_type())?;
+        Ok(Arc::new(bytes))
     }
 
     async fn async_retrieve_chunk_into<C>(

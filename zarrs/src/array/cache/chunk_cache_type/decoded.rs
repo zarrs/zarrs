@@ -6,20 +6,19 @@ use super::{
 };
 use crate::array::array_ops::fill_value_bytes;
 #[cfg(feature = "async")]
-use crate::array::cache::{AsyncCachedArray, AsyncChunkCacheTraits, SealedAsync};
-use crate::array::cache::{
-    CachedArrayMeta, ChunkCacheType, ChunkCacheTypeDecoded, SealedSync, SyncCachedArray,
-    SyncChunkCacheTraits,
-};
+use crate::array::cache::SealedAsync;
+#[ambisync::ambisync]
+use crate::array::cache::{AsyncCachedArray, AsyncChunkCacheTraits};
+use crate::array::cache::{CachedArrayMeta, ChunkCacheType, ChunkCacheTypeDecoded, SealedSync};
 use crate::array::{
     ArrayBytes, ArrayError, ChunkShape, ChunkShapeTraits, CodecOptions, DataType, FillValue,
     Indexer, Resources,
 };
-#[cfg(feature = "async")]
+#[ambisync::ambisync]
 use zarrs_codec::AsyncArrayPartialDecoderTraits;
 use zarrs_codec::{
-    ArrayBytesTarget, ArrayPartialDecoderNoSubchunkingTraits, CodecError,
-    SyncArrayPartialDecoderTraits, copy_fill_value_into, decode_into_array_bytes_target,
+    ArrayBytesTarget, ArrayPartialDecoderNoSubchunkingTraits, CodecError, copy_fill_value_into,
+    decode_into_array_bytes_target,
 };
 use zarrs_storage::StorageError;
 
@@ -68,7 +67,22 @@ impl SyncArrayPartialDecoderTraits for CachedArrayBytesPartialDecoder {
         }
     }
 
-    fn partial_decode_into(
+    fn as_direct_decoder(
+        &self,
+    ) -> Option<&dyn zarrs_codec::SyncArrayPartialDecoderDirectDecodeTraits> {
+        Some(self)
+    }
+
+    fn supports_partial_decode(&self) -> bool {
+        true
+    }
+}
+
+// SAFETY: The cache copies the complete selection or fill; delegated reads use checked decoder dispatch.
+unsafe impl zarrs_codec::SyncArrayPartialDecoderDirectDecodeTraits
+    for CachedArrayBytesPartialDecoder
+{
+    fn partial_decode_into_direct(
         &self,
         indexer: &dyn Indexer,
         output_target: &mut ArrayBytesTarget<'_>,
@@ -86,10 +100,6 @@ impl SyncArrayPartialDecoderTraits for CachedArrayBytesPartialDecoder {
             indexer,
             output_target,
         )
-    }
-
-    fn supports_partial_decode(&self) -> bool {
-        true
     }
 }
 
@@ -117,24 +127,37 @@ impl AsyncArrayPartialDecoderTraits for CachedArrayBytesPartialDecoder {
         SyncArrayPartialDecoderTraits::partial_decode(self, indexer, options, resources)
     }
 
-    async fn partial_decode_into(
+    fn as_direct_decoder(
+        &self,
+    ) -> Option<&dyn zarrs_codec::AsyncArrayPartialDecoderDirectDecodeTraits> {
+        Some(self)
+    }
+
+    fn supports_partial_decode(&self) -> bool {
+        true
+    }
+}
+
+// SAFETY: The cache copies the complete selection or fill; delegated reads use checked decoder dispatch.
+#[cfg(feature = "async")]
+#[maybe_send_sync::async_trait]
+unsafe impl zarrs_codec::AsyncArrayPartialDecoderDirectDecodeTraits
+    for CachedArrayBytesPartialDecoder
+{
+    async fn partial_decode_into_direct(
         &self,
         indexer: &dyn Indexer,
         output_target: &mut ArrayBytesTarget<'_>,
         options: &CodecOptions,
         resources: &Resources,
     ) -> Result<(), CodecError> {
-        SyncArrayPartialDecoderTraits::partial_decode_into(
+        zarrs_codec::SyncArrayPartialDecoderDirectDecodeTraits::partial_decode_into_direct(
             self,
             indexer,
             output_target,
             options,
             resources,
         )
-    }
-
-    fn supports_partial_decode(&self) -> bool {
-        true
     }
 }
 
@@ -193,7 +216,8 @@ fn cached_chunk_into(
     output_target: &mut ArrayBytesTarget<'_>,
 ) -> Result<(), ArrayError> {
     if let Some(chunk) = chunk {
-        decode_into_array_bytes_target(chunk, output_target).map_err(ArrayError::CodecError)
+        decode_into_array_bytes_target(array.data_type(), chunk, output_target)
+            .map_err(ArrayError::CodecError)
     } else {
         copy_array_fill_value_into(array, output_target)
     }
@@ -214,14 +238,14 @@ fn decoded_chunk_subset_into(
         return copy_fill_value_into(data_type, fill_value, output_target);
     };
     if indexer.covers_array(chunk_shape) {
-        decode_into_array_bytes_target(chunk, output_target)
+        decode_into_array_bytes_target(data_type, chunk, output_target)
     } else if let Some(subset) = indexer.as_array_subset() {
         // Copy the runs of the subset directly, without extracting them into a new buffer
         let runs = subset.contiguous_linearised_indices(chunk_shape)?;
         chunk.extract_runs_into(&runs, output_target)
     } else {
         let subset = chunk.extract_array_subset(indexer, chunk_shape, data_type)?;
-        decode_into_array_bytes_target(&subset, output_target)
+        decode_into_array_bytes_target(data_type, &subset, output_target)
     }
 }
 

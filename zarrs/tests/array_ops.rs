@@ -19,7 +19,7 @@ use zarrs::array::{
     ArrayMetadataOptions, ArrayOps, ArraySubset, ChunkGridDecodedRef, CodecOptions,
     SyncArrayReadOps, SyncArrayUpdateOps, SyncArrayWriteOps, data_type,
 };
-use zarrs::config::MetadataEraseVersion;
+use zarrs::config::{MetadataEraseVersion, ValidateChecksums};
 use zarrs::storage::storage_adapter::performance_metrics::PerformanceMetricsStorageAdapter;
 use zarrs::storage::store::MemoryStore;
 use zarrs::storage::{StorageHandle, SyncReadableStorageTraits};
@@ -1326,7 +1326,9 @@ fn array_cached_with_codec_options_preserves_cache() -> TestResult {
     let reads_after_miss = store.reads();
     assert!(reads_after_miss > 0);
 
-    let tuned = cached.with_codec_options(CodecOptions::default().with_validate_checksums(false));
+    let tuned = cached.with_codec_options(
+        CodecOptions::default().with_validate_checksums(ValidateChecksums::Never),
+    );
     assert_eq!(
         tuned.retrieve_chunk::<Vec<u8>>(&[0, 0], &Resources::default())?,
         expected

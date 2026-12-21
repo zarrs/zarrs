@@ -1,14 +1,18 @@
 use std::any::Any;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
+use zarrs_byte_range::{ByteRange, extract_byte_ranges};
 use zarrs_plugin::{MaybeSend, MaybeSync};
-use zarrs_storage::byte_range::{ByteRange, ByteRangeIterator, extract_byte_ranges};
+use zarrs_storage::byte_range::ByteRangeIterator;
 use zarrs_storage::{
     OffsetBytesIterator, StorageError, StoreKey, SyncReadableStorageTraits,
     SyncReadableWritableStorageTraits,
 };
 
 use crate::{CodecError, CodecOptions, CowBytes, Resources};
+
+/// A shared synchronous partial bytes decoder.
+pub type SyncBytesPartialDecoder = Arc<dyn SyncBytesPartialDecoderTraits>;
 
 /// Partial bytes decoder traits.
 pub trait SyncBytesPartialDecoderTraits: Any + MaybeSend + MaybeSync {
@@ -73,6 +77,9 @@ pub trait SyncBytesPartialDecoderTraits: Any + MaybeSend + MaybeSync {
     /// If this returns `false`, partial decoding will fall back to a full decode operation.
     fn supports_partial_decode(&self) -> bool;
 }
+
+/// A shared synchronous partial bytes encoder.
+pub type SyncBytesPartialEncoder = Arc<dyn SyncBytesPartialEncoderTraits>;
 
 /// Partial bytes encoder traits.
 pub trait SyncBytesPartialEncoderTraits:

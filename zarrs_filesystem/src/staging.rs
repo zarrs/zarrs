@@ -1,0 +1,129 @@
+//! Atomic staging files for [`SyncFilesystemStore`](crate::SyncFilesystemStore).
+
+use std::fs::{File, OpenOptions};
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use zarrs_storage::{StorageError, StoreKey};
+
+use crate::{StoreInner, SyncFilesystemStore};
+
+/// The suffix of the temporary staging file used by atomic writes.
+const STAGING_SUFFIX: &str = ".zarrs.tmp";
+
+/// Process-local monotonic counter to keep sibling staging filenames unique across concurrent writes.
+static STAGING_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// The longest prefix of the key's file name kept in a staging file name, so that
+/// `.<prefix>.<pid>.<counter>.zarrs.tmp` fits in a 255-byte file name (pid ≤ 10 digits,
+/// counter ≤ 20 digits).
+/// The pid and counter keep the name unique.
+const MAX_STAGING_NAME_PREFIX: usize = 200;
+
+/// A unique sibling temporary file `.<name>.<pid>.<counter>.zarrs.tmp` that atomically replaces
+/// the destination on [`commit`](Self::commit), and is unlinked on drop.
+pub(crate) struct StagingFile<'a> {
+    // Declared before `path`, so the file is closed before it is unlinked on drop.
+    file: File,
+    path: StagingPath,
+    key_path: PathBuf,
+    store: &'a StoreInner,
+    key: &'a StoreKey,
+}
+
+/// The path of a staging file, unlinked on drop unless disarmed.
+struct StagingPath {
+    path: PathBuf,
+    armed: bool,
+}
+
+impl StagingPath {
+    /// Keep the file at the path, e.g. after it is renamed away.
+    fn disarm(mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for StagingPath {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
+impl<'a> StagingFile<'a> {
+    /// Create a unique sibling staging file for `key` with the provided `open_options`.
+    pub(crate) fn create(
+        store: &'a SyncFilesystemStore,
+        key: &'a StoreKey,
+        open_options: &mut OpenOptions,
+    ) -> Result<Self, StorageError> {
+        if key == &StoreKey::root() {
+            return Err(StorageError::Other(
+                "atomic writes do not support the root store key".to_string(),
+            ));
+        }
+        let key_path = store.key_to_fspath(key);
+        let (Some(parent), Some(name)) = (key_path.parent(), key_path.file_name()) else {
+            return Err(StorageError::Other(format!(
+                "the key {key} has no file name for a staged write"
+            )));
+        };
+        let name = name.to_string_lossy();
+        let name = &name[..name.floor_char_boundary(MAX_STAGING_NAME_PREFIX)];
+        store.inner.flush.create_parent_dirs(&key_path)?;
+        let pid = std::process::id();
+        loop {
+            let counter = STAGING_COUNTER.fetch_add(1, Ordering::Relaxed);
+            let path = parent.join(format!(".{name}.{pid}.{counter}{STAGING_SUFFIX}"));
+            match open_options.write(true).create_new(true).open(&path) {
+                Ok(file) => {
+                    return Ok(Self {
+                        file,
+                        path: StagingPath { path, armed: true },
+                        key_path,
+                        store: &store.inner,
+                        key,
+                    });
+                }
+                Err(err) if err.kind() == ErrorKind::AlreadyExists => {}
+                Err(err) => return Err(err.into()),
+            }
+        }
+    }
+
+    /// The path of the destination file.
+    pub(crate) fn key_path(&self) -> &Path {
+        &self.key_path
+    }
+
+    /// Mutable access to the open staging file.
+    pub(crate) fn file_mut(&mut self) -> &mut File {
+        &mut self.file
+    }
+
+    /// Synchronise as configured, atomically rename into place, invalidate any cached handle, and
+    /// synchronise the directory if [`WriteSync::Full`](crate::WriteSync::Full).
+    ///
+    /// On failure, the staging file is unlinked.
+    pub(crate) fn commit(self) -> Result<(), StorageError> {
+        let Self {
+            file,
+            path,
+            key_path,
+            store,
+            key,
+        } = self;
+        let synced = store.flush.sync_data(&file);
+        drop(file);
+        synced?;
+        std::fs::rename(&path.path, &key_path)?;
+        path.disarm();
+        // Evict after the rename: a handle cached before it would keep serving the old file.
+        store.invalidate_handle(key);
+        store.flush.file_written(&key_path)?;
+        Ok(())
+    }
+}

@@ -2,6 +2,7 @@
 
 use std::error::Error;
 use std::path::Path;
+use std::sync::Arc;
 
 use zarrs::array::ChunkKeyEncoding;
 use zarrs::array::chunk_key_encoding::{DefaultChunkKeyEncoding, V2ChunkKeyEncoding};
@@ -70,7 +71,7 @@ fn filesystem_chunk_round_trip_impl(
 #[cfg_attr(miri, ignore)]
 fn chunk_round_trip_filesystem_key_encoding_default_slash() -> Result<(), Box<dyn Error>> {
     let path = tempfile::TempDir::new()?;
-    let chunk_key_encoding = DefaultChunkKeyEncoding::default().into();
+    let chunk_key_encoding: ChunkKeyEncoding = Arc::new(DefaultChunkKeyEncoding::default());
     filesystem_chunk_round_trip_impl(path.path(), &chunk_key_encoding)?;
     let mut path_expect = path.path().to_owned();
     path_expect.push("group/array/c/0/0/0");
@@ -82,7 +83,7 @@ fn chunk_round_trip_filesystem_key_encoding_default_slash() -> Result<(), Box<dy
 #[cfg_attr(miri, ignore)]
 fn chunk_round_trip_filesystem_key_encoding_default_dot() -> Result<(), Box<dyn Error>> {
     let path = tempfile::TempDir::new()?;
-    let chunk_key_encoding = DefaultChunkKeyEncoding::new_dot().into();
+    let chunk_key_encoding: ChunkKeyEncoding = Arc::new(DefaultChunkKeyEncoding::new_dot());
     filesystem_chunk_round_trip_impl(path.path(), &chunk_key_encoding)?;
     let mut path_expect = path.path().to_owned();
     path_expect.push("group/array/c.0.0.0");
@@ -94,7 +95,7 @@ fn chunk_round_trip_filesystem_key_encoding_default_dot() -> Result<(), Box<dyn 
 #[cfg_attr(miri, ignore)]
 fn chunk_round_trip_filesystem_key_encoding_v2_dot() -> Result<(), Box<dyn Error>> {
     let path = tempfile::TempDir::new()?;
-    let chunk_key_encoding = V2ChunkKeyEncoding::default().into();
+    let chunk_key_encoding: ChunkKeyEncoding = Arc::new(V2ChunkKeyEncoding::default());
     filesystem_chunk_round_trip_impl(path.path(), &chunk_key_encoding)?;
     let mut path_expect = path.path().to_owned();
     path_expect.push("group/array/0.0.0");
@@ -106,7 +107,7 @@ fn chunk_round_trip_filesystem_key_encoding_v2_dot() -> Result<(), Box<dyn Error
 #[cfg_attr(miri, ignore)]
 fn chunk_round_trip_filesystem_key_encoding_v2_slash() -> Result<(), Box<dyn Error>> {
     let path = tempfile::TempDir::new()?;
-    let chunk_key_encoding = V2ChunkKeyEncoding::new_slash().into();
+    let chunk_key_encoding: ChunkKeyEncoding = Arc::new(V2ChunkKeyEncoding::new_slash());
     filesystem_chunk_round_trip_impl(path.path(), &chunk_key_encoding)?;
     let mut path_expect = path.path().to_owned();
     path_expect.push("group/array/0/0/0");

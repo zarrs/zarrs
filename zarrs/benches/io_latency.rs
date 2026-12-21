@@ -56,13 +56,21 @@ fn label(sharded: bool) -> &'static str {
     if sharded { "sharded" } else { "unsharded" }
 }
 
-/// Subsets read by the benchmarks: the whole array, and a region that straddles all four shards.
-fn read_subsets() -> [(&'static str, ArraySubset); 2] {
+/// Subsets read by the benchmarks.
+///
+/// - `all`: the whole array.
+/// - `straddle`: a region that straddles all four shards, with one whole subchunk in each.
+/// - `interior`: a region inset by half a subchunk from the array edges, so each shard has many whole subchunks (whose reads share requests) and partial subchunks along the array edges.
+fn read_subsets() -> [(&'static str, ArraySubset); 3] {
     [
         ("all", ArraySubset::new_with_shape(SHAPE)),
         (
             "straddle",
             ArraySubset::new_with_ranges(&[200..312, 200..312]),
+        ),
+        (
+            "interior",
+            ArraySubset::new_with_ranges(&[16..496, 16..496]),
         ),
     ]
 }

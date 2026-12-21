@@ -208,7 +208,7 @@ fn check_decoded_local_subchunk_grid(
 ) {
     let decoded_shape = shape(decoded_shape);
     let encoded_shape = codec.encoded_shape(&decoded_shape).unwrap();
-    let encoded_grid = ChunkGrid::new(
+    let encoded_grid: ChunkGrid = Arc::new(
         RegularChunkGrid::new(
             bytemuck::must_cast_slice(&encoded_shape).to_vec(),
             shape(encoded_subchunk_shape),
@@ -284,7 +284,7 @@ fn local_grid_mappings() {
 fn local_grid_rectilinear_negative_and_identity_contracts() {
     use zarrs::array::chunk_grid::{ChunkEdgeLengths, RectilinearChunkGrid};
     use zarrs::array::codec::{CastValueCodec, NumcodecsPackBitsCodec};
-    let grid = ChunkGrid::new(
+    let grid: ChunkGrid = Arc::new(
         RectilinearChunkGrid::new(
             vec![4, 3],
             &[
@@ -307,8 +307,9 @@ fn local_grid_rectilinear_negative_and_identity_contracts() {
         .unwrap(),
     ));
     check_grid(&identity, &shape(&[4, 3]), &grid);
-    let wrong = ChunkGrid::new(RegularChunkGrid::new(vec![12], shape(&[2])).unwrap());
-    let wrong_shape = ChunkGrid::new(RegularChunkGrid::new(vec![2, 2], shape(&[2, 2])).unwrap());
+    let wrong: ChunkGrid = Arc::new(RegularChunkGrid::new(vec![12], shape(&[2])).unwrap());
+    let wrong_shape: ChunkGrid =
+        Arc::new(RegularChunkGrid::new(vec![2, 2], shape(&[2, 2])).unwrap());
     for invalid_grid in [&wrong, &wrong_shape] {
         assert!(
             identity
@@ -330,7 +331,7 @@ fn local_grid_rectilinear_negative_and_identity_contracts() {
         ReshapeShape::new(vec![ReshapeDim::from(shape(&[3])[0]), ReshapeDim::auto()]).unwrap(),
     )));
     // Encoded columns do not become rectangles in [2,6].
-    let columns = ChunkGrid::new(RegularChunkGrid::new(vec![3, 4], shape(&[3, 1])).unwrap());
+    let columns: ChunkGrid = Arc::new(RegularChunkGrid::new(vec![3, 4], shape(&[3, 1])).unwrap());
     assert!(
         reshape
             .decoded_local_subchunk_grid(&shape(&[2, 6]), &columns)
@@ -352,7 +353,7 @@ fn local_grid_rectilinear_negative_and_identity_contracts() {
         )
         .unwrap();
     // [4, 3] booleans pack into 1 + ceil(12 / 8) = 3 bytes
-    let packed_grid = ChunkGrid::new(RegularChunkGrid::new(vec![3], shape(&[1])).unwrap());
+    let packed_grid: ChunkGrid = Arc::new(RegularChunkGrid::new(vec![3], shape(&[1])).unwrap());
     assert!(
         packbits
             .decoded_local_subchunk_grid(&shape(&[4, 3]), &packed_grid)
@@ -373,8 +374,8 @@ fn local_grid_hierarchy_preserves_order_none_and_errors() {
     let codec = bind(Arc::new(TransposeCodec::new(
         TransposeOrder::new(&[1, 0]).unwrap(),
     )));
-    let outer = ChunkGrid::new(RegularChunkGrid::new(vec![4, 6], shape(&[3, 4])).unwrap());
-    let inner = ChunkGrid::new(RegularChunkGrid::new(vec![4, 6], shape(&[1, 2])).unwrap());
+    let outer: ChunkGrid = Arc::new(RegularChunkGrid::new(vec![4, 6], shape(&[3, 4])).unwrap());
+    let inner: ChunkGrid = Arc::new(RegularChunkGrid::new(vec![4, 6], shape(&[1, 2])).unwrap());
     let mapped = codec
         .decoded_local_subchunk_grids(
             &shape(&[6, 4]),
@@ -403,7 +404,7 @@ fn local_grid_hierarchy_preserves_order_none_and_errors() {
             .unwrap()
             .is_empty()
     );
-    let wrong = ChunkGrid::new(RegularChunkGrid::new(vec![24], shape(&[2])).unwrap());
+    let wrong: ChunkGrid = Arc::new(RegularChunkGrid::new(vec![24], shape(&[2])).unwrap());
     assert!(
         codec
             .decoded_local_subchunk_grids(&shape(&[6, 4]), vec![None, Some(wrong)])

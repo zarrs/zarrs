@@ -17,7 +17,7 @@ fn nz(value: u64) -> NonZeroU64 {
 }
 
 fn build_array_with_chunk_grid(
-    chunk_grid: impl Into<ChunkGrid>,
+    chunk_grid: ChunkGrid,
     subchunk_shape: Vec<u64>,
 ) -> Result<Array<MemoryStore>, Box<dyn std::error::Error>> {
     let store = Arc::new(MemoryStore::default());
@@ -129,23 +129,23 @@ fn subchunk_grid_rejects_non_even_sharding_chunk_shape() -> Result<(), Box<dyn s
 fn subchunk_grid_from_varying_shard_edges() -> Result<(), Box<dyn std::error::Error>> {
     let arrays = [
         build_array_with_chunk_grid(
-            RectilinearChunkGrid::new(
+            Arc::new(RectilinearChunkGrid::new(
                 vec![15],
                 &[ChunkEdgeLengths::Varying(vec![
                     RunLengthElement::Single(nz(6)),
                     RunLengthElement::Single(nz(9)),
                 ])],
-            )?,
+            )?),
             vec![3],
         )?,
         build_array_with_chunk_grid(
-            RectangularChunkGrid::new(
+            Arc::new(RectangularChunkGrid::new(
                 vec![15],
                 &[RectangularChunkGridDimensionConfiguration::Varying(vec![
                     nz(6),
                     nz(9),
                 ])],
-            )?,
+            )?),
             vec![3],
         )?,
     ];

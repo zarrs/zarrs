@@ -6,18 +6,15 @@
 //! transformers of an array are only known after its metadata is read.
 //! A storage transformer that remaps metadata keys therefore makes the array unopenable.
 
+use ambisync::ambisync;
 use std::sync::Arc;
 
-#[cfg(feature = "async")]
+#[ambisync]
 use zarrs_storage::{
     AsyncReadableStorage, AsyncReadableStorageTraits, AsyncReadableWritableStorage,
     AsyncReadableWritableStorageTraits, AsyncWritableStorage, AsyncWritableStorageTraits,
 };
-use zarrs_storage::{
-    StorageError, StorageHandle, SyncReadableStorage, SyncReadableStorageTraits,
-    SyncReadableWritableStorage, SyncReadableWritableStorageTraits, SyncWritableStorage,
-    SyncWritableStorageTraits,
-};
+use zarrs_storage::{StorageError, StorageHandle};
 
 use crate::array::Array;
 
@@ -28,35 +25,9 @@ impl<TStorage: ?Sized> Array<TStorage> {
     }
 }
 
-impl<TStorage: ?Sized + SyncReadableStorageTraits + 'static> Array<TStorage> {
-    /// The readable storage of the array, transformed by its storage transformers.
-    pub(crate) fn readable_storage(&self) -> Result<SyncReadableStorage, StorageError> {
-        self.storage_transformers()
-            .create_readable_transformer(self.storage_handle())
-    }
-}
-
-impl<TStorage: ?Sized + SyncWritableStorageTraits + 'static> Array<TStorage> {
-    /// The writable storage of the array, transformed by its storage transformers.
-    pub(crate) fn writable_storage(&self) -> Result<SyncWritableStorage, StorageError> {
-        self.storage_transformers()
-            .create_writable_transformer(self.storage_handle())
-    }
-}
-
-impl<TStorage: ?Sized + SyncReadableWritableStorageTraits + 'static> Array<TStorage> {
-    /// The readable and writable storage of the array, transformed by its storage transformers.
-    pub(crate) fn readable_writable_storage(
-        &self,
-    ) -> Result<SyncReadableWritableStorage, StorageError> {
-        self.storage_transformers()
-            .create_readable_writable_transformer(self.storage_handle())
-    }
-}
-
-#[cfg(feature = "async")]
+#[ambisync(sync(fns("create_async_{} => create_{}")))]
 impl<TStorage: ?Sized + AsyncReadableStorageTraits + 'static> Array<TStorage> {
-    /// The asynchronous readable storage of the array, transformed by its storage transformers.
+    /// The readable storage of the array, transformed by its storage transformers.
     pub(crate) async fn async_readable_storage(
         &self,
     ) -> Result<AsyncReadableStorage, StorageError> {
@@ -66,9 +37,9 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits + 'static> Array<TStorage> {
     }
 }
 
-#[cfg(feature = "async")]
+#[ambisync(sync(fns("create_async_{} => create_{}")))]
 impl<TStorage: ?Sized + AsyncWritableStorageTraits + 'static> Array<TStorage> {
-    /// The asynchronous writable storage of the array, transformed by its storage transformers.
+    /// The writable storage of the array, transformed by its storage transformers.
     pub(crate) async fn async_writable_storage(
         &self,
     ) -> Result<AsyncWritableStorage, StorageError> {
@@ -78,9 +49,9 @@ impl<TStorage: ?Sized + AsyncWritableStorageTraits + 'static> Array<TStorage> {
     }
 }
 
-#[cfg(feature = "async")]
+#[ambisync(sync(fns("create_async_{} => create_{}")))]
 impl<TStorage: ?Sized + AsyncReadableWritableStorageTraits + 'static> Array<TStorage> {
-    /// The asynchronous readable and writable storage of the array, transformed by its storage transformers.
+    /// The readable and writable storage of the array, transformed by its storage transformers.
     pub(crate) async fn async_readable_writable_storage(
         &self,
     ) -> Result<AsyncReadableWritableStorage, StorageError> {

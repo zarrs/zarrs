@@ -71,22 +71,7 @@ fn flat_target(
     Ok(ArrayBytesTarget::Fixed(view))
 }
 
-#[ambisync::scope(
-    sync(
-        fns("async_{}"),
-        types(
-            "Async{}",
-            AsyncArrayCache => SyncArrayCache,
-            AsyncReadableWritableStorageTraits => SyncReadableWritableStorageTraits,
-            AsyncArrayReadOps => SyncArrayReadOps,
-            AsyncChunkCacheDecoded => SyncChunkCacheDecoded,
-            AsyncChunkCacheEncoded => SyncChunkCacheEncoded,
-            AsyncChunkCachePartialDecoder => SyncChunkCachePartialDecoder,
-            AsyncChunkCacheTraits => SyncChunkCacheTraits,
-        )
-    ),
-    async(feature = "async")
-)]
+#[ambisync::scope]
 mod subchunk_cache {
     use super::*;
 

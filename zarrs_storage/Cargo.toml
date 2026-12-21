@@ -31,8 +31,10 @@ futures = { version = "0.3.29", optional = true }
 itertools = "0.15.0"
 maybe_send_sync.workspace = true
 thiserror.workspace = true
+zarrs_byte_range.workspace = true
 
 [dev-dependencies]
+ambisync = "0.1.2"
 chrono = "0.4"
 tempfile = "3"
 tokio = { version = "1.47.1", features = ["macros", "rt"] }

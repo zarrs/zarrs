@@ -8,7 +8,7 @@ use zarrs_plugin::ZarrVersion;
 use super::{Bz2CodecConfiguration, Bz2CodecConfigurationV1, Bz2CompressionLevel};
 use crate::array::{BytesRepresentation, CowBytes};
 use zarrs_codec::{
-    BytesToBytesCodecDecodeInto, BytesToBytesCodecTraits, CodecError, CodecMetadataOptions,
+    BytesToBytesCodecDirectDecodeTraits, BytesToBytesCodecTraits, CodecError, CodecMetadataOptions,
     CodecOptions, CodecTraits, ComputeResources, PartialDecoderCapability,
     PartialEncoderCapability, RecommendedConcurrency,
 };
@@ -49,15 +49,15 @@ impl CodecTraits for Bz2Codec {
         &self,
         _version: ZarrVersion,
         _options: &CodecMetadataOptions,
-    ) -> Option<Configuration> {
+    ) -> Result<Option<Configuration>, CodecCreateError> {
         let configuration = Bz2CodecConfiguration::V1(Bz2CodecConfigurationV1 {
             level: Bz2CompressionLevel::try_from(self.compression.level())
                 .expect("checked on init"),
         });
-        Some(configuration.into())
+        Ok(Some(configuration.into()))
     }
 
-    fn partial_decoder_capability(&self) -> PartialDecoderCapability {
+    fn partial_decoder_capability(&self, _options: &CodecOptions) -> PartialDecoderCapability {
         PartialDecoderCapability {
             partial_read: false,
             partial_decode: false,
@@ -110,7 +110,7 @@ impl BytesToBytesCodecTraits for Bz2Codec {
         Ok(CowBytes::from(out))
     }
 
-    fn as_decode_into(&self) -> Option<&dyn BytesToBytesCodecDecodeInto> {
+    fn as_direct_decoder(&self) -> Option<&dyn BytesToBytesCodecDirectDecodeTraits> {
         Some(self)
     }
 
@@ -129,8 +129,8 @@ impl BytesToBytesCodecTraits for Bz2Codec {
 }
 
 // SAFETY: `decompress_stream_into` fails unless the decompressor reports that it initialised all of `output`.
-unsafe impl BytesToBytesCodecDecodeInto for Bz2Codec {
-    fn decode_into(
+unsafe impl BytesToBytesCodecDirectDecodeTraits for Bz2Codec {
+    fn decode_into_direct(
         &self,
         encoded_value: CowBytes<'_>,
         _decoded_representation: &BytesRepresentation,

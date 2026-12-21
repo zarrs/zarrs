@@ -107,8 +107,7 @@ mod tests {
         data_type, transmute_to_bytes_vec,
     };
     use zarrs_codec::{
-        CodecOptions, CodecSpecificOptions, ComputeResources, SyncBytesPartialDecoderTraits,
-        UnboundArrayToBytesCodecTraits,
+        CodecOptions, CodecSpecificOptions, ComputeResources, UnboundArrayToBytesCodecTraits,
     };
 
     const JSON_VALID: &str = r#"{
@@ -366,16 +365,17 @@ mod tests {
         let bytes = transmute_to_bytes_vec(elements);
         let bytes: ArrayBytes = bytes.into();
 
-        let codec = Arc::new(
+        let unbound_codec = Arc::new(
             PcodecCodec::new_with_configuration(&serde_json::from_str(JSON_VALID).unwrap())
                 .unwrap(),
-        )
-        .with_context(
-            data_type,
-            Some(fill_value),
-            &CodecSpecificOptions::default(),
-        )
-        .unwrap();
+        );
+        let codec = unbound_codec
+            .with_context(
+                data_type.clone(),
+                Some(fill_value.clone()),
+                &CodecSpecificOptions::default(),
+            )
+            .unwrap();
 
         let encoded = codec
             .encode(
@@ -387,15 +387,17 @@ mod tests {
             .unwrap();
         let decoded_region = ArraySubset::new_with_ranges(&[1..3, 0..1]);
         let input_handle = Arc::new(encoded);
-        let partial_decoder = codec
-            .partial_decoder(
-                input_handle.clone(),
-                &chunk_shape,
-                &CodecOptions::default(),
-                &Resources::default(),
-            )
-            .unwrap();
-        assert_eq!(partial_decoder.size_held(), input_handle.size_held()); // packbits partial decoder does not hold bytes
+        let partial_decoder = crate::array::codec::test_helpers::unbound_a2b_partial_decoder(
+            unbound_codec,
+            data_type,
+            Some(fill_value),
+            input_handle,
+            &chunk_shape,
+            &CodecOptions::default(),
+            &Resources::default(),
+        )
+        .unwrap();
+        assert_eq!(partial_decoder.size_held(), bytes.size()); // codec chain caches decoded pcodec bytes
         let decoded_partial_chunk = partial_decoder
             .partial_decode(
                 &decoded_region,
@@ -426,16 +428,17 @@ mod tests {
         let bytes = transmute_to_bytes_vec(elements);
         let bytes: ArrayBytes = bytes.into();
 
-        let codec = Arc::new(
+        let unbound_codec = Arc::new(
             PcodecCodec::new_with_configuration(&serde_json::from_str(JSON_VALID).unwrap())
                 .unwrap(),
-        )
-        .with_context(
-            data_type.clone(),
-            Some(fill_value.clone()),
-            &CodecSpecificOptions::default(),
-        )
-        .unwrap();
+        );
+        let codec = unbound_codec
+            .with_context(
+                data_type.clone(),
+                Some(fill_value.clone()),
+                &CodecSpecificOptions::default(),
+            )
+            .unwrap();
 
         let encoded = codec
             .encode(
@@ -447,15 +450,17 @@ mod tests {
             .unwrap();
         let decoded_region = ArraySubset::new_with_ranges(&[1..3, 0..1]);
         let input_handle = Arc::new(encoded);
-        let partial_decoder = codec
-            .async_partial_decoder(
-                input_handle,
-                &chunk_shape,
-                &CodecOptions::default(),
-                &Resources::default(),
-            )
-            .await
-            .unwrap();
+        let partial_decoder = crate::array::codec::test_helpers::unbound_a2b_async_partial_decoder(
+            unbound_codec,
+            data_type,
+            Some(fill_value),
+            input_handle,
+            &chunk_shape,
+            &CodecOptions::default(),
+            &Resources::default(),
+        )
+        .await
+        .unwrap();
         let decoded_partial_chunk = partial_decoder
             .partial_decode(
                 &decoded_region,

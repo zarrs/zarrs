@@ -15,7 +15,7 @@ use zarrs::array::{
     IndexerError, data_type,
 };
 use zarrs_codec::{
-    CodecOptions, CodecSpecificOptions, SyncBytesPartialDecoderTraits,
+    ArrayToBytesCodecTraits, CodecOptions, CodecSpecificOptions, SyncBytesPartialDecoderTraits,
     SyncBytesPartialEncoderTraits, UnboundArrayToBytesCodecTraits,
 };
 use zarrs_data_type::FillValue;
@@ -253,7 +253,7 @@ fn indexer_partial_decode_impl<T: ElementOwned>(
     bytes: &[T],
 ) -> Vec<T> {
     let fill_value = FillValue::from(0u32);
-    let bound_codec = codec
+    let bound_codec = zarrs::array::codec::CodecChain::new(vec![], codec.clone(), vec![])
         .with_context(
             data_type.clone(),
             Some(fill_value),
@@ -319,7 +319,7 @@ fn indexer_partial_encode_impl<T: ElementOwned>(
     bytes: &[T],
 ) -> Vec<T> {
     let fill_value = FillValue::from(0u32);
-    let bound_codec = codec
+    let bound_codec = zarrs::array::codec::CodecChain::new(vec![], codec.clone(), vec![])
         .with_context(
             data_type.clone(),
             Some(fill_value),
@@ -355,7 +355,10 @@ fn indexer_partial_encode_impl<T: ElementOwned>(
     );
     assert_eq!(
         partial_encoder.supports_partial_decode(),
-        codec.partial_decoder_capability().partial_decode && output.supports_partial_decode()
+        codec
+            .partial_decoder_capability(&CodecOptions::default())
+            .partial_decode
+            && output.supports_partial_decode()
     );
 
     partial_encoder
@@ -594,4 +597,97 @@ async fn async_indexer_array_subsets_variable() {
             );
         }
     }
+}
+
+#[test]
+fn inverted_byte_range_indexer_returns_error() {
+    use std::ops::Range;
+    use zarrs::array::{ArrayBuilder, ArrayBytes};
+    use zarrs_chunk_grid::{IndexerError, IndexerIterator};
+    use zarrs_storage::store::MemoryStore;
+
+    struct InvertedRangeIndexer;
+
+    impl Indexer for InvertedRangeIndexer {
+        fn dimensionality(&self) -> usize {
+            1
+        }
+
+        fn output_shape(&self) -> Vec<u64> {
+            vec![1]
+        }
+
+        fn len(&self) -> u64 {
+            1
+        }
+
+        fn validate(&self, _array_shape: &[u64]) -> Result<(), IndexerError> {
+            Ok(())
+        }
+
+        fn iter_indices(&self) -> Box<dyn IndexerIterator<Item = zarrs::array::ArrayIndices>> {
+            Box::new(std::iter::once(zarrs::array::ArrayIndices::from(
+                [0u64].as_slice(),
+            )))
+        }
+
+        fn iter_linearised_indices(
+            &self,
+            _array_shape: &[u64],
+        ) -> Result<Box<dyn IndexerIterator<Item = u64>>, IndexerError> {
+            Ok(Box::new(std::iter::once(0)))
+        }
+
+        fn iter_contiguous_linearised_indices(
+            &self,
+            _array_shape: &[u64],
+        ) -> Result<Box<dyn IndexerIterator<Item = (u64, u64)>>, IndexerError> {
+            Ok(Box::new(std::iter::once((0, 1))))
+        }
+
+        fn iter_contiguous_byte_ranges(
+            &self,
+            _array_shape: &[u64],
+            _element_size: usize,
+        ) -> Result<Box<dyn IndexerIterator<Item = Range<u64>>>, IndexerError> {
+            Ok(Box::new(std::iter::once(Range { start: 8, end: 4 })))
+        }
+    }
+
+    let resources = Resources::default();
+    let options = CodecOptions::default();
+
+    // BytesCodec partial encode on an existing chunk must return Err rather than panicking.
+    let store = Arc::new(MemoryStore::new());
+    let array = ArrayBuilder::new(vec![4], vec![4], data_type::uint32(), 0u32)
+        .build(store, "/bytes")
+        .unwrap();
+    array
+        .store_chunk(&[0], vec![1u32, 2, 3, 4], &resources)
+        .unwrap();
+    let encoder = array.partial_encoder(&[0], &resources).unwrap();
+    assert!(
+        encoder
+            .partial_encode(
+                &InvertedRangeIndexer,
+                &ArrayBytes::from(9u32.to_ne_bytes().as_slice()),
+                &options,
+                &resources,
+            )
+            .is_err()
+    );
+
+    // PackBitsCodec partial decode must return Err rather than panicking.
+    let store = Arc::new(MemoryStore::new());
+    let array = ArrayBuilder::new(vec![8], vec![8], data_type::bool(), FillValue::from(false))
+        .array_to_bytes_codec(Arc::new(zarrs::array::codec::PackBitsCodec::default()))
+        .build(store, "/packbits")
+        .unwrap();
+    array.store_chunk(&[0], vec![true; 8], &resources).unwrap();
+    let decoder = array.partial_decoder(&[0], &resources).unwrap();
+    assert!(
+        decoder
+            .partial_decode(&InvertedRangeIndexer, &options, &resources)
+            .is_err()
+    );
 }

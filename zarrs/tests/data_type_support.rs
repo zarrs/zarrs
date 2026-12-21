@@ -9,8 +9,8 @@ use unsafe_cell_slice::UnsafeCellSlice;
 use zarrs::array::codec::BytesCodec;
 use zarrs::array::{ArrayBytes, ArrayBytesFixedDisjointView, ArraySubset, data_type};
 use zarrs_codec::{
-    BytesDecodeInput, CodecOptions, CodecSpecificOptions, ComputeResources, Resources,
-    UnboundArrayToBytesCodecTraits,
+    ArrayToBytesCodecDecodeIntoExt as _, BytesDecodeInput, CodecOptions, CodecSpecificOptions,
+    ComputeResources, Resources, UnboundArrayToBytesCodecTraits,
 };
 use zarrs_data_type::codec_traits::bytes::{
     BytesCodecEndiannessMissingError, BytesDataTypeExt, BytesDataTypePlugin, BytesDataTypeTraits,

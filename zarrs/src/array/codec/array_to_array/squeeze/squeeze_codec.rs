@@ -83,12 +83,12 @@ impl CodecTraits for SqueezeCodec {
         &self,
         _version: ZarrVersion,
         _options: &CodecMetadataOptions,
-    ) -> Option<Configuration> {
+    ) -> Result<Option<Configuration>, CodecCreateError> {
         let configuration = SqueezeCodecConfiguration::V0(SqueezeCodecConfigurationV0 {});
-        Some(configuration.into())
+        Ok(Some(configuration.into()))
     }
 
-    fn partial_decoder_capability(&self) -> PartialDecoderCapability {
+    fn partial_decoder_capability(&self, _options: &CodecOptions) -> PartialDecoderCapability {
         PartialDecoderCapability {
             partial_read: true,
             partial_decode: true,
@@ -187,7 +187,7 @@ impl zarrs_codec::ArrayToArrayCodecGeometryTraits for SqueezeCodecBound {
             chunk_shapes
         };
 
-        Ok(ChunkGridEncoded::Array(ChunkGrid::new(
+        Ok(ChunkGridEncoded::Array(Arc::new(
             RectilinearChunkGrid::new(array_shape, &chunk_shapes)?,
         )))
     }
@@ -277,6 +277,10 @@ impl zarrs_codec::ArrayToArrayCodecGeometryTraits for SqueezeCodecBound {
 
 #[cfg_attr(feature = "async", maybe_send_sync::async_trait)]
 impl ArrayToArrayCodecTraits for SqueezeCodecBound {
+    fn as_direct_decoder(&self) -> Option<&dyn zarrs_codec::ArrayToArrayCodecDirectDecodeTraits> {
+        Some(self)
+    }
+
     fn into_dyn(self: Arc<Self>) -> Arc<dyn ArrayToArrayCodecTraits> {
         self as Arc<dyn ArrayToArrayCodecTraits>
     }
@@ -307,20 +311,6 @@ impl ArrayToArrayCodecTraits for SqueezeCodecBound {
         _resources: &ComputeResources,
     ) -> Result<ArrayBytes<'a>, CodecError> {
         Ok(bytes)
-    }
-
-    fn encoded_target<'t>(
-        &self,
-        decoded_shape: &[NonZeroU64],
-        target: &'t mut ArrayBytesTarget<'_>,
-    ) -> Option<ArrayBytesTarget<'t>> {
-        // Squeezing keeps elements in C order
-        let encoded_shape: ArrayIndices = super::squeeze_dims(
-            decoded_shape.iter().map(|size| size.get()),
-            decoded_shape,
-            1,
-        );
-        target.reshaped(&encoded_shape)
     }
 
     fn partial_decoder(
@@ -394,6 +384,23 @@ impl ArrayToArrayCodecTraits for SqueezeCodecBound {
     }
 }
 
+// SAFETY: `encoded_target` reshapes `target`, so it addresses exactly the same data and mask elements.
+unsafe impl zarrs_codec::ArrayToArrayCodecDirectDecodeTraits for SqueezeCodecBound {
+    fn encoded_target<'t>(
+        &self,
+        decoded_shape: &[NonZeroU64],
+        target: &'t mut ArrayBytesTarget<'_>,
+    ) -> Option<ArrayBytesTarget<'t>> {
+        // Squeezing keeps elements in C order
+        let encoded_shape: ArrayIndices = super::squeeze_dims(
+            decoded_shape.iter().map(|size| size.get()),
+            decoded_shape,
+            1,
+        );
+        target.reshaped(&encoded_shape)
+    }
+}
+
 /// Map the edge lengths of `encoded_subchunk_grid` to a grid over `array_shape`, with unit edges in `squeeze`d dimensions.
 fn unsqueeze_subchunk_grid(
     array_shape: Vec<u64>,
@@ -423,7 +430,7 @@ fn unsqueeze_subchunk_grid(
             }
         })
         .collect::<Result<Vec<_>, ChunkGridCreateError>>()?;
-    Ok(ChunkGrid::new(RectilinearChunkGrid::new(
+    Ok(Arc::new(RectilinearChunkGrid::new(
         array_shape,
         &chunk_shapes,
     )?))
