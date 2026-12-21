@@ -88,8 +88,8 @@ impl<'a> IntoIterator for &'a Indices {
 }
 
 impl<'a> IntoParallelRefIterator<'a> for &'a Indices {
-    type Item = ArrayIndices;
     type Iter = ParIndicesIterator<'a>;
+    type Item = ArrayIndices;
 
     fn par_iter(&self) -> Self::Iter {
         ParIndicesIterator {
@@ -100,8 +100,8 @@ impl<'a> IntoParallelRefIterator<'a> for &'a Indices {
 }
 
 impl<'a> IntoParallelIterator for &'a Indices {
-    type Item = ArrayIndices;
     type Iter = ParIndicesIterator<'a>;
+    type Item = ArrayIndices;
 
     fn into_par_iter(self) -> Self::Iter {
         ParIndicesIterator {
@@ -121,8 +121,8 @@ impl IntoIterator for Indices {
 }
 
 impl IntoParallelIterator for Indices {
-    type Item = ArrayIndices;
     type Iter = ParIndicesIntoIterator;
+    type Item = ArrayIndices;
 
     fn into_par_iter(self) -> Self::Iter {
         ParIndicesIntoIterator {
@@ -310,16 +310,16 @@ macro_rules! impl_par_chunks_iterator {
         }
 
         impl IndexedParallelIterator for $iterator_type {
-            fn with_producer<CB: ProducerCallback<Self::Item>>(self, callback: CB) -> CB::Output {
-                callback.callback(self)
+            fn len(&self) -> usize {
+                self.range.end.saturating_sub(self.range.start)
             }
 
             fn drive<C: Consumer<Self::Item>>(self, consumer: C) -> C::Result {
                 bridge(self, consumer)
             }
 
-            fn len(&self) -> usize {
-                self.range.end.saturating_sub(self.range.start)
+            fn with_producer<CB: ProducerCallback<Self::Item>>(self, callback: CB) -> CB::Output {
+                callback.callback(self)
             }
         }
     };

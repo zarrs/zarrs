@@ -376,16 +376,20 @@ impl Indexer for ArraySubset {
         self.start.len()
     }
 
-    fn validate(&self, array_shape: &[u64]) -> Result<(), IndexerError> {
-        crate::indexer::validate_array_subset(self, array_shape)
-    }
-
     fn len(&self) -> u64 {
         ArraySubsetTraits::num_elements(self)
     }
 
     fn output_shape(&self) -> Vec<u64> {
         self.shape.to_vec()
+    }
+
+    fn validate(&self, array_shape: &[u64]) -> Result<(), IndexerError> {
+        crate::indexer::validate_array_subset(self, array_shape)
+    }
+
+    fn as_array_subset(&self) -> Option<&dyn ArraySubsetTraits> {
+        Some(self)
     }
 
     fn iter_indices(&self) -> Box<dyn IndexerIterator<Item = ArrayIndices>> {
@@ -406,10 +410,6 @@ impl Indexer for ArraySubset {
         Ok(Box::new(
             self.contiguous_linearised_indices(array_shape)?.into_iter(),
         ))
-    }
-
-    fn as_array_subset(&self) -> Option<&dyn ArraySubsetTraits> {
-        Some(self)
     }
 }
 
