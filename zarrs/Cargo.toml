@@ -142,6 +142,11 @@ required-features = ["filesystem", "ndarray"]
 doc-scrape-examples = true
 
 [[example]]
+name = "sparse_array_read"
+required-features = ["filesystem"]
+doc-scrape-examples = true
+
+[[example]]
 name = "array_caching"
 required-features = ["gzip"]
 doc-scrape-examples = true
@@ -206,6 +211,11 @@ harness = false
 [[bench]]
 name = "array_bytes_ops"
 harness = false
+
+[[bench]]
+name = "sparse_array_read"
+harness = false
+required-features = ["filesystem"]
 
 [[bench]]
 name = "sharded_partial_read"
