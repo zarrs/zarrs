@@ -162,6 +162,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fix variable-length fill-value detection to respect element boundaries, preventing non-fill chunks from being omitted or erased when `store_empty_chunks` is disabled
 - Fix storing an owned `ndarray` array sliced in place, which used every element of its backing vector rather than only its own elements
 - Fix `Array::chunks_subset` and `[async_]store_chunks` to validate the dimensionality and shape of empty chunk selections
+- Document Zarr V2 dimension name conventions (`xarray` `_ARRAY_DIMENSIONS`, OME-NGFF/OME-Zarr axes) on `ArrayOps::dimension_names` ([#560](https://github.com/zarrs/zarrs/issues/560))
 
 ### Groups and hierarchy
 - **Breaking**: `Group::open_opt` takes a `GroupOpenOptions` parameter rather than `MetadataRetrieveVersion`, and `Hierarchy::open_opt` takes a `HierarchyOpenOptions`
