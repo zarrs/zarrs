@@ -308,6 +308,14 @@ fn place_empty_optional<'a>(
     place_decoded(empty_data.with_optional_mask(empty_mask), target)
 }
 
+/// How to decode the sparse data of an `optional` chunk.
+enum SparseData<'a> {
+    /// Decode the encoded data from a source.
+    Source(ByteSource<'a>),
+    /// Decode with a prepared decoder.
+    Prepared(Arc<dyn PreparedDecoder>),
+}
+
 fn validate_request_target(request: &DecodeRequest<'_>) -> Result<(), CodecError> {
     if let Some(target) = request.target.as_target() {
         let expected = request.indexer.as_indexer().len();
@@ -318,9 +326,17 @@ fn validate_request_target(request: &DecodeRequest<'_>) -> Result<(), CodecError
     Ok(())
 }
 
-/// Given an already-decoded chunk mask and the data slice [`ByteSource`], produce the final
+/// Return the shape of the sparse data of a chunk with `valid_count` present elements.
+fn sparse_data_shape(valid_count: usize) -> Result<[NonZeroU64; 1], CodecError> {
+    let len = NonZeroU64::new(valid_count as u64).ok_or_else(|| {
+        CodecError::Other("optional codec sparse data length is zero".to_string())
+    })?;
+    Ok([len])
+}
+
+/// Given an already-decoded chunk mask and its [`SparseData`], produce the final
 /// [`Outcome`] for `request` — skipping data I/O completely when all requested elements are null,
-/// or chaining `Outcome::Next(data_codecs.plan_decode(...))` over the 1D sparse indices.
+/// or chaining the planned decode of the data over the 1D sparse indices.
 #[allow(clippy::too_many_arguments)]
 fn finish_with_decoded_mask<'a>(
     codec: &OptionalCodecBound,
@@ -328,7 +344,7 @@ fn finish_with_decoded_mask<'a>(
     mask: &[u8],
     valid_count: usize,
     cached_block_prefix: Option<&[u64]>,
-    data_source: Option<ByteSource<'a>>,
+    data: Option<SparseData<'a>>,
     request: DecodeRequest<'a>,
     options: &CodecOptions,
 ) -> Result<Outcome<'a>, CodecError> {
@@ -353,22 +369,22 @@ fn finish_with_decoded_mask<'a>(
         return place_decoded(result, request.target);
     }
 
-    let data_source = data_source.ok_or_else(|| {
+    let data = data.ok_or_else(|| {
         CodecError::Other("optional codec has valid elements but no data source".to_string())
     })?;
-    let data_shape = [NonZeroU64::new(valid_count as u64).ok_or_else(|| {
-        CodecError::Other("optional codec sparse data length is zero".to_string())
-    })?];
-    let sparse_indexer = build_sparse_indexer(sparse_indices);
-    let inner_task = codec.data_codecs.clone().plan_decode(
-        data_source,
-        &data_shape,
-        DecodeRequest {
-            indexer: sparse_indexer,
-            target: TaskTarget::Value,
-        },
-        options,
-    )?;
+    let data_request = DecodeRequest {
+        indexer: build_sparse_indexer(sparse_indices),
+        target: TaskTarget::Value,
+    };
+    let inner_task = match data {
+        SparseData::Source(source) => codec.data_codecs.clone().plan_decode(
+            source,
+            &sparse_data_shape(valid_count)?,
+            data_request,
+            options,
+        )?,
+        SparseData::Prepared(prepared) => prepared.plan_decode(data_request, options)?,
+    };
 
     let mut target = request.target;
     let data_type = codec.data_type.clone();
@@ -415,7 +431,7 @@ fn initial_header_read_len(fixed_mask_len: Option<u64>, source_len: Option<u64>)
     }
 }
 
-/// Reusable prepared decoder for an `optional` chunk caching the decoded validity mask and header.
+/// Reusable prepared decoder for an `optional` chunk holding the decoded validity mask and a prepared decoder of the data.
 #[derive(Debug)]
 struct OptionalPreparedDecoder {
     codec: Arc<OptionalCodecBound>,
@@ -423,7 +439,8 @@ struct OptionalPreparedDecoder {
     mask: ArrayBytesMask<'static>,
     valid_count: usize,
     block_prefix: Vec<u64>,
-    data_source: Option<ByteSource<'static>>,
+    /// The prepared decoder of the sparse data, or [`None`] if every element is null.
+    data: Option<Arc<dyn PreparedDecoder>>,
 }
 
 impl PreparedDecoder for OptionalPreparedDecoder {
@@ -448,7 +465,7 @@ impl PreparedDecoder for OptionalPreparedDecoder {
             &self.mask,
             self.valid_count,
             Some(&self.block_prefix),
-            self.data_source.clone(),
+            self.data.clone().map(SparseData::Prepared),
             request,
             options,
         )?;
@@ -460,7 +477,7 @@ impl PreparedDecoder for OptionalPreparedDecoder {
     }
 
     fn size_held(&self) -> usize {
-        let data_held = self.data_source.as_ref().map_or(0, ByteSource::size_held);
+        let data_held = self.data.as_ref().map_or(0, |data| data.size_held());
         let prefix_held = self.block_prefix.len().saturating_mul(size_of::<u64>());
         self.mask
             .len()
@@ -469,9 +486,9 @@ impl PreparedDecoder for OptionalPreparedDecoder {
     }
 
     fn needs_external_io(&self) -> bool {
-        self.data_source
+        self.data
             .as_ref()
-            .is_some_and(ByteSource::is_external)
+            .is_some_and(|data| data.needs_external_io())
     }
 }
 
@@ -622,7 +639,7 @@ impl OptionalCodecBound {
                 &mask,
                 valid_count,
                 None,
-                data_source,
+                data_source.map(SparseData::Source),
                 request,
                 &options,
             )
@@ -636,32 +653,39 @@ impl OptionalCodecBound {
         options: &CodecOptions,
     ) -> Result<PrepareDecode, CodecError> {
         let shape_small: SmallVec<[NonZeroU64; 4]> = shape.into();
-        let task = self.plan_read_mask(
-            source,
-            shape_small,
-            *options,
-            move |codec, shape, result| {
-                let prepared: Arc<dyn PreparedDecoder> = match result {
-                    None => Arc::new(MissingDecoder::new(
-                        codec.data_type.clone(),
-                        codec.fill_value.clone(),
-                        &shape,
-                    )),
-                    Some((mask, valid_count, data_source)) => {
-                        let block_prefix = build_block_prefix(&mask, valid_count);
-                        Arc::new(OptionalPreparedDecoder {
-                            codec,
-                            shape: shape.into_vec(),
-                            mask,
-                            valid_count,
-                            block_prefix,
-                            data_source,
-                        })
-                    }
+        let options = *options;
+        let task =
+            self.plan_read_mask(source, shape_small, options, move |codec, shape, result| {
+                let Some((mask, valid_count, data_source)) = result else {
+                    return Ok(Outcome::Value(TaskValue::Prepared(Arc::new(
+                        MissingDecoder::new(
+                            codec.data_type.clone(),
+                            codec.fill_value.clone(),
+                            &shape,
+                        ),
+                    ))));
                 };
-                Ok(Outcome::Value(TaskValue::Prepared(prepared)))
-            },
-        )?;
+                let block_prefix = build_block_prefix(&mask, valid_count);
+                let data_codecs = codec.data_codecs.clone();
+                let with_data = move |data| -> Arc<dyn PreparedDecoder> {
+                    Arc::new(OptionalPreparedDecoder {
+                        codec,
+                        shape: shape.into_vec(),
+                        mask,
+                        valid_count,
+                        block_prefix,
+                        data,
+                    })
+                };
+                let Some(data_source) = data_source else {
+                    return Ok(Outcome::Value(TaskValue::Prepared(with_data(None))));
+                };
+                // Data codecs that decode whole inputs do so once here, rather than for each request.
+                Ok(data_codecs
+                    .prepare_decode(data_source, &sparse_data_shape(valid_count)?, &options)?
+                    .map_prepared(move |data| with_data(Some(data)))
+                    .into_outcome())
+            })?;
         Ok(PrepareDecode::Plan(task))
     }
 }

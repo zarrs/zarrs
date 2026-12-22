@@ -424,6 +424,72 @@ fn prepared_partial_decoder_caches_mask_and_skips_data_io_on_null_queries() {
     assert_eq!(values, &[160, 161, 162, 163]);
 }
 
+/// Data codecs that decode whole inputs do so once, when the partial decoder is opened.
+#[cfg(feature = "zstd")]
+#[test]
+fn prepared_partial_decoder_retains_compressed_data() {
+    let store = Arc::new(RecordingStore::new());
+    let codecs = |bytes_to_bytes| {
+        Arc::new(CodecChain::new(
+            vec![],
+            Arc::new(BytesCodec::little()),
+            bytes_to_bytes,
+        ))
+    };
+    let array = ArrayBuilder::new(
+        vec![32],
+        vec![16],
+        data_type::uint32().to_optional(),
+        FillValue::new_optional_null(),
+    )
+    .array_to_bytes_codec(Arc::new(OptionalCodec::new(
+        Arc::new(CodecChain::new(
+            vec![],
+            Arc::new(PackBitsCodec::default()),
+            vec![],
+        )),
+        codecs(vec![Arc::new(ZstdCodec::new(5, false))]),
+    )))
+    .build(store.clone(), "/")
+    .unwrap();
+    let resources = Resources::default();
+    let data: Vec<Option<u32>> = (0..32u32)
+        .map(|i| (i < 16 && i % 3 != 0).then_some(i))
+        .collect();
+    // Store the null chunk [1] rather than omitting it
+    array
+        .with_codec_options(CodecOptions::default().with_store_empty_chunks(true))
+        .store_array_subset(&array.subset_all(), &data, &resources)
+        .unwrap();
+
+    let decoder = array.partial_decoder(&[0], &resources).unwrap();
+    // The mask and the 10 present elements
+    assert_eq!(decoder.size_held(), 16 + 10 * size_of::<u32>());
+    store.clear_reads();
+    for start in 0..12 {
+        let decoded = decoder
+            .partial_decode(
+                &ArraySubset::new_with_ranges(&[start..start + 4]),
+                &CodecOptions::default(),
+                &resources,
+            )
+            .unwrap();
+        let expected: Vec<Option<u32>> = data[start as usize..start as usize + 4].to_vec();
+        let (values, mask) = decoded.into_optional().unwrap().into_parts();
+        let values = values.into_fixed().unwrap();
+        let decoded: Vec<Option<u32>> = std::iter::zip(values.as_chunks::<4>().0, mask.iter())
+            .map(|(value, &present)| (present != 0).then(|| u32::from_ne_bytes(*value)))
+            .collect();
+        assert_eq!(decoded, expected);
+    }
+    assert!(store.take_reads().is_empty());
+
+    // The data of a null chunk is not read
+    let decoder = array.partial_decoder(&[1], &resources).unwrap();
+    assert_eq!(decoder.size_held(), 16);
+    assert_eq!(store.take_reads().len(), 1);
+}
+
 #[test]
 fn nested_optional_and_sharded_optional_partial_decode() {
     let resources = Resources::default();
