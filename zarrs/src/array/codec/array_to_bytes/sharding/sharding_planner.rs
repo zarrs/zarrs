@@ -49,24 +49,6 @@ struct StepSubchunkGeometry {
     whole: bool,
 }
 
-/// Per-child overlap geometry derived in O(ndim) from [`SubsetPlanLayout`].
-struct ChildSubchunkGeometry {
-    step: StepSubchunkGeometry,
-    subchunk_rel_ranges: SmallVec<[Range<u64>; 4]>,
-}
-
-impl ChildSubchunkGeometry {
-    fn subchunk_overlap(&self) -> ArraySubset {
-        ArraySubset::from(self.subchunk_rel_ranges.iter().cloned())
-    }
-
-    fn overlap_num_elements(&self) -> u64 {
-        self.subchunk_rel_ranges
-            .iter()
-            .fold(1u64, |acc, r| acc.saturating_mul(r.end - r.start))
-    }
-}
-
 impl SubsetPlanLayout {
     fn new(
         shape: &[NonZeroU64],
@@ -197,53 +179,6 @@ impl SubsetPlanLayout {
             subchunk_rel_ranges[d] = (ov_start - sub_start)..(ov_end - sub_start);
         }
         Ok(ArraySubset::from(subchunk_rel_ranges.into_iter()))
-    }
-
-    fn geometry(&self, index: usize) -> Result<ChildSubchunkGeometry, CodecError> {
-        if index >= self.num_subchunks {
-            return Err(CodecError::Other(format!(
-                "subchunk child index {index} out of bounds for length {}",
-                self.num_subchunks
-            )));
-        }
-        let ndim = self.shard_shape.len();
-        let mut subchunk_shape = SmallVec::from_elem(NonZeroU64::MIN, ndim);
-        let mut subchunk_rel_ranges = SmallVec::from_elem(0..0, ndim);
-        let mut whole = true;
-        let mut rem = index as u64;
-        let mut shard_index_u64 = 0u64;
-        let mut grid_stride = 1u64;
-        for d in (0..ndim).rev() {
-            let (coord, sub_start, sub_end, ov_start, ov_end) = self
-                .unravel_dim(d, &mut rem)
-                .ok_or_else(shard_index_out_of_bounds)?;
-            shard_index_u64 = coord
-                .checked_mul(grid_stride)
-                .and_then(|v| shard_index_u64.checked_add(v))
-                .ok_or_else(shard_index_out_of_bounds)?;
-            grid_stride = grid_stride
-                .checked_mul(self.grid_shape[d])
-                .ok_or_else(shard_index_out_of_bounds)?;
-            let sub_len = sub_end
-                .checked_sub(sub_start)
-                .and_then(NonZeroU64::new)
-                .ok_or_else(|| CodecError::Other("empty subchunk in shard grid".to_string()))?;
-            if ov_start != sub_start || ov_end != sub_end {
-                whole = false;
-            }
-            subchunk_shape[d] = sub_len;
-            subchunk_rel_ranges[d] = (ov_start - sub_start)..(ov_end - sub_start);
-        }
-        let shard_index_idx =
-            usize::try_from(shard_index_u64).map_err(|_| shard_index_out_of_bounds())?;
-        Ok(ChildSubchunkGeometry {
-            step: StepSubchunkGeometry {
-                shard_index_idx,
-                subchunk_shape,
-                whole,
-            },
-            subchunk_rel_ranges,
-        })
     }
 }
 
@@ -405,31 +340,33 @@ impl<'a, 't: 'a> ShardingSubsetTasks<'a, 't> {
     /// Decode the overlap of subchunk `index` as a [`TaskValue::Array`].
     fn compute_value(
         &self,
-        geom: &ChildSubchunkGeometry,
+        index: usize,
+        geom: &StepSubchunkGeometry,
         range: Option<Range<u64>>,
         reads: Reads<'a>,
         ctx: &ComputeCtx,
     ) -> Result<Outcome<'a>, CodecError> {
+        let overlap = self.layout.subchunk_overlap(index)?;
         let Some(range) = range else {
             let fill = ArrayBytes::new_fill_value(
                 self.codec.data_type(),
-                geom.overlap_num_elements(),
+                overlap.num_elements(),
                 &self.codec.fill_value,
             )?;
             return Ok(Outcome::Value(TaskValue::Array(fill)));
         };
         let request = DecodeRequest {
-            indexer: PlanIndexer::Subset(geom.subchunk_overlap()),
+            indexer: PlanIndexer::Subset(overlap),
             target: TaskTarget::Value,
         };
-        if geom.step.whole && self.direct_whole {
+        if geom.whole && self.direct_whole {
             let encoded = self
                 .whole_subchunk_bytes(&range, reads)?
                 .map(BytesDecodeInput::Bytes);
             return decode_whole(
                 &*self.codec.inner_codecs,
                 encoded,
-                &geom.step.subchunk_shape,
+                &geom.subchunk_shape,
                 request,
                 &self.options,
                 ctx.resources(),
@@ -438,7 +375,7 @@ impl<'a, 't: 'a> ShardingSubsetTasks<'a, 't> {
         let sub_src = subchunk_source(&self.source, &range)?;
         let task = self.codec.inner_codecs.clone().plan_decode(
             sub_src,
-            &geom.step.subchunk_shape,
+            &geom.subchunk_shape,
             request,
             &self.options,
         )?;
@@ -484,21 +421,15 @@ impl<'a, 't: 'a> IndexedTasks<'a> for ShardingSubsetTasks<'a, 't> {
         reads: Reads<'a>,
         ctx: &ComputeCtx,
     ) -> Result<Outcome<'a>, CodecError> {
+        let geom = self.layout.step_geometry(index)?;
+        let range = self
+            .region
+            .subchunk_range(self.shard_index.as_slice(), geom.shard_index_idx)?;
         match &self.output {
             SubsetOutput::Into(target) => {
-                let geom = self.layout.step_geometry(index)?;
-                let range = self
-                    .region
-                    .subchunk_range(self.shard_index.as_slice(), geom.shard_index_idx)?;
                 self.compute_into(target, index, &geom, range, reads, ctx)
             }
-            SubsetOutput::Value => {
-                let geom = self.layout.geometry(index)?;
-                let range = self
-                    .region
-                    .subchunk_range(self.shard_index.as_slice(), geom.step.shard_index_idx)?;
-                self.compute_value(&geom, range, reads, ctx)
-            }
+            SubsetOutput::Value => self.compute_value(index, &geom, range, reads, ctx),
         }
     }
 }
