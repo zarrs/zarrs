@@ -24,7 +24,7 @@ use crate::IntoConcurrentLimitIterator;
 use crate::array::concurrency::split_resources;
 
 /// External range/size fetch description extracted before any I/O or `.await`.
-enum ExternalFetch<'s> {
+enum ExternalFetch<'a, 's> {
     /// Fetch a single resolved range without allocating a range vector.
     Single(ResolvedRange),
     /// Fetch multiple ranges directly from an untransformed external source without allocating
@@ -32,8 +32,8 @@ enum ExternalFetch<'s> {
     ManyPlain(&'s [ByteRange]),
     /// Fetch zero or multiple resolved ranges through a windowed/stripped external source.
     Many(Vec<ResolvedRange>),
-    /// Query only existence and total size.
-    SizeOnly,
+    /// Query only existence and the total size of the source window.
+    SizeOnly(&'s ByteSource<'a>),
     /// Query only existence.
     Exists,
 }
@@ -44,7 +44,7 @@ enum PreparedFetch<'a, 's> {
     Immediate(Reads<'a>),
     /// Fetch from external storage, optionally also resolving the window's logical total size.
     External {
-        fetch: ExternalFetch<'s>,
+        fetch: ExternalFetch<'a, 's>,
         size_source: Option<&'s ByteSource<'a>>,
     },
 }
@@ -70,8 +70,8 @@ fn prepare_read_intent<'a, 's>(
                 return Ok(PreparedFetch::Immediate(source.read_inline(&[], true)?));
             }
             Ok(PreparedFetch::External {
-                fetch: ExternalFetch::SizeOnly,
-                size_source: Some(source),
+                fetch: ExternalFetch::SizeOnly(source),
+                size_source: None,
             })
         }
         (Some(source), ReadIntent::Ranges(ranges) | ReadIntent::RangesWithSize(ranges)) => {
@@ -81,13 +81,13 @@ fn prepare_read_intent<'a, 's>(
                     source.read_inline(ranges, need_size)?,
                 ));
             }
-            let size_source = need_size.then_some(source);
             if ranges.is_empty() && need_size {
                 return Ok(PreparedFetch::External {
-                    fetch: ExternalFetch::SizeOnly,
-                    size_source,
+                    fetch: ExternalFetch::SizeOnly(source),
+                    size_source: None,
                 });
             }
+            let size_source = need_size.then_some(source);
             let fetch = match ranges.as_slice() {
                 [single] => ExternalFetch::Single(source.resolve_range(*single)?),
                 many if source.is_untransformed_external() => ExternalFetch::ManyPlain(many),
@@ -195,6 +195,20 @@ fn exists_reads<'a>(exists: bool) -> Reads<'a> {
         Reads::present(SmallVec::new())
     } else {
         Reads::Missing
+    }
+}
+
+/// The reads of a size query of `source`, given the size of its root object.
+fn size_only_reads<'a>(
+    source: &ByteSource<'_>,
+    root_size: Option<u64>,
+) -> Result<Reads<'a>, CodecError> {
+    match root_size {
+        None => Ok(Reads::Missing),
+        Some(root_size) => Ok(Reads::present_with_size(
+            SmallVec::new(),
+            Some(source.resolve_total_size(root_size)?),
+        )),
     }
 }
 
@@ -337,186 +351,63 @@ fn apply_join<'a>(
     }
 }
 
-/// Execute a size-aware [`ExternalFetch`] synchronously against `input`, using
-/// `partial_decode_many` with a single `size` fallback unless a range covers the whole object.
-fn sync_fetch_with_size<'a, H: SyncBytesPartialDecoderTraits + ?Sized>(
-    fetch: ExternalFetch<'_>,
-    size_source: &ByteSource<'a>,
-    input: &H,
-    options: &CodecOptions,
-    resources: &Resources,
-) -> Result<Reads<'a>, CodecIoError> {
-    match fetch {
-        ExternalFetch::SizeOnly => match input.size()? {
-            None => Ok(Reads::Missing),
-            Some(root_size) => Ok(Reads::present_with_size(
-                SmallVec::new(),
-                Some(size_source.resolve_total_size(root_size)?),
-            )),
-        },
-        ExternalFetch::Exists => Ok(exists_reads(input.exists()?)),
-        ExternalFetch::Single(resolved) => {
-            let ext_range = resolved.external_range();
-            let Some(bytes) = input.partial_decode(ext_range, options, resources)? else {
-                return Ok(Reads::Missing);
-            };
-            let root_size = if ext_range == ByteRange::FromStart(0, None) {
-                Some(bytes.len() as u64)
-            } else {
-                input.size()?
-            };
-            let reads = finish_single(resolved, Some(bytes))?;
-            Ok(attach_total_size(reads, size_source, root_size)?)
-        }
-        ExternalFetch::ManyPlain(ranges) => {
-            let Some(raw) =
-                input.partial_decode_many(Box::new(ranges.iter().copied()), options, resources)?
-            else {
-                return Ok(Reads::Missing);
-            };
-            let root_size = match inferred_full_read_size(ranges.iter().copied(), &raw) {
-                Some(sz) => Some(sz),
-                None => input.size()?,
-            };
-            let reads = finish_many_plain(ranges, Some(raw))?;
-            Ok(attach_total_size(reads, size_source, root_size)?)
-        }
-        ExternalFetch::Many(resolved) => {
-            let Some(raw) = input.partial_decode_many(
-                Box::new(resolved.iter().map(ResolvedRange::external_range)),
-                options,
-                resources,
-            )?
-            else {
-                return Ok(Reads::Missing);
-            };
-            let root_size = match inferred_full_read_size(
-                resolved.iter().map(ResolvedRange::external_range),
-                &raw,
-            ) {
-                Some(sz) => Some(sz),
-                None => input.size()?,
-            };
-            let reads = finish_many(&resolved, Some(raw))?;
-            Ok(attach_total_size(reads, size_source, root_size)?)
-        }
-    }
-}
-
 /// Execute a [`PreparedFetch`] synchronously against `input`.
+///
+/// The size of the root object is queried only if `size_source` is set and no range reads the whole object.
 fn sync_fetch<'a, H: SyncBytesPartialDecoderTraits + ?Sized>(
     prepared: PreparedFetch<'a, '_>,
     input: &H,
     options: &CodecOptions,
     resources: &Resources,
 ) -> Result<Reads<'a>, CodecIoError> {
-    match prepared {
-        PreparedFetch::Immediate(reads) => Ok(reads),
-        PreparedFetch::External {
-            fetch,
-            size_source: None,
-        } => match fetch {
-            ExternalFetch::Single(resolved) => {
-                let raw = input.partial_decode(resolved.external_range(), options, resources)?;
-                Ok(finish_single(resolved, raw)?)
-            }
-            ExternalFetch::ManyPlain(ranges) => {
-                let raw = input.partial_decode_many(
-                    Box::new(ranges.iter().copied()),
-                    options,
-                    resources,
-                )?;
-                Ok(finish_many_plain(ranges, raw)?)
-            }
-            ExternalFetch::Many(resolved) => {
-                let raw = input.partial_decode_many(
-                    Box::new(resolved.iter().map(ResolvedRange::external_range)),
-                    options,
-                    resources,
-                )?;
-                Ok(finish_many(&resolved, raw)?)
-            }
-            ExternalFetch::SizeOnly => {
-                Err(CodecError::Other("size-only fetch missing byte source".to_string()).into())
-            }
-            ExternalFetch::Exists => Ok(exists_reads(input.exists()?)),
-        },
-        PreparedFetch::External {
-            fetch,
-            size_source: Some(size_source),
-        } => sync_fetch_with_size(fetch, size_source, input, options, resources),
-    }
-}
-
-/// Owned external range fetch resolved once for a batched `partial_decode_many`.
-enum BatchedFetch {
-    Single(ResolvedRange),
-    ManyPlain(SmallVec<[ByteRange; 1]>),
-    Many(Vec<ResolvedRange>),
-}
-
-impl BatchedFetch {
-    /// Resolve an external `ReadIntent::Ranges` fetch once and push its external ranges to `out`.
-    fn resolve_and_push(
-        source: &ByteSource<'_>,
-        ranges: &mut SmallVec<[ByteRange; 1]>,
-        out: &mut Vec<ByteRange>,
-    ) -> Result<Self, CodecError> {
-        match ranges.as_slice() {
-            [single] => {
-                let resolved = source.resolve_range(*single)?;
-                out.push(resolved.external_range());
-                Ok(Self::Single(resolved))
-            }
-            many if source.is_untransformed_external() => {
-                out.extend_from_slice(many);
-                Ok(Self::ManyPlain(std::mem::take(ranges)))
-            }
-            many => {
-                let resolved: Vec<ResolvedRange> = many
-                    .iter()
-                    .map(|&range| source.resolve_range(range))
-                    .collect::<Result<_, _>>()?;
-                out.extend(resolved.iter().map(ResolvedRange::external_range));
-                Ok(Self::Many(resolved))
-            }
+    let (fetch, size_source) = match prepared {
+        PreparedFetch::Immediate(reads) => return Ok(reads),
+        PreparedFetch::External { fetch, size_source } => (fetch, size_source),
+    };
+    let (reads, root_size) = match fetch {
+        ExternalFetch::SizeOnly(source) => {
+            return Ok(size_only_reads(source, input.size()?)?);
         }
-    }
-
-    /// Finish this batched fetch directly from the front of `raw` without an intermediate `Vec`.
-    fn finish<'a, 'r>(
-        self,
-        raw: &mut impl Iterator<Item = CowBytes<'r>>,
-    ) -> Result<Reads<'a>, CodecError> {
-        match self {
-            Self::Single(resolved) => match raw.next() {
-                Some(bytes) => finish_single(resolved, Some(bytes)),
-                None => Err(CodecError::Other(
-                    "storage returned too few byte ranges".to_string(),
-                )),
-            },
-            Self::ManyPlain(ranges) => {
-                let mut slices = SmallVec::with_capacity(ranges.len());
-                for &range in &ranges {
-                    let bytes = raw.next().ok_or_else(|| {
-                        CodecError::Other("storage returned too few byte ranges".to_string())
-                    })?;
-                    validate_plain_range_len(range, &bytes)?;
-                    slices.push(bytes.into_static());
-                }
-                Ok(Reads::present(slices))
-            }
-            Self::Many(resolved) => {
-                let mut slices = SmallVec::with_capacity(resolved.len());
-                for r in &resolved {
-                    let bytes = raw.next().ok_or_else(|| {
-                        CodecError::Other("storage returned too few byte ranges".to_string())
-                    })?;
-                    slices.push(r.finish(bytes.into_static())?);
-                }
-                Ok(Reads::present(slices))
-            }
+        ExternalFetch::Exists => return Ok(exists_reads(input.exists()?)),
+        ExternalFetch::Single(resolved) => {
+            let range = resolved.external_range();
+            let raw = input.partial_decode(range, options, resources)?;
+            let root_size =
+                size_source.and_then(|_| inferred_full_read_size([range], raw.as_slice()));
+            (finish_single(resolved, raw)?, root_size)
         }
+        ExternalFetch::ManyPlain(ranges) => {
+            let raw =
+                input.partial_decode_many(Box::new(ranges.iter().copied()), options, resources)?;
+            let root_size = size_source.and_then(|_| {
+                inferred_full_read_size(ranges.iter().copied(), raw.as_deref().unwrap_or_default())
+            });
+            (finish_many_plain(ranges, raw)?, root_size)
+        }
+        ExternalFetch::Many(resolved) => {
+            let raw = input.partial_decode_many(
+                Box::new(resolved.iter().map(ResolvedRange::external_range)),
+                options,
+                resources,
+            )?;
+            let root_size = size_source.and_then(|_| {
+                inferred_full_read_size(
+                    resolved.iter().map(ResolvedRange::external_range),
+                    raw.as_deref().unwrap_or_default(),
+                )
+            });
+            (finish_many(&resolved, raw)?, root_size)
+        }
+    };
+    match size_source {
+        Some(source) if !matches!(reads, Reads::Missing) => {
+            let root_size = match root_size {
+                Some(root_size) => Some(root_size),
+                None => input.size()?,
+            };
+            Ok(attach_total_size(reads, source, root_size)?)
+        }
+        _ => Ok(reads),
     }
 }
 
@@ -545,59 +436,57 @@ impl<'a> From<ChildStep<'a>> for IndexedChild<'a> {
 
 /// Pre-resolved batched external range reads for a [`ChildGroup`].
 struct BatchedGroup {
-    ranges: Vec<ByteRange>,
-    /// `(position_in_children, resolved_fetch)` pairs in child order.
-    fetches: Vec<(usize, BatchedFetch)>,
+    /// The resolved ranges of every batched read, in child order.
+    resolved: Vec<ResolvedRange>,
+    /// `(position_in_children, num_ranges)` pairs in child order.
+    fetches: Vec<(usize, usize)>,
 }
 
 /// Resolve and collect the external ranges of `children` in child order if at least two can share one `partial_decode_many`.
 ///
 /// Each store decides how to issue the ranges of one call (e.g. merging nearby ranges into fewer requests), which it cannot do for separate calls.
 fn prepare_batched_ranges(
-    children: &mut [(usize, IndexedChild<'_>)],
+    children: &[(usize, IndexedChild<'_>)],
 ) -> Result<Option<BatchedGroup>, CodecError> {
-    let mut num_batchable = 0usize;
-    let mut total_ranges = 0usize;
-    for (_, child) in children.iter() {
-        if let IndexedChild::Read {
-            source,
-            intent: ReadIntent::Ranges(ranges),
-        } = child
-            && source.is_external()
-        {
-            num_batchable += 1;
-            total_ranges += ranges.len();
-        }
-    }
+    let batchable = || {
+        children.iter().enumerate().filter_map(|(pos, (_, child))| {
+            if let IndexedChild::Read {
+                source,
+                intent: ReadIntent::Ranges(ranges),
+            } = child
+                && source.is_external()
+            {
+                Some((pos, source, ranges))
+            } else {
+                None
+            }
+        })
+    };
+    let (num_batchable, total_ranges) = batchable()
+        .fold((0usize, 0usize), |(children, total), (_, _, ranges)| {
+            (children + 1, total + ranges.len())
+        });
     if num_batchable < 2 {
         return Ok(None);
     }
-    let mut out = Vec::with_capacity(total_ranges);
+    let mut resolved = Vec::with_capacity(total_ranges);
     let mut fetches = Vec::with_capacity(num_batchable);
-    for (pos, (_, child)) in children.iter_mut().enumerate() {
-        if let IndexedChild::Read {
-            source,
-            intent: ReadIntent::Ranges(ranges),
-        } = child
-            && source.is_external()
-        {
-            let fetch = BatchedFetch::resolve_and_push(source, ranges, &mut out)?;
-            fetches.push((pos, fetch));
+    for (pos, source, ranges) in batchable() {
+        for &range in ranges {
+            resolved.push(source.resolve_range(range)?);
         }
+        fetches.push((pos, ranges.len()));
     }
-    Ok(Some(BatchedGroup {
-        ranges: out,
-        fetches,
-    }))
+    Ok(Some(BatchedGroup { resolved, fetches }))
 }
 
-/// Replace each batchable read of `children` with its slices of `raw`, the result of a batched `partial_decode_many` of `num_ranges` ranges.
+/// Replace each batched read of `children` with its slices of `raw`, the result of a `partial_decode_many` of the ranges of `group`.
 fn distribute_batched_reads<'a>(
     children: &mut [(usize, IndexedChild<'a>)],
-    fetches: Vec<(usize, BatchedFetch)>,
+    group: &BatchedGroup,
     raw: Option<Vec<CowBytes<'_>>>,
-    num_ranges: usize,
 ) -> Result<(), CodecError> {
+    let num_ranges = group.resolved.len();
     let mut raw = match raw {
         Some(raw) if raw.len() == num_ranges => Some(raw.into_iter()),
         Some(raw) => {
@@ -608,13 +497,19 @@ fn distribute_batched_reads<'a>(
         }
         None => None,
     };
-    for (pos, fetch) in fetches {
+    let mut resolved = group.resolved.iter();
+    for &(pos, count) in &group.fetches {
         let (_, child) = children.get_mut(pos).ok_or_else(|| {
             CodecError::Other(format!("batched child position {pos} out of bounds"))
         })?;
-        let reads = match raw.as_mut() {
-            Some(raw) => fetch.finish(raw)?,
-            None => Reads::Missing,
+        let reads = if let Some(raw) = raw.as_mut() {
+            let mut slices = SmallVec::with_capacity(count);
+            for (range, bytes) in std::iter::zip(resolved.by_ref().take(count), raw) {
+                slices.push(range.finish(bytes.into_static())?);
+            }
+            Reads::present(slices)
+        } else {
+            Reads::Missing
         };
         *child = IndexedChild::Compute(reads);
     }
@@ -639,11 +534,11 @@ fn step_child_group<'a>(
     num_groups: usize,
     len: usize,
 ) -> Result<ChildGroup<'a>, CodecError> {
-    let mut children = (group..len)
+    let children = (group..len)
         .step_by(num_groups)
         .map(|i| Ok((i, IndexedChild::from(indexed.step(i)?))))
         .collect::<Result<Vec<_>, CodecError>>()?;
-    let batched = prepare_batched_ranges(&mut children)?;
+    let batched = prepare_batched_ranges(&children)?;
     Ok(ChildGroup { children, batched })
 }
 
@@ -785,14 +680,13 @@ fn drive_fork_sync<'a, H: SyncBytesPartialDecoderTraits + ?Sized>(
                     mut children,
                     batched,
                 } = step_child_group(indexed_ref, group, num_groups, len)?;
-                if let Some(BatchedGroup { ranges, fetches }) = batched {
-                    let num_ranges = ranges.len();
+                if let Some(batched) = batched {
                     let raw = input.partial_decode_many(
-                        Box::new(ranges.into_iter()),
+                        Box::new(batched.resolved.iter().map(ResolvedRange::external_range)),
                         options,
                         &inner_resources,
                     )?;
-                    distribute_batched_reads(&mut children, fetches, raw, num_ranges)?;
+                    distribute_batched_reads(&mut children, &batched, raw)?;
                 }
                 let mut values = Vec::with_capacity(if wants_values { children.len() } else { 0 });
                 for (i, child) in children {
@@ -998,124 +892,76 @@ maybe_send_sync::cfg_not_send! {
     type BoxForkFuture<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + 'a>>;
 }
 
-/// Execute a size-aware [`ExternalFetch`] asynchronously against `input`, using
-/// `partial_decode_many` with a single `size` fallback unless a range covers the whole object.
+/// Query the size of the root object of `source` with `input` and attach it to `reads`.
 #[cfg(feature = "async")]
-async fn async_fetch_with_size<'a, H: AsyncBytesPartialDecoderTraits + ?Sized>(
-    fetch: ExternalFetch<'_>,
-    size_source: &ByteSource<'a>,
+async fn async_attach_total_size<'a, H: AsyncBytesPartialDecoderTraits + ?Sized>(
+    reads: Reads<'a>,
+    source: &ByteSource<'a>,
     input: &H,
-    options: &CodecOptions,
-    resources: &Resources,
 ) -> Result<Reads<'a>, CodecIoError> {
-    match fetch {
-        ExternalFetch::SizeOnly => match input.size().await? {
-            None => Ok(Reads::Missing),
-            Some(root_size) => Ok(Reads::present_with_size(
-                SmallVec::new(),
-                Some(size_source.resolve_total_size(root_size)?),
-            )),
-        },
-        ExternalFetch::Exists => Ok(exists_reads(input.exists().await?)),
-        ExternalFetch::Single(resolved) => {
-            let ext_range = resolved.external_range();
-            let Some(bytes) = input.partial_decode(ext_range, options, resources).await? else {
-                return Ok(Reads::Missing);
-            };
-            let root_size = if ext_range == ByteRange::FromStart(0, None) {
-                Some(bytes.len() as u64)
-            } else {
-                input.size().await?
-            };
-            let reads = finish_single(resolved, Some(bytes))?;
-            Ok(attach_total_size(reads, size_source, root_size)?)
-        }
-        ExternalFetch::ManyPlain(ranges) => {
-            let Some(raw) = input
-                .partial_decode_many(Box::new(ranges.iter().copied()), options, resources)
-                .await?
-            else {
-                return Ok(Reads::Missing);
-            };
-            let root_size = match inferred_full_read_size(ranges.iter().copied(), &raw) {
-                Some(sz) => Some(sz),
-                None => input.size().await?,
-            };
-            let reads = finish_many_plain(ranges, Some(raw))?;
-            Ok(attach_total_size(reads, size_source, root_size)?)
-        }
-        ExternalFetch::Many(resolved) => {
-            let Some(raw) = input
-                .partial_decode_many(
-                    Box::new(resolved.iter().map(ResolvedRange::external_range)),
-                    options,
-                    resources,
-                )
-                .await?
-            else {
-                return Ok(Reads::Missing);
-            };
-            let root_size = match inferred_full_read_size(
-                resolved.iter().map(ResolvedRange::external_range),
-                &raw,
-            ) {
-                Some(sz) => Some(sz),
-                None => input.size().await?,
-            };
-            let reads = finish_many(&resolved, Some(raw))?;
-            Ok(attach_total_size(reads, size_source, root_size)?)
-        }
-    }
+    let root_size = input.size().await?;
+    Ok(attach_total_size(reads, source, root_size)?)
 }
 
 /// Execute an external [`ExternalFetch`] asynchronously against `input`.
+///
+/// The size of the root object is queried only if `size_source` is set and no range reads the whole object.
 #[cfg(feature = "async")]
 async fn async_fetch<'a, H: AsyncBytesPartialDecoderTraits + ?Sized>(
-    fetch: ExternalFetch<'_>,
+    fetch: ExternalFetch<'a, '_>,
     size_source: Option<&ByteSource<'a>>,
     input: &H,
     options: &CodecOptions,
     resources: &Resources,
 ) -> Result<Reads<'a>, CodecIoError> {
-    match size_source {
-        None => match fetch {
-            ExternalFetch::Single(resolved) => {
-                let raw = input
-                    .partial_decode(resolved.external_range(), options, resources)
-                    .await?;
-                Ok(finish_single(resolved, raw)?)
-            }
-            ExternalFetch::ManyPlain(ranges) => {
-                let raw = input
-                    .partial_decode_many(Box::new(ranges.iter().copied()), options, resources)
-                    .await?;
-                Ok(finish_many_plain(ranges, raw)?)
-            }
-            ExternalFetch::Many(resolved) => {
-                let raw = input
-                    .partial_decode_many(
-                        Box::new(resolved.iter().map(ResolvedRange::external_range)),
-                        options,
-                        resources,
-                    )
-                    .await?;
-                Ok(finish_many(&resolved, raw)?)
-            }
-            ExternalFetch::SizeOnly => {
-                Err(CodecError::Other("size-only fetch missing byte source".to_string()).into())
-            }
-            ExternalFetch::Exists => Ok(exists_reads(input.exists().await?)),
-        },
-        Some(size_source) => {
-            Box::pin(async_fetch_with_size(
-                fetch,
-                size_source,
-                input,
-                options,
-                resources,
-            ))
-            .await
+    let (reads, root_size) = match fetch {
+        ExternalFetch::SizeOnly(source) => {
+            return Ok(size_only_reads(source, input.size().await?)?);
         }
+        ExternalFetch::Exists => return Ok(exists_reads(input.exists().await?)),
+        ExternalFetch::Single(resolved) => {
+            let range = resolved.external_range();
+            let raw = input.partial_decode(range, options, resources).await?;
+            let root_size =
+                size_source.and_then(|_| inferred_full_read_size([range], raw.as_slice()));
+            (finish_single(resolved, raw)?, root_size)
+        }
+        ExternalFetch::ManyPlain(ranges) => {
+            let raw = input
+                .partial_decode_many(Box::new(ranges.iter().copied()), options, resources)
+                .await?;
+            let root_size = size_source.and_then(|_| {
+                inferred_full_read_size(ranges.iter().copied(), raw.as_deref().unwrap_or_default())
+            });
+            (finish_many_plain(ranges, raw)?, root_size)
+        }
+        ExternalFetch::Many(resolved) => {
+            let raw = input
+                .partial_decode_many(
+                    Box::new(resolved.iter().map(ResolvedRange::external_range)),
+                    options,
+                    resources,
+                )
+                .await?;
+            let root_size = size_source.and_then(|_| {
+                inferred_full_read_size(
+                    resolved.iter().map(ResolvedRange::external_range),
+                    raw.as_deref().unwrap_or_default(),
+                )
+            });
+            (finish_many(&resolved, raw)?, root_size)
+        }
+    };
+    match size_source {
+        Some(source) if !matches!(reads, Reads::Missing) => {
+            if root_size.is_some() {
+                Ok(attach_total_size(reads, source, root_size)?)
+            } else {
+                // Boxed to keep the size query out of the common future.
+                Box::pin(async_attach_total_size(reads, source, input)).await
+            }
+        }
+        _ => Ok(reads),
     }
 }
 
@@ -1238,16 +1084,17 @@ async fn drive_fork_async<'a, H: AsyncBytesPartialDecoderTraits + ?Sized>(
                         mut children,
                         batched,
                     } = step_child_group(indexed_ref, group, num_groups, len)?;
-                    if let Some(BatchedGroup { ranges, fetches }) = batched {
-                        let num_ranges = ranges.len();
+                    if let Some(batched) = batched {
                         let raw = input
                             .partial_decode_many(
-                                Box::new(ranges.into_iter()),
+                                Box::new(
+                                    batched.resolved.iter().map(ResolvedRange::external_range),
+                                ),
                                 options,
                                 inner_resources,
                             )
                             .await?;
-                        distribute_batched_reads(&mut children, fetches, raw, num_ranges)?;
+                        distribute_batched_reads(&mut children, &batched, raw)?;
                     }
                     let mut values =
                         Vec::with_capacity(if wants_values { children.len() } else { 0 });
