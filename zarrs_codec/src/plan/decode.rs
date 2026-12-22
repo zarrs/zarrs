@@ -200,6 +200,23 @@ pub struct DecodeRequest<'a> {
     pub target: TaskTarget<'a>,
 }
 
+impl DecodeRequest<'_> {
+    /// Validate the indexer against a chunk of `shape` and the target against the indexer, returning the number of requested elements.
+    ///
+    /// # Errors
+    /// Returns a [`CodecError`] if the indexer is invalid for `shape` or the target has a mismatched element count.
+    pub fn validate(&self, shape: &[NonZeroU64]) -> Result<u64, CodecError> {
+        self.indexer.validate(shape)?;
+        let num_elements = self.indexer.as_indexer().len();
+        match self.target.num_elements() {
+            Some(target_len) if target_len != num_elements => {
+                Err(InvalidNumberOfElementsError::new(target_len, num_elements).into())
+            }
+            _ => Ok(num_elements),
+        }
+    }
+}
+
 /// Object-safe wrapper around a post-decode closure for [`ArrayToArrayDecodePlan::Mapped`].
 trait MappedDecodeFnBox<'a>: MaybeSend {
     fn call(
@@ -322,13 +339,7 @@ pub fn plan_elementwise_decode_request<'a>(
     shape: &[NonZeroU64],
     request: DecodeRequest<'a>,
 ) -> Result<ArrayToArrayDecodePlan<'a>, CodecError> {
-    request.indexer.validate(shape)?;
-    let num_elements = request.indexer.as_indexer().len();
-    if let Some(target_len) = request.target.num_elements()
-        && target_len != num_elements
-    {
-        return Err(InvalidNumberOfElementsError::new(target_len, num_elements).into());
-    }
+    let num_elements = request.validate(shape)?;
     let Some(num_elements_nz) = NonZeroU64::new(num_elements) else {
         let DecodeRequest { indexer, target } = request;
         return Ok(ArrayToArrayDecodePlan::mapped(

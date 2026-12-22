@@ -14,8 +14,8 @@ use zarrs_codec::{
     ArrayToBytesCodecDirectDecodeTraits, ArrayToBytesCodecDirectDecoder, ArrayToBytesCodecTraits,
     BytesDecodeInput, CodecCreateError, CodecError, CodecMetadataOptions, CodecOptions,
     CodecSpecificOptions, CodecTraits, ComputeResources, ExpectedFixedLengthBytesError,
-    InvalidBytesLengthError, InvalidNumberOfElementsError, RecommendedConcurrency,
-    UnboundArrayToBytesCodecTraits, decode_into_array_bytes_target,
+    InvalidBytesLengthError, RecommendedConcurrency, UnboundArrayToBytesCodecTraits,
+    decode_into_array_bytes_target,
 };
 use zarrs_plugin::{ExtensionAliasesV3, ZarrVersion};
 use zarrs_storage::byte_range::ByteRange;
@@ -561,16 +561,8 @@ impl ArrayToBytesCodecTraits for BytesCodecBound {
         if request.indexer.is_whole(shape) {
             return plan_decode_whole(self, source, shape, request, options);
         }
-        request.indexer.validate(shape)?;
+        let num_elements = request.validate(shape)?;
         let indexer = request.indexer.as_indexer();
-        let num_elements = indexer.len();
-        if let Some(target_num_elements) = request.target.num_elements()
-            && target_num_elements != num_elements
-        {
-            return Err(
-                InvalidNumberOfElementsError::new(target_num_elements, num_elements).into(),
-            );
-        }
 
         let Some(num_elements_nz) = NonZeroU64::new(num_elements) else {
             if let Some(fill_value) = &self.fill_value {

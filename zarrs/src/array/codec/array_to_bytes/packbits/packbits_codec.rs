@@ -579,15 +579,7 @@ impl ArrayToBytesCodecTraits for PackBitsCodecBound {
         if request.indexer.is_whole(shape) {
             return plan_decode_whole(self, source, shape, request, options);
         }
-        request.indexer.validate(shape)?;
-        let num_elements = request.indexer.as_indexer().len();
-        if let Some(target_num_elements) = request.target.num_elements()
-            && target_num_elements != num_elements
-        {
-            return Err(
-                InvalidNumberOfElementsError::new(target_num_elements, num_elements).into(),
-            );
-        }
+        let num_elements = request.validate(shape)?;
         if num_elements == 0 {
             if let Some(fill_value) = &self.fill_value {
                 return Ok(Task::ready(place_fill_value(

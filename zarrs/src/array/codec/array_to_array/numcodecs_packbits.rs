@@ -393,17 +393,7 @@ impl ArrayToArrayCodecTraits for NumcodecsPackBitsCodecBound {
     ) -> Result<zarrs_codec::plan::ArrayToArrayDecodePlan<'a>, CodecError> {
         use zarrs_codec::plan::{ArrayToArrayDecodePlan, PlanIndexer, place_decoded};
 
-        request.indexer.validate(shape)?;
-        let num_elements = request.indexer.as_indexer().len();
-        if let Some(target_num_elements) = request.target.num_elements()
-            && target_num_elements != num_elements
-        {
-            return Err(zarrs_codec::InvalidNumberOfElementsError::new(
-                target_num_elements,
-                num_elements,
-            )
-            .into());
-        }
+        let num_elements = request.validate(shape)?;
         let packed_ranges = Arc::new(
             self.packbits
                 .packed_bit_and_byte_ranges(shape, request.indexer.as_indexer())?,

@@ -318,7 +318,7 @@ impl ArrayToArrayCodecTraits for TransposeCodecBound {
         use zarrs_codec::plan::{ArrayToArrayDecodePlan, DecodeRequest, PlanIndexer};
 
         self.validate(shape)?;
-        request.indexer.validate(shape)?;
+        request.validate(shape)?;
 
         if let Some(subset) = request.indexer.as_array_subset() {
             let transposed_subset = get_transposed_array_subset(&self.order.0, shape, subset)?;
@@ -330,26 +330,17 @@ impl ArrayToArrayCodecTraits for TransposeCodecBound {
                 }));
             }
             let mut target = request.target;
-            if let Some(target_num_elements) = target.num_elements() {
-                if target_num_elements != subset.num_elements() {
-                    return Err(zarrs_codec::InvalidNumberOfElementsError::new(
-                        target_num_elements,
-                        subset.num_elements(),
-                    )
-                    .into());
-                }
-                let permuted = target
-                    .with_target_mut(|t| {
-                        (t.shape() == sub_shape.as_ref() || t.reshape_in_place(sub_shape.as_ref()))
-                            && t.permute_axes_in_place(&self.order.0)
-                    })
-                    .unwrap_or(false);
-                if permuted {
-                    return Ok(ArrayToArrayDecodePlan::PassThrough(DecodeRequest {
-                        indexer: PlanIndexer::Subset(transposed_subset),
-                        target,
-                    }));
-                }
+            let permuted = target
+                .with_target_mut(|t| {
+                    (t.shape() == sub_shape.as_ref() || t.reshape_in_place(sub_shape.as_ref()))
+                        && t.permute_axes_in_place(&self.order.0)
+                })
+                .unwrap_or(false);
+            if permuted {
+                return Ok(ArrayToArrayDecodePlan::PassThrough(DecodeRequest {
+                    indexer: PlanIndexer::Subset(transposed_subset),
+                    target,
+                }));
             }
             let decoded_shape = Self::non_zero_shape(&sub_shape)?;
             Ok(ArrayToArrayDecodePlan::Subarray {

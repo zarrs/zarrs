@@ -13,9 +13,8 @@ use zarrs_codec::plan::{
 };
 use zarrs_codec::{
     ArrayBytes, ArrayCodecTraits, ArrayToBytesCodecDecodeIntoExt as _, ArrayToBytesCodecTraits,
-    BytesDecodeInput, CodecError, CodecOptions, CowBytes, InvalidNumberOfElementsError,
-    RecommendedConcurrency, copy_fill_value_into, copy_fill_value_into_elements,
-    decode_into_array_bytes_target_elements,
+    BytesDecodeInput, CodecError, CodecOptions, CowBytes, RecommendedConcurrency,
+    copy_fill_value_into, copy_fill_value_into_elements, decode_into_array_bytes_target_elements,
 };
 use zarrs_storage::byte_range::ByteRange;
 
@@ -185,23 +184,6 @@ impl SubsetPlanLayout {
 /// Returns `true` if a shard of `shape` has a single subchunk.
 fn has_single_subchunk(shape: &[NonZeroU64], subchunk_shape: &[NonZeroU64]) -> bool {
     std::iter::zip(shape, subchunk_shape).all(|(s, c)| s <= c)
-}
-
-/// Validate a decode `request` against a shard of `shape`.
-fn validate_decode_request(
-    request: &DecodeRequest<'_>,
-    shape: &[NonZeroU64],
-) -> Result<(), CodecError> {
-    request.indexer.validate(shape)?;
-    let expected_elements = request.indexer.as_indexer().len();
-    if let Some(target_num_elements) = request.target.num_elements()
-        && target_num_elements != expected_elements
-    {
-        return Err(
-            InvalidNumberOfElementsError::new(target_num_elements, expected_elements).into(),
-        );
-    }
-    Ok(())
 }
 
 /// If `subset` is non-empty and lies wholly inside one subchunk, return that subchunk's coordinates.
@@ -535,7 +517,7 @@ impl PreparedDecoder for ShardDecoder {
         request: DecodeRequest<'a>,
         options: &CodecOptions,
     ) -> Result<Task<'a>, CodecError> {
-        validate_decode_request(&request, &self.shape)?;
+        request.validate(&self.shape)?;
         if self.shard_index.is_none() {
             return Ok(Task::ready(place_fill_value(
                 self.codec.data_type(),
@@ -655,7 +637,7 @@ impl ShardingCodecBound {
         self.inner_codecs
             .fill_value()
             .ok_or(CodecError::UndefinedFillValue)?;
-        validate_decode_request(&request, shape)?;
+        request.validate(shape)?;
         let index_layout = self.index_layout(shape)?;
         let index_encoded_size = index_layout.encoded_size;
         let shape_owned: SmallVec<[NonZeroU64; 4]> = shape.into();

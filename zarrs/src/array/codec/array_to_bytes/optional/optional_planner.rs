@@ -13,8 +13,7 @@ use zarrs_codec::plan::{
 };
 use zarrs_codec::{
     ArrayBytesMask, ArrayToBytesCodecTraits, BytesRepresentation, CodecError, CodecOptions,
-    ComputeResources, CowBytes, InvalidBytesLengthError, InvalidNumberOfElementsError,
-    decode_into_array_bytes_target,
+    ComputeResources, CowBytes, InvalidBytesLengthError, decode_into_array_bytes_target,
 };
 use zarrs_metadata::ChunkShape;
 use zarrs_plugin::MaybeSend;
@@ -307,16 +306,6 @@ enum SparseData<'a> {
     Prepared(Arc<dyn PreparedDecoder>),
 }
 
-fn validate_request_target(request: &DecodeRequest<'_>) -> Result<(), CodecError> {
-    if let Some(target) = request.target.as_target() {
-        let expected = request.indexer.as_indexer().len();
-        if target.num_elements() != expected {
-            return Err(InvalidNumberOfElementsError::new(target.num_elements(), expected).into());
-        }
-    }
-    Ok(())
-}
-
 /// Return the shape of the sparse data of a chunk with `valid_count` present elements.
 fn sparse_data_shape(valid_count: usize) -> Result<[NonZeroU64; 1], CodecError> {
     let len = NonZeroU64::new(valid_count as u64).ok_or_else(|| {
@@ -449,8 +438,7 @@ impl PreparedDecoder for OptionalPreparedDecoder {
         request: DecodeRequest<'a>,
         options: &CodecOptions,
     ) -> Result<Task<'a>, CodecError> {
-        request.indexer.validate(&self.shape)?;
-        validate_request_target(&request)?;
+        request.validate(&self.shape)?;
 
         if request.indexer.as_indexer().is_empty() {
             return Ok(Task::ready(place_empty_optional(
@@ -605,8 +593,7 @@ impl OptionalCodecBound {
         request: DecodeRequest<'a>,
         options: &CodecOptions,
     ) -> Result<Task<'a>, CodecError> {
-        request.indexer.validate(shape)?;
-        validate_request_target(&request)?;
+        request.validate(shape)?;
 
         if request.indexer.as_indexer().is_empty() {
             if self.fill_value.is_some() {
