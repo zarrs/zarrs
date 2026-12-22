@@ -167,6 +167,33 @@ fn prefix_rank(mask: &[u8], block_prefix: &[u64], idx: usize) -> u64 {
     block_prefix[block_idx] + in_block
 }
 
+/// Gather the mask bytes of the elements of `indexer`, and the `rank` of each valid element.
+///
+/// `rank` returns the number of valid elements before an in-bounds element of `mask`.
+#[inline]
+fn gather_mask_and_ranks(
+    indexer: &dyn Indexer,
+    shape_u64: &[u64],
+    mask: &[u8],
+    req_len: usize,
+    rank: impl Fn(usize) -> u64,
+) -> Result<(Vec<u8>, Vec<u64>), CodecError> {
+    let mut req_mask = Vec::with_capacity(req_len);
+    let mut sparse_indices = Vec::new();
+    for idx in indexer.iter_linearised_indices(shape_u64)? {
+        let idx = usize::try_from(idx)
+            .map_err(|_| CodecError::Other("index exceeds usize".to_string()))?;
+        let m = *mask
+            .get(idx)
+            .ok_or_else(|| CodecError::Other("index out of bounds of optional mask".to_string()))?;
+        req_mask.push(m);
+        if m != 0 {
+            sparse_indices.push(rank(idx));
+        }
+    }
+    Ok((req_mask, sparse_indices))
+}
+
 /// Extract the requested mask bytes and corresponding 1D sparse data indices via mask prefix
 /// popcount.
 ///
@@ -220,23 +247,12 @@ fn extract_mask_and_sparse_indices(
     }
 
     // General path: arbitrary ordering and possible duplicate indices.
-    let mut req_mask = Vec::with_capacity(req_len);
-    let mut sparse_indices = Vec::new();
     if let Some(bp) = cached_block_prefix
         && req_len.saturating_mul(16) < mask.len()
     {
-        for idx in indexer.iter_linearised_indices(shape_u64)? {
-            let idx = usize::try_from(idx)
-                .map_err(|_| CodecError::Other("index exceeds usize".to_string()))?;
-            let m = *mask.get(idx).ok_or_else(|| {
-                CodecError::Other("index out of bounds of optional mask".to_string())
-            })?;
-            req_mask.push(m);
-            if m != 0 {
-                sparse_indices.push(prefix_rank(mask, bp, idx));
-            }
-        }
-        return Ok((req_mask, sparse_indices));
+        return gather_mask_and_ranks(indexer, shape_u64, mask, req_len, |idx| {
+            prefix_rank(mask, bp, idx)
+        });
     }
 
     // One-shot general path (no cached prefix table):
@@ -244,17 +260,9 @@ fn extract_mask_and_sparse_indices(
     // full u64 table); otherwise use a flat O(1) prefix table so dense subchunk lookups stay fast.
     if mask.len() > 65_536 && req_len.saturating_mul(32) < mask.len() {
         let block_prefix = build_block_prefix(mask, valid_count);
-        for idx in indexer.iter_linearised_indices(shape_u64)? {
-            let idx = usize::try_from(idx)
-                .map_err(|_| CodecError::Other("index exceeds usize".to_string()))?;
-            let m = *mask.get(idx).ok_or_else(|| {
-                CodecError::Other("index out of bounds of optional mask".to_string())
-            })?;
-            req_mask.push(m);
-            if m != 0 {
-                sparse_indices.push(prefix_rank(mask, &block_prefix, idx));
-            }
-        }
+        gather_mask_and_ranks(indexer, shape_u64, mask, req_len, |idx| {
+            prefix_rank(mask, &block_prefix, idx)
+        })
     } else if u32::try_from(valid_count).is_ok() {
         let mut prefix = Vec::with_capacity(mask.len());
         let mut running = 0u32;
@@ -262,17 +270,9 @@ fn extract_mask_and_sparse_indices(
             prefix.push(running);
             running += u32::from(b != 0);
         }
-        for idx in indexer.iter_linearised_indices(shape_u64)? {
-            let idx = usize::try_from(idx)
-                .map_err(|_| CodecError::Other("index exceeds usize".to_string()))?;
-            let m = *mask.get(idx).ok_or_else(|| {
-                CodecError::Other("index out of bounds of optional mask".to_string())
-            })?;
-            req_mask.push(m);
-            if m != 0 {
-                sparse_indices.push(u64::from(prefix[idx]));
-            }
-        }
+        gather_mask_and_ranks(indexer, shape_u64, mask, req_len, |idx| {
+            u64::from(prefix[idx])
+        })
     } else {
         let mut prefix = Vec::with_capacity(mask.len());
         let mut running = 0u64;
@@ -280,19 +280,8 @@ fn extract_mask_and_sparse_indices(
             prefix.push(running);
             running += u64::from(b != 0);
         }
-        for idx in indexer.iter_linearised_indices(shape_u64)? {
-            let idx = usize::try_from(idx)
-                .map_err(|_| CodecError::Other("index exceeds usize".to_string()))?;
-            let m = *mask.get(idx).ok_or_else(|| {
-                CodecError::Other("index out of bounds of optional mask".to_string())
-            })?;
-            req_mask.push(m);
-            if m != 0 {
-                sparse_indices.push(prefix[idx]);
-            }
-        }
+        gather_mask_and_ranks(indexer, shape_u64, mask, req_len, |idx| prefix[idx])
     }
-    Ok((req_mask, sparse_indices))
 }
 
 /// Place the empty result of an empty selection of an `optional` data type.
