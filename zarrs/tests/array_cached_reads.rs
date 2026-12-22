@@ -682,6 +682,14 @@ mod invalid_partial_decode_validation {
         fn size_held(&self) -> usize {
             0
         }
+
+        fn needs_external_io(&self) -> bool {
+            true
+        }
+
+        fn local_subchunk_grids(&self) -> Result<Vec<Option<zarrs::array::ChunkGrid>>, CodecError> {
+            Ok(Vec::new())
+        }
     }
 
     impl ArrayToBytesCodecTraits for TruncatingPartialCodecBound {

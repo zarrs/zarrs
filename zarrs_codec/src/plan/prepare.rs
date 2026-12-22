@@ -44,17 +44,15 @@ pub trait PreparedDecoder: core::fmt::Debug + MaybeSend + MaybeSync {
     /// Prepared decoders that have already materialized all chunk state in memory (or established
     /// that the chunk is missing) return `false`, allowing drivers to release external storage
     /// handles after preparation.
-    fn needs_external_io(&self) -> bool {
-        true
-    }
+    fn needs_external_io(&self) -> bool;
 
     /// Return the chunk-local subchunk grid hierarchy ordered from outermost to innermost.
     ///
+    /// This is empty if the chunk has no subchunks.
+    ///
     /// # Errors
     /// Returns a [`CodecError`] if the local grid hierarchy cannot be resolved.
-    fn local_subchunk_grids(&self) -> Result<Vec<Option<ChunkGrid>>, CodecError> {
-        Ok(Vec::new())
-    }
+    fn local_subchunk_grids(&self) -> Result<Vec<Option<ChunkGrid>>, CodecError>;
 }
 
 /// Result of [`ArrayToBytesCodecTraits::prepare_decode`](crate::ArrayToBytesCodecTraits::prepare_decode).
@@ -93,6 +91,8 @@ impl PrepareDecode {
 }
 
 /// A [`PreparedDecoder`] that delegates each partial decode to a codec over a [`ByteSource`].
+///
+/// It reports no local subchunk grids, so it is only suitable for codecs without subchunks.
 #[derive(Debug)]
 pub struct SourceDecoder {
     codec: ArrayToBytesCodec,
@@ -139,6 +139,10 @@ impl PreparedDecoder for SourceDecoder {
 
     fn needs_external_io(&self) -> bool {
         self.source.is_external()
+    }
+
+    fn local_subchunk_grids(&self) -> Result<Vec<Option<ChunkGrid>>, CodecError> {
+        Ok(Vec::new())
     }
 }
 
@@ -190,6 +194,10 @@ impl PreparedDecoder for MissingDecoder {
 
     fn needs_external_io(&self) -> bool {
         false
+    }
+
+    fn local_subchunk_grids(&self) -> Result<Vec<Option<ChunkGrid>>, CodecError> {
+        Ok(Vec::new())
     }
 }
 

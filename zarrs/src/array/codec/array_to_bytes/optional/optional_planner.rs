@@ -2,7 +2,9 @@ use std::num::NonZeroU64;
 use std::sync::Arc;
 
 use smallvec::SmallVec;
-use zarrs_chunk_grid::{ArrayIndices, ArraySubset, Indexer, IndexerError, IndexerIterator};
+use zarrs_chunk_grid::{
+    ArrayIndices, ArraySubset, ChunkGrid, Indexer, IndexerError, IndexerIterator,
+};
 use zarrs_codec::byte_range::ByteRange;
 use zarrs_codec::plan::{
     ByteSource, DecodeRequest, MissingDecoder, Outcome, PlanIndexer, PrepareDecode,
@@ -487,6 +489,10 @@ impl PreparedDecoder for OptionalPreparedDecoder {
         self.data
             .as_ref()
             .is_some_and(|data| data.needs_external_io())
+    }
+
+    fn local_subchunk_grids(&self) -> Result<Vec<Option<ChunkGrid>>, CodecError> {
+        Ok(Vec::new())
     }
 }
 

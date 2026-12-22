@@ -1427,6 +1427,10 @@ impl zarrs_codec::plan::PreparedDecoder for LyingPreparedDecoder {
     fn needs_external_io(&self) -> bool {
         false
     }
+
+    fn local_subchunk_grids(&self) -> Result<Vec<Option<zarrs::array::ChunkGrid>>, CodecError> {
+        Ok(Vec::new())
+    }
 }
 
 #[test]
