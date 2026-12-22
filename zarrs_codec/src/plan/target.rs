@@ -128,33 +128,36 @@ impl OwnedOutput {
         Self::new_with_init(data_type, shape, Init::Zeroed)
     }
 
-    /// Build an [`OwnedOutput`] and its paired [`OwnedFixedTarget`] using `make_view` to construct
-    /// the data and optional mask views over the allocated backing buffers.
-    fn build_with_view(
+    /// As [`new`](Self::new), but with [`Init::Lazy`] the buffers are left uninitialized and the
+    /// target must only be used as the parent of a [`SubdividedTarget::new_owned`].
+    fn new_with_init(
         data_type: &DataType,
         shape: &[u64],
         init: Init,
-        make_view: impl Fn(
-            UnsafeCellSlice<'static, MaybeUninit<u8>>,
-            usize,
-        ) -> Result<
-            ArrayBytesFixedDisjointView<'static>,
-            crate::ArrayBytesFixedDisjointViewCreateError,
-        >,
     ) -> Result<Option<(Self, OwnedFixedTarget)>, CodecError> {
         let Some((data_type_size, optional_depth)) = fixed_layout(data_type) else {
             return Ok(None);
         };
         let inner = alloc_owned_inner(data_type_size, optional_depth, shape, init)?;
+        let whole = ArraySubset::new_with_shape(shape);
+        let view = |slice, element_size| {
+            // SAFETY: `slice` exclusively covers the newly allocated backing buffer.
+            unsafe {
+                ArrayBytesFixedDisjointView::new(
+                    UnsafeCellSlice::new(slice),
+                    element_size,
+                    shape,
+                    whole.clone(),
+                )
+            }
+        };
         // SAFETY: `inner` is heap-allocated behind `Arc` and kept alive by both `OwnedOutput` and
         // `OwnedFixedTarget._keepalive`; no other references to `inner.data` or `inner.masks` exist.
-        let data_slice = unsafe { view_bytes(&inner.data) };
-        let data_view = make_view(UnsafeCellSlice::new(data_slice), data_type_size)?;
+        let data_view = view(unsafe { view_bytes(&inner.data) }, data_type_size)?;
         let mut mask_views = Vec::with_capacity(optional_depth);
         for mask_cell in &inner.masks {
-            // SAFETY: as for `data_slice`.
-            let mask_slice = unsafe { view_bytes(mask_cell) };
-            mask_views.push(make_view(UnsafeCellSlice::new(mask_slice), 1)?);
+            // SAFETY: as for `data_view`.
+            mask_views.push(view(unsafe { view_bytes(mask_cell) }, 1)?);
         }
         let target = ArrayBytesTarget::from(data_view)
             .with_optional_masks(mask_views)
@@ -164,45 +167,6 @@ impl OwnedOutput {
             _keepalive: Arc::clone(&inner),
         };
         Ok(Some((Self { inner }, owned_target)))
-    }
-
-    /// As [`new`](Self::new), but with [`Init::Lazy`] the buffers are left uninitialized and the
-    /// target must only be used as the parent of a [`SubdividedTarget::new_owned`].
-    fn new_with_init(
-        data_type: &DataType,
-        shape: &[u64],
-        init: Init,
-    ) -> Result<Option<(Self, OwnedFixedTarget)>, CodecError> {
-        let whole = ArraySubset::new_with_shape(shape);
-        Self::build_with_view(data_type, shape, init, |slice, elem_size| {
-            // SAFETY: `slice` exclusively covers the newly allocated backing buffer.
-            unsafe { ArrayBytesFixedDisjointView::new(slice, elem_size, shape, whole.clone()) }
-        })
-    }
-
-    /// Allocate a fixed-length (or nested optional fixed-length) strided output buffer of `shape`
-    /// and element `strides` (e.g. Fortran order) for `data_type`, returning
-    /// `(OwnedOutput, OwnedFixedTarget)`.
-    ///
-    /// Returns `Ok(None)` if `data_type` is variable-length (not fixed or optional-fixed).
-    ///
-    /// # Errors
-    /// Returns a [`CodecError`] if the element count or output byte length overflows `usize`, or
-    /// if `strides` are incompatible with `shape`.
-    ///
-    /// # Safety
-    /// Distinct indices within `shape` must map via `strides` to distinct element offsets within
-    /// `0..shape.iter().product::<u64>()`.
-    pub unsafe fn new_strided(
-        data_type: &DataType,
-        shape: &[u64],
-        strides: &[u64],
-    ) -> Result<Option<(Self, OwnedFixedTarget)>, CodecError> {
-        Self::build_with_view(data_type, shape, Init::Zeroed, |slice, elem_size| {
-            // SAFETY: `slice` exclusively covers the newly allocated backing buffer, and the
-            // caller guarantees distinct indices address distinct elements via `strides`.
-            unsafe { ArrayBytesFixedDisjointView::new_strided(slice, elem_size, 0, shape, strides) }
-        })
     }
 
     /// Unwrap the backing buffers into [`ArrayBytes<'static>`] without copying.
@@ -403,26 +367,6 @@ impl OwnedFixedTarget {
     /// Reshape the target in place without reallocating.
     pub fn reshape_in_place(&mut self, shape: &[u64]) -> bool {
         self.target.reshape_in_place(shape)
-    }
-
-    /// Create a disjoint sub-target covering `subset` of this target, sharing ownership of the
-    /// backing [`OwnedOutput`] allocation.
-    ///
-    /// # Errors
-    /// Returns a [`CodecError`] if `subset` has incompatible dimensionality with, or is
-    /// out-of-bounds of, this target.
-    ///
-    /// # Safety
-    /// The caller must ensure that all concurrently accessed sub-targets derived from the same
-    /// [`OwnedOutput`] cover pairwise disjoint subsets, and that this parent target is not written
-    /// concurrently with any derived sub-target.
-    pub unsafe fn subdivide(&self, subset: ArraySubset) -> Result<Self, CodecError> {
-        // SAFETY: caller guarantees pairwise disjointness across active views.
-        let target = unsafe { self.target.subdivide(subset) }?;
-        Ok(Self {
-            target,
-            _keepalive: Arc::clone(&self._keepalive),
-        })
     }
 
     /// Subdivide this target into a take-once [`SubdividedTarget`] of `len` slots, preserving
@@ -1384,11 +1328,18 @@ mod tests {
         let (owned, root) = OwnedOutput::new(&dt, &shape).unwrap().unwrap();
 
         // SAFETY: left and right halves are pairwise disjoint.
-        let mut left =
-            unsafe { root.subdivide(ArraySubset::new_with_ranges(&[0..2, 0..2])) }.unwrap();
-        let right = unsafe { root.subdivide(ArraySubset::new_with_ranges(&[0..2, 2..4])) }.unwrap();
-        // Drop root early; left and right keep the buffer alive.
-        drop(root);
+        let halves = unsafe {
+            root.into_subdivided(2, |i| {
+                let start = i as u64 * 2;
+                Some(ArraySubset::new_with_ranges(&[0..2, start..start + 2]))
+            })
+        };
+        let mut left = halves.take_target(0).unwrap();
+        let TaskTarget::Owned(right) = halves.take_target(1).unwrap() else {
+            panic!("expected an owned target");
+        };
+        // Drop the subdivided root early; left and right keep the buffer alive.
+        drop(halves);
 
         // Subdivide `right` further and take a `TaskTarget::Owned`, then drop `SubdividedTarget`
         // BEFORE writing through the taken target (simulates async cancellation mid-offload!).
@@ -1407,10 +1358,13 @@ mod tests {
 
         std::thread::scope(|s| {
             s.spawn(move || {
-                crate::array_bytes::decode_into_array_bytes_target_layout(
-                    &ArrayBytes::new_flen(vec![1u8; 8]),
-                    &mut left.target_mut(),
-                )
+                left.with_target_mut(|t| {
+                    crate::array_bytes::decode_into_array_bytes_target_layout(
+                        &ArrayBytes::new_flen(vec![1u8; 8]),
+                        t,
+                    )
+                })
+                .unwrap()
                 .unwrap();
             });
             s.spawn(move || {
@@ -1453,25 +1407,5 @@ mod tests {
             .unwrap();
         });
         handle.join().unwrap();
-    }
-
-    #[test]
-    fn owned_output_new_strided_f_order() {
-        let dt = fixed_dt(1);
-        let shape = [2u64, 3];
-        // F-order strides for [2, 3]: [1, 2]
-        // SAFETY: F-order strides are bijective on [2, 3].
-        let (owned, mut target) = unsafe { OwnedOutput::new_strided(&dt, &shape, &[1, 2]) }
-            .unwrap()
-            .unwrap();
-        // Write C-order [0, 1, 2, 3, 4, 5] into F-order buffer -> stored as [0, 3, 1, 4, 2, 5].
-        crate::array_bytes::decode_into_array_bytes_target_layout(
-            &ArrayBytes::new_flen(vec![0u8, 1, 2, 3, 4, 5]),
-            &mut target.target_mut(),
-        )
-        .unwrap();
-        drop(target);
-        let bytes = owned.into_array_bytes().unwrap();
-        assert_eq!(bytes.into_fixed().unwrap().as_ref(), &[0, 3, 1, 4, 2, 5]);
     }
 }
