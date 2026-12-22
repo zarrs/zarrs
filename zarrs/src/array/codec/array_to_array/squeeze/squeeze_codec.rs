@@ -151,6 +151,32 @@ impl zarrs_codec::ArrayToArrayCodecGeometryTraits for SqueezeCodecBound {
         ))
     }
 
+    fn encoded_element_indices(
+        &self,
+        decoded_shape: &[NonZeroU64],
+        decoded_element_indices: &[u64],
+    ) -> Result<Option<ArrayIndices>, CodecError> {
+        zarrs_codec::validate_chunk_element_indices(decoded_shape, decoded_element_indices)?;
+        Ok(Some(super::squeeze_dims(
+            decoded_element_indices.iter().copied(),
+            decoded_shape,
+            0,
+        )))
+    }
+
+    fn encoded_subset(
+        &self,
+        decoded_shape: &[NonZeroU64],
+        decoded_subset: &ArraySubset,
+    ) -> Result<Option<ArraySubset>, CodecError> {
+        zarrs_codec::validate_chunk_subset(decoded_shape, decoded_subset)?;
+        Ok(Some(ArraySubset::from(super::squeeze_dims::<_, Vec<_>>(
+            decoded_subset.to_ranges(),
+            decoded_shape,
+            0..1,
+        ))))
+    }
+
     fn encoded_chunk_grid(
         &self,
         decoded_chunk_grid: ChunkGridDecodedRef<'_>,
@@ -225,19 +251,6 @@ impl zarrs_codec::ArrayToArrayCodecGeometryTraits for SqueezeCodecBound {
         )?))
     }
 
-    fn encoded_element_indices(
-        &self,
-        decoded_shape: &[NonZeroU64],
-        decoded_element_indices: &[u64],
-    ) -> Result<Option<ArrayIndices>, CodecError> {
-        zarrs_codec::validate_chunk_element_indices(decoded_shape, decoded_element_indices)?;
-        Ok(Some(super::squeeze_dims(
-            decoded_element_indices.iter().copied(),
-            decoded_shape,
-            0,
-        )))
-    }
-
     fn decoded_local_subchunk_grid(
         &self,
         decoded_shape: &[NonZeroU64],
@@ -260,27 +273,10 @@ impl zarrs_codec::ArrayToArrayCodecGeometryTraits for SqueezeCodecBound {
         .map(Some)
         .map_err(|err| CodecError::Other(err.to_string()))
     }
-
-    fn encoded_subset(
-        &self,
-        decoded_shape: &[NonZeroU64],
-        decoded_subset: &ArraySubset,
-    ) -> Result<Option<ArraySubset>, CodecError> {
-        zarrs_codec::validate_chunk_subset(decoded_shape, decoded_subset)?;
-        Ok(Some(ArraySubset::from(super::squeeze_dims::<_, Vec<_>>(
-            decoded_subset.to_ranges(),
-            decoded_shape,
-            0..1,
-        ))))
-    }
 }
 
 #[cfg_attr(feature = "async", maybe_send_sync::async_trait)]
 impl ArrayToArrayCodecTraits for SqueezeCodecBound {
-    fn as_direct_decoder(&self) -> Option<&dyn zarrs_codec::ArrayToArrayCodecDirectDecodeTraits> {
-        Some(self)
-    }
-
     fn into_dyn(self: Arc<Self>) -> Arc<dyn ArrayToArrayCodecTraits> {
         self as Arc<dyn ArrayToArrayCodecTraits>
     }
@@ -313,6 +309,10 @@ impl ArrayToArrayCodecTraits for SqueezeCodecBound {
         Ok(bytes)
     }
 
+    fn as_direct_decoder(&self) -> Option<&dyn zarrs_codec::ArrayToArrayCodecDirectDecodeTraits> {
+        Some(self)
+    }
+
     fn partial_decoder(
         self: Arc<Self>,
         input_handle: Arc<dyn SyncArrayPartialDecoderTraits>,
@@ -320,6 +320,24 @@ impl ArrayToArrayCodecTraits for SqueezeCodecBound {
         _options: &CodecOptions,
         _resources: &Resources,
     ) -> Result<Arc<dyn SyncArrayPartialDecoderTraits>, CodecError> {
+        Ok(Arc::new(
+            super::squeeze_codec_partial::SqueezeCodecPartial::new(
+                self.clone(),
+                input_handle,
+                shape,
+                &self.data_type,
+            ),
+        ))
+    }
+
+    #[cfg(feature = "async")]
+    async fn async_partial_decoder(
+        self: Arc<Self>,
+        input_handle: Arc<dyn AsyncArrayPartialDecoderTraits>,
+        shape: &[NonZeroU64],
+        _options: &CodecOptions,
+        _resources: &Resources,
+    ) -> Result<Arc<dyn AsyncArrayPartialDecoderTraits>, CodecError> {
         Ok(Arc::new(
             super::squeeze_codec_partial::SqueezeCodecPartial::new(
                 self.clone(),
@@ -341,24 +359,6 @@ impl ArrayToArrayCodecTraits for SqueezeCodecBound {
             super::squeeze_codec_partial::SqueezeCodecPartial::new(
                 self.clone(),
                 input_output_handle,
-                shape,
-                &self.data_type,
-            ),
-        ))
-    }
-
-    #[cfg(feature = "async")]
-    async fn async_partial_decoder(
-        self: Arc<Self>,
-        input_handle: Arc<dyn AsyncArrayPartialDecoderTraits>,
-        shape: &[NonZeroU64],
-        _options: &CodecOptions,
-        _resources: &Resources,
-    ) -> Result<Arc<dyn AsyncArrayPartialDecoderTraits>, CodecError> {
-        Ok(Arc::new(
-            super::squeeze_codec_partial::SqueezeCodecPartial::new(
-                self.clone(),
-                input_handle,
                 shape,
                 &self.data_type,
             ),

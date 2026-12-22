@@ -326,6 +326,35 @@ where
     }
 
     #[allow(clippy::missing_errors_doc)]
+    pub async fn async_retrieve_chunk_if_exists<T: FromArrayBytes>(
+        &self,
+        chunk_indices: &[u64],
+        resources: &Resources,
+    ) -> Result<Option<T>, ArrayError> {
+        let options = self.codec_options();
+        let Some(bytes) = self
+            .cache()
+            .async_cached_chunk_bytes_if_exists(
+                self.array().as_ref(),
+                chunk_indices,
+                options,
+                resources,
+            )
+            .await?
+        else {
+            return Ok(None);
+        };
+        let chunk_shape = self.array().chunk_shape(chunk_indices)?;
+        let shape = bytemuck::must_cast_slice(&chunk_shape);
+        if self.element_order().is_reordered(shape) {
+            super::from_c_order_in_f_order(&bytes, shape, self.array().data_type())
+        } else {
+            bytes.into_elements(shape, self.array().data_type(), self.element_order())
+        }
+        .map(Some)
+    }
+
+    #[allow(clippy::missing_errors_doc)]
     pub async fn async_retrieve_chunk_into(
         &self,
         chunk_indices: &[u64],
@@ -437,53 +466,22 @@ where
     }
 
     #[allow(clippy::missing_errors_doc)]
-    pub async fn async_retrieve_chunk_if_exists<T: FromArrayBytes>(
+    pub async fn async_retrieve_array_subset_into(
         &self,
-        chunk_indices: &[u64],
+        array_subset: &dyn ArraySubsetTraits,
+        output_target: &mut ArrayBytesTarget<'_>,
         resources: &Resources,
-    ) -> Result<Option<T>, ArrayError> {
-        let options = self.codec_options();
-        let Some(bytes) = self
-            .cache()
-            .async_cached_chunk_bytes_if_exists(
-                self.array().as_ref(),
-                chunk_indices,
-                options,
-                resources,
-            )
-            .await?
-        else {
-            return Ok(None);
-        };
-        let chunk_shape = self.array().chunk_shape(chunk_indices)?;
-        let shape = bytemuck::must_cast_slice(&chunk_shape);
-        if self.element_order().is_reordered(shape) {
-            super::from_c_order_in_f_order(&bytes, shape, self.array().data_type())
-        } else {
-            bytes.into_elements(shape, self.array().data_type(), self.element_order())
-        }
-        .map(Some)
-    }
-
-    #[allow(clippy::missing_errors_doc)]
-    pub async fn async_retrieve_encoded_chunk(
-        &self,
-        chunk_indices: &[u64],
-    ) -> Result<Option<Bytes>, ArrayError> {
-        self.array()
-            .async_retrieve_encoded_chunk(chunk_indices)
-            .await
-    }
-
-    #[allow(clippy::missing_errors_doc)]
-    pub async fn async_retrieve_encoded_chunks(
-        &self,
-        chunks: &dyn Indexer,
-        resources: &Resources,
-    ) -> Result<Vec<Option<Bytes>>, ArrayError> {
-        self.array()
-            .async_retrieve_encoded_chunks(chunks, resources)
-            .await
+    ) -> Result<(), ArrayError> {
+        super::array_read_ops_common::async_retrieve_array_subset_into(
+            self.array().as_ref(),
+            self,
+            array_subset,
+            output_target,
+            self.array().chunk_concurrent_minimum,
+            self.codec_options(),
+            resources,
+        )
+        .await
     }
 
     #[allow(clippy::missing_errors_doc)]
@@ -517,22 +515,24 @@ where
     ) -> Result<T, ArrayError>;
 
     #[allow(clippy::missing_errors_doc)]
-    pub async fn async_retrieve_array_subset_into(
+    pub async fn async_retrieve_encoded_chunk(
         &self,
-        array_subset: &dyn ArraySubsetTraits,
-        output_target: &mut ArrayBytesTarget<'_>,
+        chunk_indices: &[u64],
+    ) -> Result<Option<Bytes>, ArrayError> {
+        self.array()
+            .async_retrieve_encoded_chunk(chunk_indices)
+            .await
+    }
+
+    #[allow(clippy::missing_errors_doc)]
+    pub async fn async_retrieve_encoded_chunks(
+        &self,
+        chunks: &dyn Indexer,
         resources: &Resources,
-    ) -> Result<(), ArrayError> {
-        super::array_read_ops_common::async_retrieve_array_subset_into(
-            self.array().as_ref(),
-            self,
-            array_subset,
-            output_target,
-            self.array().chunk_concurrent_minimum,
-            self.codec_options(),
-            resources,
-        )
-        .await
+    ) -> Result<Vec<Option<Bytes>>, ArrayError> {
+        self.array()
+            .async_retrieve_encoded_chunks(chunks, resources)
+            .await
     }
 
     #[allow(clippy::missing_errors_doc)]

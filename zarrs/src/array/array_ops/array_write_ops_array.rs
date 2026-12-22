@@ -201,6 +201,21 @@ impl<TStorage: ?Sized + AsyncWritableStorageTraits + 'static> AsyncArrayWriteOps
         Ok(())
     }
 
+    #[allow(clippy::missing_errors_doc, clippy::missing_safety_doc)]
+    pub async unsafe fn async_store_encoded_chunk(
+        &self,
+        chunk_indices: &[u64],
+        encoded_chunk_bytes: CowBytes<'_>,
+    ) -> Result<(), ArrayError> {
+        let chunk_key = self.chunk_key(chunk_indices)?;
+        let storage_transformer = self.async_writable_storage().await?;
+        storage_transformer
+            .set(&chunk_key, encoded_chunk_bytes)
+            .await?;
+
+        Ok(())
+    }
+
     #[allow(clippy::missing_errors_doc)]
     pub async fn async_erase_chunk(&self, chunk_indices: &[u64]) -> Result<(), ArrayError> {
         let chunk_key = self.chunk_key(chunk_indices)?;
@@ -227,25 +242,6 @@ impl<TStorage: ?Sized + AsyncWritableStorageTraits + 'static> AsyncArrayWriteOps
             )
         };
         super::async_concurrent_try_for_each(chunks, resources.compute_target(), erase_chunk).await
-    }
-
-    /////////////////////////////////////////////////////////////////////////////
-    // Advanced methods
-    /////////////////////////////////////////////////////////////////////////////
-
-    #[allow(clippy::missing_errors_doc, clippy::missing_safety_doc)]
-    pub async unsafe fn async_store_encoded_chunk(
-        &self,
-        chunk_indices: &[u64],
-        encoded_chunk_bytes: CowBytes<'_>,
-    ) -> Result<(), ArrayError> {
-        let chunk_key = self.chunk_key(chunk_indices)?;
-        let storage_transformer = self.async_writable_storage().await?;
-        storage_transformer
-            .set(&chunk_key, encoded_chunk_bytes)
-            .await?;
-
-        Ok(())
     }
 }
 

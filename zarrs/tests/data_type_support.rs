@@ -41,12 +41,16 @@ impl zarrs_data_type::FixedDataTypeTraits for Custom {
 }
 
 impl DataTypeTraits for Custom {
-    fn configuration(&self, _: ZarrVersion) -> Configuration {
-        serde_json::Map::from_iter([("mask".into(), self.mask.into())]).into()
-    }
-
     fn into_data_type(self: std::sync::Arc<Self>) -> zarrs_data_type::DataType {
         zarrs_data_type::DataType::Fixed(self)
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+
+    fn configuration(&self, _: ZarrVersion) -> Configuration {
+        serde_json::Map::from_iter([("mask".into(), self.mask.into())]).into()
     }
 
     fn fill_value(
@@ -62,10 +66,6 @@ impl DataTypeTraits for Custom {
         fill_value: &FillValue,
     ) -> Result<FillValueMetadata, DataTypeFillValueError> {
         data_type::uint16().metadata_fill_value(fill_value)
-    }
-
-    fn as_any(&self) -> &dyn Any {
-        self
     }
 }
 
@@ -127,6 +127,10 @@ impl DataTypeTraits for CustomOptional {
         DataType::Optional(self)
     }
 
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+
     fn configuration(&self, version: ZarrVersion) -> Configuration {
         OptionalDataType::new(self.0.clone()).configuration(version)
     }
@@ -144,10 +148,6 @@ impl DataTypeTraits for CustomOptional {
         fill_value: &FillValue,
     ) -> Result<FillValueMetadata, DataTypeFillValueError> {
         self.0.to_optional().metadata_fill_value(fill_value)
-    }
-
-    fn as_any(&self) -> &dyn Any {
-        self
     }
 }
 

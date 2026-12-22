@@ -84,6 +84,20 @@ impl BytesToBytesCodecTraits for ZlibCodec {
         Ok(RecommendedConcurrency::new_maximum(1))
     }
 
+    fn encoded_representation(
+        &self,
+        decoded_representation: &BytesRepresentation,
+    ) -> BytesRepresentation {
+        decoded_representation
+            .size()
+            .map_or(BytesRepresentation::UnboundedSize, |size| {
+                // https://github.com/madler/zlib/blob/v1.3.1/compress.c#L72-L75
+                BytesRepresentation::BoundedSize(
+                    size + (size >> 12) + (size >> 14) + (size >> 25) + 13,
+                )
+            })
+    }
+
     fn encode<'a>(
         &self,
         decoded_value: CowBytes<'a>,
@@ -112,20 +126,6 @@ impl BytesToBytesCodecTraits for ZlibCodec {
 
     fn as_direct_decoder(&self) -> Option<&dyn BytesToBytesCodecDirectDecodeTraits> {
         Some(self)
-    }
-
-    fn encoded_representation(
-        &self,
-        decoded_representation: &BytesRepresentation,
-    ) -> BytesRepresentation {
-        decoded_representation
-            .size()
-            .map_or(BytesRepresentation::UnboundedSize, |size| {
-                // https://github.com/madler/zlib/blob/v1.3.1/compress.c#L72-L75
-                BytesRepresentation::BoundedSize(
-                    size + (size >> 12) + (size >> 14) + (size >> 25) + 13,
-                )
-            })
     }
 }
 

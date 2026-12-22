@@ -56,6 +56,19 @@ impl<TStorage: ?Sized> ArrayOps for Array<TStorage> {
     }
 
     #[allow(clippy::must_use_candidate)]
+    pub fn dimension_names(&self) -> &Option<Vec<DimensionName>> {
+        &self.dimension_names
+    }
+
+    #[allow(clippy::must_use_candidate)]
+    pub fn attributes(&self) -> &serde_json::Map<String, serde_json::Value> {
+        match &*self.metadata {
+            ArrayMetadata::V3(metadata) => &metadata.attributes,
+            ArrayMetadata::V2(metadata) => &metadata.attributes,
+        }
+    }
+
+    #[allow(clippy::must_use_candidate)]
     pub fn codecs(&self) -> Arc<CodecChain> {
         self.codecs.clone()
     }
@@ -78,75 +91,6 @@ impl<TStorage: ?Sized> ArrayOps for Array<TStorage> {
     #[allow(clippy::must_use_candidate)]
     pub fn storage_transformers(&self) -> &StorageTransformerChain {
         &self.storage_transformers
-    }
-
-    #[allow(clippy::must_use_candidate)]
-    pub fn codec_options(&self) -> &CodecOptions {
-        &self.codec_options
-    }
-
-    #[allow(clippy::must_use_candidate)]
-    pub fn codec_specific_options(&self) -> &CodecSpecificOptions {
-        &self.codec_specific_options
-    }
-
-    #[allow(clippy::must_use_candidate)]
-    pub fn metadata_options(&self) -> &ArrayMetadataOptions {
-        &self.metadata_options
-    }
-
-    #[allow(clippy::must_use_candidate)]
-    pub fn metadata_erase_version(&self) -> MetadataEraseVersion {
-        self.metadata_erase_version
-    }
-
-    #[allow(clippy::must_use_candidate)]
-    pub fn element_order(&self) -> ElementOrder {
-        self.element_order
-    }
-
-    #[allow(clippy::must_use_candidate, clippy::return_self_not_must_use)]
-    pub fn with_element_order(&self, element_order: ElementOrder) -> Self {
-        let mut array = self.clone();
-        array.element_order = element_order;
-        array
-    }
-
-    #[allow(clippy::must_use_candidate, clippy::return_self_not_must_use)]
-    pub fn with_codec_options(&self, codec_options: CodecOptions) -> Self {
-        let mut array = self.clone();
-        array.codec_options = codec_options;
-        array
-    }
-
-    #[allow(clippy::must_use_candidate, clippy::return_self_not_must_use)]
-    pub fn with_metadata_options(&self, metadata_options: ArrayMetadataOptions) -> Self {
-        let mut array = self.clone();
-        array.metadata_options = metadata_options;
-        array
-    }
-
-    #[allow(clippy::must_use_candidate, clippy::return_self_not_must_use)]
-    pub fn with_metadata_erase_version(
-        &self,
-        metadata_erase_version: MetadataEraseVersion,
-    ) -> Self {
-        let mut array = self.clone();
-        array.metadata_erase_version = metadata_erase_version;
-        array
-    }
-
-    #[allow(clippy::must_use_candidate)]
-    pub fn dimension_names(&self) -> &Option<Vec<DimensionName>> {
-        &self.dimension_names
-    }
-
-    #[allow(clippy::must_use_candidate)]
-    pub fn attributes(&self) -> &serde_json::Map<String, serde_json::Value> {
-        match &*self.metadata {
-            ArrayMetadata::V3(metadata) => &metadata.attributes,
-            ArrayMetadata::V2(metadata) => &metadata.attributes,
-        }
     }
 
     #[allow(clippy::must_use_candidate)]
@@ -307,6 +251,62 @@ impl<TStorage: ?Sized> ArrayOps for Array<TStorage> {
     }
 
     #[allow(clippy::must_use_candidate)]
+    pub fn codec_options(&self) -> &CodecOptions {
+        &self.codec_options
+    }
+
+    #[allow(clippy::must_use_candidate)]
+    pub fn codec_specific_options(&self) -> &CodecSpecificOptions {
+        &self.codec_specific_options
+    }
+
+    #[allow(clippy::must_use_candidate)]
+    pub fn metadata_options(&self) -> &ArrayMetadataOptions {
+        &self.metadata_options
+    }
+
+    #[allow(clippy::must_use_candidate)]
+    pub fn metadata_erase_version(&self) -> MetadataEraseVersion {
+        self.metadata_erase_version
+    }
+
+    #[allow(clippy::must_use_candidate)]
+    pub fn element_order(&self) -> ElementOrder {
+        self.element_order
+    }
+
+    #[allow(clippy::must_use_candidate, clippy::return_self_not_must_use)]
+    pub fn with_codec_options(&self, codec_options: CodecOptions) -> Self {
+        let mut array = self.clone();
+        array.codec_options = codec_options;
+        array
+    }
+
+    #[allow(clippy::must_use_candidate, clippy::return_self_not_must_use)]
+    pub fn with_metadata_options(&self, metadata_options: ArrayMetadataOptions) -> Self {
+        let mut array = self.clone();
+        array.metadata_options = metadata_options;
+        array
+    }
+
+    #[allow(clippy::must_use_candidate, clippy::return_self_not_must_use)]
+    pub fn with_metadata_erase_version(
+        &self,
+        metadata_erase_version: MetadataEraseVersion,
+    ) -> Self {
+        let mut array = self.clone();
+        array.metadata_erase_version = metadata_erase_version;
+        array
+    }
+
+    #[allow(clippy::must_use_candidate, clippy::return_self_not_must_use)]
+    pub fn with_element_order(&self, element_order: ElementOrder) -> Self {
+        let mut array = self.clone();
+        array.element_order = element_order;
+        array
+    }
+
+    #[allow(clippy::must_use_candidate)]
     pub fn chunk_grid_shape(&self) -> &[u64] {
         self.chunk_grid().grid_shape()
     }
@@ -381,11 +381,6 @@ impl<TStorage: ?Sized> ArrayOps for Array<TStorage> {
             .ok_or_else(|| ArrayError::InvalidChunkGridIndicesError(chunk_indices.to_vec()))
     }
 
-    #[allow(clippy::must_use_candidate)]
-    pub fn subset_all(&self) -> ArraySubset {
-        ArraySubset::new_with_shape(self.shape())
-    }
-
     #[allow(clippy::missing_errors_doc)]
     pub fn chunk_shape_usize(&self, chunk_indices: &[u64]) -> Result<Vec<usize>, ArrayError> {
         Ok(self
@@ -393,6 +388,11 @@ impl<TStorage: ?Sized> ArrayOps for Array<TStorage> {
             .iter()
             .map(|d| usize::try_from(d.get()).unwrap())
             .collect())
+    }
+
+    #[allow(clippy::must_use_candidate)]
+    pub fn subset_all(&self) -> ArraySubset {
+        ArraySubset::new_with_shape(self.shape())
     }
 
     #[allow(clippy::missing_errors_doc)]

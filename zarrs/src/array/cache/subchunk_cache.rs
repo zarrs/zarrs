@@ -192,18 +192,6 @@ pub struct NoCache;
 
 #[ambisync(async(flavor = async_trait(path = maybe_send_sync::async_trait)))]
 impl AsyncArrayCacheOps for NoCache {
-    async fn async_cached_partial_decoder(
-        &self,
-        array: &dyn AsyncCachedArray,
-        chunk_indices: &[u64],
-        options: &CodecOptions,
-        resources: &Resources,
-    ) -> Result<Arc<dyn AsyncArrayPartialDecoderTraits>, ArrayError> {
-        array
-            .async_partial_decoder_with_options(chunk_indices, options, resources)
-            .await
-    }
-
     async fn async_cached_chunk_bytes_if_exists(
         &self,
         array: &dyn AsyncCachedArray,
@@ -235,6 +223,18 @@ impl AsyncArrayCacheOps for NoCache {
                 )
                 .await?,
         ))
+    }
+
+    async fn async_cached_partial_decoder(
+        &self,
+        array: &dyn AsyncCachedArray,
+        chunk_indices: &[u64],
+        options: &CodecOptions,
+        resources: &Resources,
+    ) -> Result<Arc<dyn AsyncArrayPartialDecoderTraits>, ArrayError> {
+        array
+            .async_partial_decoder_with_options(chunk_indices, options, resources)
+            .await
     }
 
     async fn async_invalidate_cached_all(&self, _array: &dyn CachedArrayMeta) {}

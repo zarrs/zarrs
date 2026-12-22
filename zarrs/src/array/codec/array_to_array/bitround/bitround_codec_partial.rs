@@ -124,10 +124,6 @@ impl<T: ?Sized> SyncArrayPartialEncoderTraits for BitroundCodecPartial<T>
 where
     T: SyncArrayPartialEncoderTraits,
 {
-    fn erase(&self) -> Result<(), CodecError> {
-        self.input_output_handle.erase()
-    }
-
     fn partial_encode(
         &self,
         indexer: &dyn crate::array::Indexer,
@@ -154,6 +150,10 @@ where
 
         self.input_output_handle
             .partial_encode(indexer, &rounded_bytes, &inner_options, resources)
+    }
+
+    fn erase(&self) -> Result<(), CodecError> {
+        self.input_output_handle.erase()
     }
 
     fn supports_partial_encode(&self) -> bool {
@@ -231,10 +231,6 @@ impl<T: ?Sized> AsyncArrayPartialEncoderTraits for BitroundCodecPartial<T>
 where
     T: AsyncArrayPartialEncoderTraits,
 {
-    async fn erase(&self) -> Result<(), CodecError> {
-        self.input_output_handle.erase().await
-    }
-
     async fn partial_encode(
         &self,
         indexer: &dyn crate::array::Indexer,
@@ -262,6 +258,10 @@ where
         self.input_output_handle
             .partial_encode(indexer, &rounded_bytes, &inner_options, resources)
             .await
+    }
+
+    async fn erase(&self) -> Result<(), CodecError> {
+        self.input_output_handle.erase().await
     }
 
     fn supports_partial_encode(&self) -> bool {

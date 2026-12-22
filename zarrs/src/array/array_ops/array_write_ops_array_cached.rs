@@ -70,6 +70,23 @@ where
         result
     }
 
+    #[allow(clippy::missing_errors_doc, clippy::missing_safety_doc)]
+    pub async unsafe fn async_store_encoded_chunk(
+        &self,
+        chunk_indices: &[u64],
+        encoded_chunk_bytes: CowBytes<'_>,
+    ) -> Result<(), ArrayError> {
+        let result = unsafe {
+            self.array()
+                .async_store_encoded_chunk(chunk_indices, encoded_chunk_bytes)
+                .await
+        };
+        self.cache()
+            .async_invalidate_cached_chunk(self.array().as_ref(), chunk_indices)
+            .await;
+        result
+    }
+
     #[allow(clippy::missing_errors_doc)]
     pub async fn async_erase_chunk(&self, chunk_indices: &[u64]) -> Result<(), ArrayError> {
         let result = self.array().async_erase_chunk(chunk_indices).await;
@@ -88,23 +105,6 @@ where
         let result = self.array().async_erase_chunks(chunks, resources).await;
         self.cache()
             .async_invalidate_cached_chunks(self.array().as_ref(), chunks)
-            .await;
-        result
-    }
-
-    #[allow(clippy::missing_errors_doc, clippy::missing_safety_doc)]
-    pub async unsafe fn async_store_encoded_chunk(
-        &self,
-        chunk_indices: &[u64],
-        encoded_chunk_bytes: CowBytes<'_>,
-    ) -> Result<(), ArrayError> {
-        let result = unsafe {
-            self.array()
-                .async_store_encoded_chunk(chunk_indices, encoded_chunk_bytes)
-                .await
-        };
-        self.cache()
-            .async_invalidate_cached_chunk(self.array().as_ref(), chunk_indices)
             .await;
         result
     }

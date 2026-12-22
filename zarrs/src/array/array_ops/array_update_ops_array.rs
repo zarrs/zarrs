@@ -190,12 +190,6 @@ impl<TStorage: ?Sized + AsyncReadableWritableStorageTraits + 'static> AsyncArray
         }
     }
 
-    #[allow(clippy::must_use_candidate)]
-    #[sync_name(readable)]
-    pub fn async_readable(&self) -> Array<dyn AsyncReadableStorageTraits> {
-        self.with_storage(self.storage.clone().readable())
-    }
-
     #[allow(clippy::missing_errors_doc)]
     pub async fn async_partial_encoder(
         &self,
@@ -204,6 +198,12 @@ impl<TStorage: ?Sized + AsyncReadableWritableStorageTraits + 'static> AsyncArray
     ) -> Result<AsyncArrayPartialEncoder, ArrayError> {
         self.async_partial_encoder_with_options(chunk_indices, self.codec_options(), resources)
             .await
+    }
+
+    #[allow(clippy::must_use_candidate)]
+    #[sync_name(readable)]
+    pub fn async_readable(&self) -> Array<dyn AsyncReadableStorageTraits> {
+        self.with_storage(self.storage.clone().readable())
     }
 }
 

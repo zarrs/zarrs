@@ -123,6 +123,14 @@ inventory::submit! {
 impl zarrs_data_type::VariableDataTypeTraits for CustomDataTypeVariableSize {}
 
 impl DataTypeTraits for CustomDataTypeVariableSize {
+    fn into_data_type(self: std::sync::Arc<Self>) -> zarrs_data_type::DataType {
+        zarrs_data_type::DataType::Variable(self)
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
     fn configuration(&self, _version: ZarrVersion) -> Configuration {
         Configuration::default()
     }
@@ -156,14 +164,6 @@ impl DataTypeTraits for CustomDataTypeVariableSize {
         } else {
             Err(DataTypeFillValueError)
         }
-    }
-
-    fn into_data_type(self: std::sync::Arc<Self>) -> zarrs_data_type::DataType {
-        zarrs_data_type::DataType::Variable(self)
-    }
-
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
     }
 }
 

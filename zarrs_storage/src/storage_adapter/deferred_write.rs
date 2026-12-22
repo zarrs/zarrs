@@ -338,6 +338,21 @@ where
         }
     }
 
+    fn get_partial(
+        &self,
+        key: &StoreKey,
+        byte_range: ByteRange,
+    ) -> Result<MaybeBytes, StorageError> {
+        match self.route(key) {
+            Route::Staging => match self.staging.get_partial(key, byte_range)? {
+                Some(value) => Ok(Some(value)),
+                None => self.target.get_partial(key, byte_range),
+            },
+            Route::Erased => Ok(None),
+            Route::Target => self.target.get_partial(key, byte_range),
+        }
+    }
+
     fn get_partial_many<'a>(
         &'a self,
         key: &StoreKey,
@@ -358,21 +373,6 @@ where
             }
             Route::Erased => Ok(None),
             Route::Target => self.target.get_partial_many(key, byte_ranges),
-        }
-    }
-
-    fn get_partial(
-        &self,
-        key: &StoreKey,
-        byte_range: ByteRange,
-    ) -> Result<MaybeBytes, StorageError> {
-        match self.route(key) {
-            Route::Staging => match self.staging.get_partial(key, byte_range)? {
-                Some(value) => Ok(Some(value)),
-                None => self.target.get_partial(key, byte_range),
-            },
-            Route::Erased => Ok(None),
-            Route::Target => self.target.get_partial(key, byte_range),
         }
     }
 
@@ -478,10 +478,6 @@ where
         Ok(())
     }
 
-    fn supports_set_partial(&self) -> bool {
-        self.staging.supports_set_partial()
-    }
-
     /// Apply the staged writes to `target`, flush it, then remove them from `staging`.
     ///
     /// Copies one key at a time.
@@ -502,6 +498,10 @@ where
         self.pending_mut().keys_applied(&snapshot);
         Ok(())
     }
+
+    fn supports_set_partial(&self) -> bool {
+        self.staging.supports_set_partial()
+    }
 }
 
 #[cfg(feature = "async")]
@@ -520,6 +520,21 @@ where
             },
             Route::Erased => Ok(None),
             Route::Target => self.target.get(key).await,
+        }
+    }
+
+    async fn get_partial<'a>(
+        &'a self,
+        key: &StoreKey,
+        byte_range: ByteRange,
+    ) -> Result<MaybeBytes, StorageError> {
+        match self.route(key) {
+            Route::Staging => match self.staging.get_partial(key, byte_range).await? {
+                Some(value) => Ok(Some(value)),
+                None => self.target.get_partial(key, byte_range).await,
+            },
+            Route::Erased => Ok(None),
+            Route::Target => self.target.get_partial(key, byte_range).await,
         }
     }
 
@@ -546,21 +561,6 @@ where
             }
             Route::Erased => Ok(None),
             Route::Target => self.target.get_partial_many(key, byte_ranges).await,
-        }
-    }
-
-    async fn get_partial<'a>(
-        &'a self,
-        key: &StoreKey,
-        byte_range: ByteRange,
-    ) -> Result<MaybeBytes, StorageError> {
-        match self.route(key) {
-            Route::Staging => match self.staging.get_partial(key, byte_range).await? {
-                Some(value) => Ok(Some(value)),
-                None => self.target.get_partial(key, byte_range).await,
-            },
-            Route::Erased => Ok(None),
-            Route::Target => self.target.get_partial(key, byte_range).await,
         }
     }
 
@@ -681,10 +681,6 @@ where
         Ok(())
     }
 
-    fn supports_set_partial(&self) -> bool {
-        self.staging.supports_set_partial()
-    }
-
     /// Apply the staged writes to `target`, flush it, then remove them from `staging`.
     ///
     /// Copies up to [`with_flush_concurrency`](DeferredWriteStorageAdapter::with_flush_concurrency)
@@ -713,6 +709,10 @@ where
         self.staging.erase_many(&snapshot.keys).await?;
         self.pending_mut().keys_applied(&snapshot);
         Ok(())
+    }
+
+    fn supports_set_partial(&self) -> bool {
+        self.staging.supports_set_partial()
     }
 }
 
@@ -812,12 +812,12 @@ mod tests {
         fn erase_prefix(&self, prefix: &StorePrefix) -> Result<(), StorageError> {
             SyncWritableStorageTraits::erase_prefix(&self.inner, prefix)
         }
-        fn supports_set_partial(&self) -> bool {
-            true
-        }
         fn flush(&self) -> Result<(), StorageError> {
             self.flushes.fetch_add(1, Ordering::SeqCst);
             Ok(())
+        }
+        fn supports_set_partial(&self) -> bool {
+            true
         }
     }
 
@@ -884,12 +884,12 @@ mod tests {
         async fn erase_prefix(&self, prefix: &StorePrefix) -> Result<(), StorageError> {
             AsyncWritableStorageTraits::erase_prefix(&self.inner, prefix).await
         }
-        fn supports_set_partial(&self) -> bool {
-            true
-        }
         async fn flush(&self) -> Result<(), StorageError> {
             self.flushes.fetch_add(1, Ordering::SeqCst);
             Ok(())
+        }
+        fn supports_set_partial(&self) -> bool {
+            true
         }
     }
 

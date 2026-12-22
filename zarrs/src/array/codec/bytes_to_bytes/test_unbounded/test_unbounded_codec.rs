@@ -73,6 +73,13 @@ impl BytesToBytesCodecTraits for TestUnboundedCodec {
         Ok(RecommendedConcurrency::new_maximum(1))
     }
 
+    fn encoded_representation(
+        &self,
+        _decoded_representation: &BytesRepresentation,
+    ) -> BytesRepresentation {
+        BytesRepresentation::UnboundedSize
+    }
+
     fn encode<'a>(
         &self,
         decoded_value: CowBytes<'a>,
@@ -115,12 +122,5 @@ impl BytesToBytesCodecTraits for TestUnboundedCodec {
         Ok(Arc::new(
             test_unbounded_partial_decoder::TestUnboundedPartialDecoder::new(r),
         ))
-    }
-
-    fn encoded_representation(
-        &self,
-        _decoded_representation: &BytesRepresentation,
-    ) -> BytesRepresentation {
-        BytesRepresentation::UnboundedSize
     }
 }

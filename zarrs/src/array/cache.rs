@@ -168,16 +168,6 @@ mod chunk_cache_type_sealed {
     /// This trait cannot be named outside of `zarrs`, which keeps its operations out of the public
     /// API while [`SyncChunkCacheType`](super::SyncChunkCacheType) remains usable as a public bound.
     pub trait SealedSync: ChunkCacheType {
-        fn partial_decoder<C>(
-            cache: &C,
-            array: &dyn SyncCachedArray,
-            chunk_indices: &[u64],
-            options: &CodecOptions,
-            resources: &Resources,
-        ) -> Result<Arc<dyn SyncArrayPartialDecoderTraits>, ArrayError>
-        where
-            C: SyncChunkCacheTraits<Value = Self> + ?Sized;
-
         fn retrieve_chunk_bytes_if_exists<C>(
             cache: &C,
             array: &dyn SyncCachedArray,
@@ -185,17 +175,6 @@ mod chunk_cache_type_sealed {
             options: &CodecOptions,
             resources: &Resources,
         ) -> Result<Option<Arc<ArrayBytes<'static>>>, ArrayError>
-        where
-            C: SyncChunkCacheTraits<Value = Self> + ?Sized;
-
-        fn retrieve_partial_chunk_bytes<C>(
-            cache: &C,
-            array: &dyn SyncCachedArray,
-            chunk_indices: &[u64],
-            indexer: &dyn Indexer,
-            options: &CodecOptions,
-            resources: &Resources,
-        ) -> Result<Arc<ArrayBytes<'static>>, ArrayError>
         where
             C: SyncChunkCacheTraits<Value = Self> + ?Sized;
 
@@ -210,6 +189,17 @@ mod chunk_cache_type_sealed {
         where
             C: SyncChunkCacheTraits<Value = Self> + ?Sized;
 
+        fn retrieve_partial_chunk_bytes<C>(
+            cache: &C,
+            array: &dyn SyncCachedArray,
+            chunk_indices: &[u64],
+            indexer: &dyn Indexer,
+            options: &CodecOptions,
+            resources: &Resources,
+        ) -> Result<Arc<ArrayBytes<'static>>, ArrayError>
+        where
+            C: SyncChunkCacheTraits<Value = Self> + ?Sized;
+
         fn retrieve_partial_chunk_into<C>(
             cache: &C,
             array: &dyn SyncCachedArray,
@@ -221,6 +211,16 @@ mod chunk_cache_type_sealed {
         ) -> Result<(), ArrayError>
         where
             C: SyncChunkCacheTraits<Value = Self> + ?Sized;
+
+        fn partial_decoder<C>(
+            cache: &C,
+            array: &dyn SyncCachedArray,
+            chunk_indices: &[u64],
+            options: &CodecOptions,
+            resources: &Resources,
+        ) -> Result<Arc<dyn SyncArrayPartialDecoderTraits>, ArrayError>
+        where
+            C: SyncChunkCacheTraits<Value = Self> + ?Sized;
     }
 
     /// The asynchronous retrieval operations of [`AsyncChunkCacheType`](super::AsyncChunkCacheType).
@@ -230,16 +230,6 @@ mod chunk_cache_type_sealed {
     /// bound.
     #[cfg(feature = "async")]
     pub trait SealedAsync: ChunkCacheType {
-        fn async_partial_decoder<C>(
-            cache: &C,
-            array: &dyn AsyncCachedArray,
-            chunk_indices: &[u64],
-            options: &CodecOptions,
-            resources: &Resources,
-        ) -> impl Future<Output = Result<Arc<dyn AsyncArrayPartialDecoderTraits>, ArrayError>> + MaybeSend
-        where
-            C: AsyncChunkCacheTraits<Value = Self> + ?Sized;
-
         fn async_retrieve_chunk_bytes_if_exists<C>(
             cache: &C,
             array: &dyn AsyncCachedArray,
@@ -247,17 +237,6 @@ mod chunk_cache_type_sealed {
             options: &CodecOptions,
             resources: &Resources,
         ) -> impl Future<Output = Result<Option<Arc<ArrayBytes<'static>>>, ArrayError>> + MaybeSend
-        where
-            C: AsyncChunkCacheTraits<Value = Self> + ?Sized;
-
-        fn async_retrieve_partial_chunk_bytes<C>(
-            cache: &C,
-            array: &dyn AsyncCachedArray,
-            chunk_indices: &[u64],
-            indexer: &dyn Indexer,
-            options: &CodecOptions,
-            resources: &Resources,
-        ) -> impl Future<Output = Result<Arc<ArrayBytes<'static>>, ArrayError>> + MaybeSend
         where
             C: AsyncChunkCacheTraits<Value = Self> + ?Sized;
 
@@ -272,6 +251,17 @@ mod chunk_cache_type_sealed {
         where
             C: AsyncChunkCacheTraits<Value = Self> + ?Sized;
 
+        fn async_retrieve_partial_chunk_bytes<C>(
+            cache: &C,
+            array: &dyn AsyncCachedArray,
+            chunk_indices: &[u64],
+            indexer: &dyn Indexer,
+            options: &CodecOptions,
+            resources: &Resources,
+        ) -> impl Future<Output = Result<Arc<ArrayBytes<'static>>, ArrayError>> + MaybeSend
+        where
+            C: AsyncChunkCacheTraits<Value = Self> + ?Sized;
+
         fn async_retrieve_partial_chunk_into<C>(
             cache: &C,
             array: &dyn AsyncCachedArray,
@@ -281,6 +271,16 @@ mod chunk_cache_type_sealed {
             options: &CodecOptions,
             resources: &Resources,
         ) -> impl Future<Output = Result<(), ArrayError>> + MaybeSend
+        where
+            C: AsyncChunkCacheTraits<Value = Self> + ?Sized;
+
+        fn async_partial_decoder<C>(
+            cache: &C,
+            array: &dyn AsyncCachedArray,
+            chunk_indices: &[u64],
+            options: &CodecOptions,
+            resources: &Resources,
+        ) -> impl Future<Output = Result<Arc<dyn AsyncArrayPartialDecoderTraits>, ArrayError>> + MaybeSend
         where
             C: AsyncChunkCacheTraits<Value = Self> + ?Sized;
     }
@@ -337,15 +337,15 @@ pub trait SyncChunkCacheTraits: MaybeSend + MaybeSync {
     #[must_use]
     fn len(&self) -> usize;
 
-    /// Return the size of the cached chunks in bytes, the sum of their [`ChunkCacheType::size`].
-    #[must_use]
-    fn size(&self) -> usize;
-
     /// Returns true if the cache is empty.
     #[must_use]
     fn is_empty(&self) -> bool {
         self.len() == 0
     }
+
+    /// Return the size of the cached chunks in bytes, the sum of their [`ChunkCacheType::size`].
+    #[must_use]
+    fn size(&self) -> usize;
 }
 
 #[cfg(feature = "async")]
@@ -417,11 +417,11 @@ pub trait AsyncChunkCacheTraits: MaybeSend + MaybeSync {
     /// Return the number of chunks in the cache.
     async fn len(&self) -> usize;
 
-    /// Return the size of the cached chunks in bytes, the sum of their [`ChunkCacheType::size`].
-    async fn size(&self) -> usize;
-
     /// Returns true if the cache is empty.
     async fn is_empty(&self) -> bool {
         self.len().await == 0
     }
+
+    /// Return the size of the cached chunks in bytes, the sum of their [`ChunkCacheType::size`].
+    async fn size(&self) -> usize;
 }

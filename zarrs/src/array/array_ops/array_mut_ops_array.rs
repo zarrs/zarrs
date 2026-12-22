@@ -12,58 +12,6 @@ use super::{
 
 #[inherent]
 impl<TStorage: ?Sized> ArrayMutOps for Array<TStorage> {
-    pub fn set_codec_options(&mut self, codec_options: CodecOptions) -> &mut Self {
-        self.codec_options = codec_options;
-        self
-    }
-
-    /// Rebind the codec chain with codec-specific options.
-    ///
-    /// # Errors
-    /// Returns a [`CodecCreateError`] if the codec chain cannot be rebound.
-    pub fn set_codec_specific_options(
-        &mut self,
-        opts: &CodecSpecificOptions,
-    ) -> Result<&mut Self, CodecCreateError> {
-        let codecs_bound = self.codecs.with_context(
-            self.data_type.clone(),
-            Some(self.fill_value.clone()),
-            opts,
-        )?;
-        let (subchunk_grids, subchunk_codecs) = match codecs_bound.as_subchunking() {
-            Some(codec) => (
-                codec
-                    .decoded_subchunk_grids((&self.chunk_grid).into())
-                    .map_err(|err| CodecCreateError::from(err.to_string()))?,
-                codec.subchunk_codecs(),
-            ),
-            None => (Vec::new(), Vec::new()),
-        };
-        self.codecs_bound = codecs_bound;
-        self.subchunk_grids = subchunk_grids;
-        self.subchunk_codecs = subchunk_codecs;
-        self.codec_specific_options = opts.clone();
-        Ok(self)
-    }
-
-    pub fn set_element_order(&mut self, element_order: ElementOrder) -> &mut Self {
-        self.element_order = element_order;
-        self
-    }
-
-    pub fn set_metadata_options(&mut self, metadata_options: ArrayMetadataOptions) -> &mut Self {
-        self.metadata_options = metadata_options;
-        self
-    }
-
-    pub fn set_metadata_erase_version(
-        &mut self,
-        metadata_erase_version: MetadataEraseVersion,
-    ) -> &mut Self {
-        self.metadata_erase_version = metadata_erase_version;
-        self
-    }
-
     #[allow(clippy::missing_errors_doc)]
     pub fn set_shape(&mut self, array_shape: ArrayShape) -> Result<&mut Self, ArrayCreateError> {
         // The dimensionality of an array is fixed once it exists. Most chunk grids would reject
@@ -130,5 +78,57 @@ impl<TStorage: ?Sized> ArrayMutOps for Array<TStorage> {
             ArrayMetadata::V3(metadata) => &mut metadata.attributes,
             ArrayMetadata::V2(metadata) => &mut metadata.attributes,
         }
+    }
+
+    pub fn set_codec_options(&mut self, codec_options: CodecOptions) -> &mut Self {
+        self.codec_options = codec_options;
+        self
+    }
+
+    /// Rebind the codec chain with codec-specific options.
+    ///
+    /// # Errors
+    /// Returns a [`CodecCreateError`] if the codec chain cannot be rebound.
+    pub fn set_codec_specific_options(
+        &mut self,
+        opts: &CodecSpecificOptions,
+    ) -> Result<&mut Self, CodecCreateError> {
+        let codecs_bound = self.codecs.with_context(
+            self.data_type.clone(),
+            Some(self.fill_value.clone()),
+            opts,
+        )?;
+        let (subchunk_grids, subchunk_codecs) = match codecs_bound.as_subchunking() {
+            Some(codec) => (
+                codec
+                    .decoded_subchunk_grids((&self.chunk_grid).into())
+                    .map_err(|err| CodecCreateError::from(err.to_string()))?,
+                codec.subchunk_codecs(),
+            ),
+            None => (Vec::new(), Vec::new()),
+        };
+        self.codecs_bound = codecs_bound;
+        self.subchunk_grids = subchunk_grids;
+        self.subchunk_codecs = subchunk_codecs;
+        self.codec_specific_options = opts.clone();
+        Ok(self)
+    }
+
+    pub fn set_metadata_options(&mut self, metadata_options: ArrayMetadataOptions) -> &mut Self {
+        self.metadata_options = metadata_options;
+        self
+    }
+
+    pub fn set_metadata_erase_version(
+        &mut self,
+        metadata_erase_version: MetadataEraseVersion,
+    ) -> &mut Self {
+        self.metadata_erase_version = metadata_erase_version;
+        self
+    }
+
+    pub fn set_element_order(&mut self, element_order: ElementOrder) -> &mut Self {
+        self.element_order = element_order;
+        self
     }
 }

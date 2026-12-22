@@ -120,10 +120,6 @@ impl<T: SyncArrayPartialDecoderTraits + ?Sized> SyncBytesPartialDecoderTraits
 impl<T: SyncArrayPartialEncoderTraits + ?Sized> SyncBytesPartialEncoderTraits
     for NumcodecsPackBitsPartial<T>
 {
-    fn erase(&self) -> Result<(), CodecError> {
-        self.input_handle.erase()
-    }
-
     fn encode(
         &self,
         bytes: CowBytes<'_>,
@@ -152,6 +148,10 @@ impl<T: SyncArrayPartialEncoderTraits + ?Sized> SyncBytesPartialEncoderTraits
             )?;
         }
         Ok(())
+    }
+
+    fn erase(&self) -> Result<(), CodecError> {
+        self.input_handle.erase()
     }
 
     fn supports_partial_encode(&self) -> bool {
@@ -211,10 +211,6 @@ impl<T: AsyncArrayPartialDecoderTraits + ?Sized> AsyncBytesPartialDecoderTraits
 impl<T: AsyncArrayPartialEncoderTraits + ?Sized> AsyncBytesPartialEncoderTraits
     for NumcodecsPackBitsPartial<T>
 {
-    async fn erase(&self) -> Result<(), CodecError> {
-        self.input_handle.erase().await
-    }
-
     async fn encode(
         &self,
         bytes: CowBytes<'_>,
@@ -241,6 +237,10 @@ impl<T: AsyncArrayPartialEncoderTraits + ?Sized> AsyncBytesPartialEncoderTraits
                 .await?;
         }
         Ok(())
+    }
+
+    async fn erase(&self) -> Result<(), CodecError> {
+        self.input_handle.erase().await
     }
 
     fn supports_partial_encode(&self) -> bool {

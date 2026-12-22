@@ -52,6 +52,14 @@ impl zarrs_data_type::FixedDataTypeTraits for CustomDataTypeFloat8e3m4 {
 }
 
 impl DataTypeTraits for CustomDataTypeFloat8e3m4 {
+    fn into_data_type(self: std::sync::Arc<Self>) -> zarrs_data_type::DataType {
+        zarrs_data_type::DataType::Fixed(self)
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
     fn configuration(&self, _version: ZarrVersion) -> Configuration {
         Configuration::default()
     }
@@ -79,14 +87,6 @@ impl DataTypeTraits for CustomDataTypeFloat8e3m4 {
                 .map_err(|_| DataTypeFillValueError)?,
         );
         Ok(FillValueMetadata::from(element.into_f32()))
-    }
-
-    fn into_data_type(self: std::sync::Arc<Self>) -> zarrs_data_type::DataType {
-        zarrs_data_type::DataType::Fixed(self)
-    }
-
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
     }
 }
 

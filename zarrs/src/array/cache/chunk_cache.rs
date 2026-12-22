@@ -113,6 +113,10 @@ impl<CT: SyncChunkCacheType> SyncChunkCacheTraits for SyncChunkCache<CT> {
         self.cache.try_get_or_insert_with(chunk_indices, f)
     }
 
+    fn invalidate(&self) -> usize {
+        self.cache.clear()
+    }
+
     fn invalidate_chunk(&self, chunk_indices: &[u64]) -> bool {
         self.cache.remove(chunk_indices)
     }
@@ -123,10 +127,6 @@ impl<CT: SyncChunkCacheType> SyncChunkCacheTraits for SyncChunkCache<CT> {
 
     fn size(&self) -> usize {
         self.cache.size()
-    }
-
-    fn invalidate(&self) -> usize {
-        self.cache.clear()
     }
 }
 
@@ -173,6 +173,10 @@ impl<CT: AsyncChunkCacheType> AsyncChunkCacheTraits for AsyncChunkCache<CT> {
         }
     }
 
+    async fn invalidate(&self) -> usize {
+        self.cache.clear()
+    }
+
     async fn invalidate_chunk(&self, chunk_indices: &[u64]) -> bool {
         self.cache.remove(chunk_indices)
     }
@@ -190,10 +194,6 @@ impl<CT: AsyncChunkCacheType> AsyncChunkCacheTraits for AsyncChunkCache<CT> {
 
     async fn size(&self) -> usize {
         self.cache.size()
-    }
-
-    async fn invalidate(&self) -> usize {
-        self.cache.clear()
     }
 }
 

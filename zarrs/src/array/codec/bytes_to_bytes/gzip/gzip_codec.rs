@@ -90,6 +90,22 @@ impl BytesToBytesCodecTraits for GzipCodec {
         Ok(RecommendedConcurrency::new_maximum(1))
     }
 
+    fn encoded_representation(
+        &self,
+        decoded_representation: &BytesRepresentation,
+    ) -> BytesRepresentation {
+        decoded_representation
+            .size()
+            .map_or(BytesRepresentation::UnboundedSize, |size| {
+                // Conservative worst case matching zlib's `deflateBound()`.
+                // DEFLATE block boundaries are an encoder implementation detail, so the bound
+                // cannot assume a minimum block size (https://github.com/zarrs/zarrs/issues/444).
+                const HEADER_TRAILER_OVERHEAD: u64 = 10 + 8; // TODO: validate that extra headers are not populated
+                let deflate_overhead = size.div_ceil(8) + size.div_ceil(64) + 5;
+                BytesRepresentation::BoundedSize(size + HEADER_TRAILER_OVERHEAD + deflate_overhead)
+            })
+    }
+
     fn encode<'a>(
         &self,
         decoded_value: CowBytes<'a>,
@@ -120,22 +136,6 @@ impl BytesToBytesCodecTraits for GzipCodec {
 
     fn as_direct_decoder(&self) -> Option<&dyn BytesToBytesCodecDirectDecodeTraits> {
         Some(self)
-    }
-
-    fn encoded_representation(
-        &self,
-        decoded_representation: &BytesRepresentation,
-    ) -> BytesRepresentation {
-        decoded_representation
-            .size()
-            .map_or(BytesRepresentation::UnboundedSize, |size| {
-                // Conservative worst case matching zlib's `deflateBound()`.
-                // DEFLATE block boundaries are an encoder implementation detail, so the bound
-                // cannot assume a minimum block size (https://github.com/zarrs/zarrs/issues/444).
-                const HEADER_TRAILER_OVERHEAD: u64 = 10 + 8; // TODO: validate that extra headers are not populated
-                let deflate_overhead = size.div_ceil(8) + size.div_ceil(64) + 5;
-                BytesRepresentation::BoundedSize(size + HEADER_TRAILER_OVERHEAD + deflate_overhead)
-            })
     }
 }
 

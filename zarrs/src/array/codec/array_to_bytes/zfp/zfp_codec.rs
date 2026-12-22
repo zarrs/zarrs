@@ -207,6 +207,19 @@ impl ArrayToBytesCodecTraits for ZfpCodecBound {
         self as Arc<dyn ArrayToBytesCodecTraits>
     }
 
+    fn encoded_representation(
+        &self,
+        shape: &[NonZeroU64],
+    ) -> Result<BytesRepresentation, CodecError> {
+        let dims = zfp_dims(shape).ok_or_else(|| CodecError::from("unsupported zfp shape"))?;
+        let bufsize = self
+            .config
+            .maximum_size(self.scalar_type, dims)
+            .ok_or_else(|| CodecError::from("failed to calculate zfp maximum size"))?;
+        #[allow(clippy::cast_possible_truncation)]
+        Ok(BytesRepresentation::BoundedSize(bufsize as u64))
+    }
+
     fn encode<'a>(
         &self,
         bytes: ArrayBytes<'a>,
@@ -256,18 +269,5 @@ impl ArrayToBytesCodecTraits for ZfpCodecBound {
             self.encoding,
         )
         .map(ArrayBytes::from)
-    }
-
-    fn encoded_representation(
-        &self,
-        shape: &[NonZeroU64],
-    ) -> Result<BytesRepresentation, CodecError> {
-        let dims = zfp_dims(shape).ok_or_else(|| CodecError::from("unsupported zfp shape"))?;
-        let bufsize = self
-            .config
-            .maximum_size(self.scalar_type, dims)
-            .ok_or_else(|| CodecError::from("failed to calculate zfp maximum size"))?;
-        #[allow(clippy::cast_possible_truncation)]
-        Ok(BytesRepresentation::BoundedSize(bufsize as u64))
     }
 }

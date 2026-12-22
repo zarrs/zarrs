@@ -205,10 +205,6 @@ impl ArrayToBytesCodecTraits for DynamicLocalSubchunkCodecBound {
         self
     }
 
-    fn as_subchunking(&self) -> Option<&dyn ArrayToBytesCodecSubchunkingTraits> {
-        Some(self)
-    }
-
     fn encoded_representation(
         &self,
         shape: &[NonZeroU64],
@@ -238,6 +234,10 @@ impl ArrayToBytesCodecTraits for DynamicLocalSubchunkCodecBound {
     ) -> Result<ArrayBytes<'a>, CodecError> {
         decode_shape_header(&bytes, shape.len())?;
         zero_bytes(&self.data_type, shape.num_elements_u64()).map(ArrayBytes::into_owned)
+    }
+
+    fn as_subchunking(&self) -> Option<&dyn ArrayToBytesCodecSubchunkingTraits> {
+        Some(self)
     }
 
     fn partial_decoder(
@@ -480,6 +480,27 @@ impl zarrs_codec::ArrayToArrayCodecGeometryTraits for LocalOnlyReshapeGridCodecB
         ])
     }
 
+    fn encoded_element_indices(
+        &self,
+        decoded_shape: &[NonZeroU64],
+        decoded_element_indices: &[u64],
+    ) -> Result<Option<zarrs::array::ArrayIndices>, CodecError> {
+        let shape: &[u64] = bytemuck::must_cast_slice(decoded_shape);
+        let index = zarrs::array::ravel_indices(decoded_element_indices, shape)
+            .ok_or_else(|| CodecError::Other("out of bounds".to_string()))?;
+        Ok(Some(std::iter::once(index).collect()))
+    }
+
+    fn encoded_subset(
+        &self,
+        decoded_shape: &[NonZeroU64],
+        decoded_subset: &zarrs::array::ArraySubset,
+    ) -> Result<Option<zarrs::array::ArraySubset>, CodecError> {
+        // Subsets are not exercised by this codec
+        zarrs_codec::validate_chunk_subset(decoded_shape, decoded_subset)?;
+        Ok(None)
+    }
+
     fn encoded_chunk_grid(
         &self,
         decoded_chunk_grid: ChunkGridDecodedRef<'_>,
@@ -503,33 +524,12 @@ impl zarrs_codec::ArrayToArrayCodecGeometryTraits for LocalOnlyReshapeGridCodecB
         Ok(encoded_subchunk_grid.into())
     }
 
-    fn encoded_element_indices(
-        &self,
-        decoded_shape: &[NonZeroU64],
-        decoded_element_indices: &[u64],
-    ) -> Result<Option<zarrs::array::ArrayIndices>, CodecError> {
-        let shape: &[u64] = bytemuck::must_cast_slice(decoded_shape);
-        let index = zarrs::array::ravel_indices(decoded_element_indices, shape)
-            .ok_or_else(|| CodecError::Other("out of bounds".to_string()))?;
-        Ok(Some(std::iter::once(index).collect()))
-    }
-
     fn decoded_local_subchunk_grid(
         &self,
         _decoded_shape: &[NonZeroU64],
         _encoded_subchunk_grid: &ChunkGrid,
     ) -> Result<Option<ChunkGrid>, CodecError> {
         // Chunk-local grids are not exercised by this codec
-        Ok(None)
-    }
-
-    fn encoded_subset(
-        &self,
-        decoded_shape: &[NonZeroU64],
-        decoded_subset: &zarrs::array::ArraySubset,
-    ) -> Result<Option<zarrs::array::ArraySubset>, CodecError> {
-        // Subsets are not exercised by this codec
-        zarrs_codec::validate_chunk_subset(decoded_shape, decoded_subset)?;
         Ok(None)
     }
 }
@@ -688,10 +688,6 @@ impl ArrayToBytesCodecTraits for TestSubchunkingCodecBound {
         self
     }
 
-    fn as_subchunking(&self) -> Option<&dyn ArrayToBytesCodecSubchunkingTraits> {
-        self.expose_subchunks.then_some(self as _)
-    }
-
     fn encoded_representation(
         &self,
         _shape: &[NonZeroU64],
@@ -717,6 +713,10 @@ impl ArrayToBytesCodecTraits for TestSubchunkingCodecBound {
         _resources: &ComputeResources,
     ) -> Result<ArrayBytes<'a>, CodecError> {
         unimplemented!("test codec only exercises subchunk-grid propagation")
+    }
+
+    fn as_subchunking(&self) -> Option<&dyn ArrayToBytesCodecSubchunkingTraits> {
+        self.expose_subchunks.then_some(self as _)
     }
 }
 

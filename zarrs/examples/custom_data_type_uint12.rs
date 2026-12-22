@@ -51,6 +51,14 @@ impl zarrs_data_type::FixedDataTypeTraits for CustomDataTypeUInt12 {
 }
 
 impl DataTypeTraits for CustomDataTypeUInt12 {
+    fn into_data_type(self: std::sync::Arc<Self>) -> zarrs_data_type::DataType {
+        zarrs_data_type::DataType::Fixed(self)
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
     fn configuration(&self, _version: ZarrVersion) -> Configuration {
         Configuration::default()
     }
@@ -79,14 +87,6 @@ impl DataTypeTraits for CustomDataTypeUInt12 {
                 .map_err(|_| DataTypeFillValueError)?,
         );
         Ok(FillValueMetadata::from(element.into_u16()))
-    }
-
-    fn into_data_type(self: std::sync::Arc<Self>) -> zarrs_data_type::DataType {
-        zarrs_data_type::DataType::Fixed(self)
-    }
-
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
     }
 
     /// Allow u16 as compatible element type.

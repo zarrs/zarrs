@@ -28,6 +28,21 @@ pub trait AsyncBytesPartialDecoderTraits: Any + MaybeSend + MaybeSync {
     /// Intended for use by size-constrained partial decoder caches.
     fn size_held(&self) -> usize;
 
+    /// Decode all bytes.
+    ///
+    /// Returns [`None`] if partial decoding of the input handle returns [`None`].
+    ///
+    /// # Errors
+    /// Returns [`CodecError`] if a codec fails.
+    async fn decode<'a>(
+        &'a self,
+        options: &CodecOptions,
+        resources: &Resources,
+    ) -> Result<Option<CowBytes<'a>>, CodecError> {
+        self.partial_decode(ByteRange::FromStart(0, None), options, resources)
+            .await
+    }
+
     /// Partially decode a byte range.
     ///
     /// Returns [`None`] if partial decoding of the input handle returns [`None`].
@@ -59,21 +74,6 @@ pub trait AsyncBytesPartialDecoderTraits: Any + MaybeSend + MaybeSync {
         resources: &Resources,
     ) -> Result<Option<Vec<CowBytes<'a>>>, CodecError>;
 
-    /// Decode all bytes.
-    ///
-    /// Returns [`None`] if partial decoding of the input handle returns [`None`].
-    ///
-    /// # Errors
-    /// Returns [`CodecError`] if a codec fails.
-    async fn decode<'a>(
-        &'a self,
-        options: &CodecOptions,
-        resources: &Resources,
-    ) -> Result<Option<CowBytes<'a>>, CodecError> {
-        self.partial_decode(ByteRange::FromStart(0, None), options, resources)
-            .await
-    }
-
     /// Returns whether this decoder supports partial decoding.
     ///
     /// If this returns `true`, the decoder can efficiently handle partial decoding operations.
@@ -89,12 +89,6 @@ pub type AsyncBytesPartialEncoder = Arc<dyn AsyncBytesPartialEncoderTraits>;
 pub trait AsyncBytesPartialEncoderTraits:
     AsyncBytesPartialDecoderTraits + Any + MaybeSend + MaybeSync
 {
-    /// Erase the chunk.
-    ///
-    /// # Errors
-    /// Returns an error if there is an underlying store error.
-    async fn erase(&self) -> Result<(), CodecError>;
-
     /// Encode the entire chunk, replacing any existing chunk.
     ///
     /// Unlike [`erase`](Self::erase) followed by [`partial_encode`](Self::partial_encode) at offset 0, this leaves no bytes of the existing chunk beyond `bytes`, and does not remove the existing chunk if it fails before writing.
@@ -133,6 +127,12 @@ pub trait AsyncBytesPartialEncoderTraits:
         options: &CodecOptions,
         resources: &Resources,
     ) -> Result<(), CodecError>;
+
+    /// Erase the chunk.
+    ///
+    /// # Errors
+    /// Returns an error if there is an underlying store error.
+    async fn erase(&self) -> Result<(), CodecError>;
 
     /// Returns whether this encoder supports partial encoding.
     ///
@@ -239,10 +239,6 @@ impl<TStorage: AsyncReadableStorageTraits + 'static> AsyncBytesPartialDecoderTra
 impl<TStorage: AsyncReadableWritableStorageTraits + 'static> AsyncBytesPartialEncoderTraits
     for (TStorage, StoreKey)
 {
-    async fn erase(&self) -> Result<(), CodecError> {
-        Ok(self.0.erase(&self.1).await?)
-    }
-
     async fn encode(
         &self,
         bytes: CowBytes<'_>,
@@ -265,6 +261,10 @@ impl<TStorage: AsyncReadableWritableStorageTraits + 'static> AsyncBytesPartialEn
             .0
             .set_partial_many(&self.1, Box::new(offset_values))
             .await?)
+    }
+
+    async fn erase(&self) -> Result<(), CodecError> {
+        Ok(self.0.erase(&self.1).await?)
     }
 
     fn supports_partial_encode(&self) -> bool {

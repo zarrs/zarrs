@@ -154,6 +154,28 @@ impl zarrs_codec::ArrayToArrayCodecGeometryTraits for TransposeCodecBound {
         Ok(permute(decoded_shape, &self.order.0).expect("matching dimensionality"))
     }
 
+    fn encoded_element_indices(
+        &self,
+        decoded_shape: &[NonZeroU64],
+        decoded_element_indices: &[u64],
+    ) -> Result<Option<ArrayIndices>, CodecError> {
+        zarrs_codec::validate_chunk_element_indices(decoded_shape, decoded_element_indices)?;
+        self.validate(decoded_shape)?;
+        Ok(Some(
+            permute(decoded_element_indices, &self.order.0).expect("matching dimensionality"),
+        ))
+    }
+
+    fn encoded_subset(
+        &self,
+        decoded_shape: &[NonZeroU64],
+        decoded_subset: &ArraySubset,
+    ) -> Result<Option<ArraySubset>, CodecError> {
+        zarrs_codec::validate_chunk_subset(decoded_shape, decoded_subset)?;
+        self.validate(decoded_shape)?;
+        get_transposed_array_subset(&self.order.0, decoded_shape, decoded_subset).map(Some)
+    }
+
     fn encoded_chunk_grid(
         &self,
         decoded_chunk_grid: ChunkGridDecodedRef<'_>,
@@ -200,18 +222,6 @@ impl zarrs_codec::ArrayToArrayCodecGeometryTraits for TransposeCodecBound {
         )?))
     }
 
-    fn encoded_element_indices(
-        &self,
-        decoded_shape: &[NonZeroU64],
-        decoded_element_indices: &[u64],
-    ) -> Result<Option<ArrayIndices>, CodecError> {
-        zarrs_codec::validate_chunk_element_indices(decoded_shape, decoded_element_indices)?;
-        self.validate(decoded_shape)?;
-        Ok(Some(
-            permute(decoded_element_indices, &self.order.0).expect("matching dimensionality"),
-        ))
-    }
-
     fn decoded_local_subchunk_grid(
         &self,
         decoded_shape: &[NonZeroU64],
@@ -233,24 +243,10 @@ impl zarrs_codec::ArrayToArrayCodecGeometryTraits for TransposeCodecBound {
         .map(Some)
         .map_err(|err| CodecError::Other(err.to_string()))
     }
-
-    fn encoded_subset(
-        &self,
-        decoded_shape: &[NonZeroU64],
-        decoded_subset: &ArraySubset,
-    ) -> Result<Option<ArraySubset>, CodecError> {
-        zarrs_codec::validate_chunk_subset(decoded_shape, decoded_subset)?;
-        self.validate(decoded_shape)?;
-        get_transposed_array_subset(&self.order.0, decoded_shape, decoded_subset).map(Some)
-    }
 }
 
 #[cfg_attr(feature = "async", maybe_send_sync::async_trait)]
 impl ArrayToArrayCodecTraits for TransposeCodecBound {
-    fn as_direct_decoder(&self) -> Option<&dyn zarrs_codec::ArrayToArrayCodecDirectDecodeTraits> {
-        Some(self)
-    }
-
     fn into_dyn(self: Arc<Self>) -> Arc<dyn ArrayToArrayCodecTraits> {
         self as Arc<dyn ArrayToArrayCodecTraits>
     }
@@ -297,6 +293,10 @@ impl ArrayToArrayCodecTraits for TransposeCodecBound {
         )
     }
 
+    fn as_direct_decoder(&self) -> Option<&dyn zarrs_codec::ArrayToArrayCodecDirectDecodeTraits> {
+        Some(self)
+    }
+
     fn partial_decoder(
         self: Arc<Self>,
         input_handle: Arc<dyn SyncArrayPartialDecoderTraits>,
@@ -304,6 +304,25 @@ impl ArrayToArrayCodecTraits for TransposeCodecBound {
         _options: &CodecOptions,
         _resources: &Resources,
     ) -> Result<Arc<dyn SyncArrayPartialDecoderTraits>, CodecError> {
+        Ok(Arc::new(
+            super::transpose_codec_partial::TransposeCodecPartial::new(
+                self.clone(),
+                input_handle,
+                shape,
+                &self.data_type,
+                self.order.0.clone(),
+            ),
+        ))
+    }
+
+    #[cfg(feature = "async")]
+    async fn async_partial_decoder(
+        self: Arc<Self>,
+        input_handle: Arc<dyn AsyncArrayPartialDecoderTraits>,
+        shape: &[NonZeroU64],
+        _options: &CodecOptions,
+        _resources: &Resources,
+    ) -> Result<Arc<dyn AsyncArrayPartialDecoderTraits>, CodecError> {
         Ok(Arc::new(
             super::transpose_codec_partial::TransposeCodecPartial::new(
                 self.clone(),
@@ -326,25 +345,6 @@ impl ArrayToArrayCodecTraits for TransposeCodecBound {
             super::transpose_codec_partial::TransposeCodecPartial::new(
                 self.clone(),
                 input_output_handle,
-                shape,
-                &self.data_type,
-                self.order.0.clone(),
-            ),
-        ))
-    }
-
-    #[cfg(feature = "async")]
-    async fn async_partial_decoder(
-        self: Arc<Self>,
-        input_handle: Arc<dyn AsyncArrayPartialDecoderTraits>,
-        shape: &[NonZeroU64],
-        _options: &CodecOptions,
-        _resources: &Resources,
-    ) -> Result<Arc<dyn AsyncArrayPartialDecoderTraits>, CodecError> {
-        Ok(Arc::new(
-            super::transpose_codec_partial::TransposeCodecPartial::new(
-                self.clone(),
-                input_handle,
                 shape,
                 &self.data_type,
                 self.order.0.clone(),

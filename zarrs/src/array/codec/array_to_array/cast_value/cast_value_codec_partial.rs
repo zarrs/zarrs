@@ -173,10 +173,6 @@ impl<T: ?Sized> SyncArrayPartialEncoderTraits for CastValueCodecPartial<T>
 where
     T: SyncArrayPartialEncoderTraits,
 {
-    fn erase(&self) -> Result<(), CodecError> {
-        self.input_output_handle.erase()
-    }
-
     fn partial_encode(
         &self,
         indexer: &dyn Indexer,
@@ -188,6 +184,10 @@ where
         let encoded = self.encode(bytes.clone())?;
         self.input_output_handle
             .partial_encode(indexer, &encoded, options, resources)
+    }
+
+    fn erase(&self) -> Result<(), CodecError> {
+        self.input_output_handle.erase()
     }
 
     fn supports_partial_encode(&self) -> bool {
@@ -255,10 +255,6 @@ impl<T: ?Sized> AsyncArrayPartialEncoderTraits for CastValueCodecPartial<T>
 where
     T: AsyncArrayPartialEncoderTraits,
 {
-    async fn erase(&self) -> Result<(), CodecError> {
-        self.input_output_handle.erase().await
-    }
-
     async fn partial_encode(
         &self,
         indexer: &dyn Indexer,
@@ -271,6 +267,10 @@ where
         self.input_output_handle
             .partial_encode(indexer, &encoded, options, resources)
             .await
+    }
+
+    async fn erase(&self) -> Result<(), CodecError> {
+        self.input_output_handle.erase().await
     }
 
     fn supports_partial_encode(&self) -> bool {

@@ -145,6 +145,10 @@ impl crate::DataTypeTraits for OptionalDataType {
         DataType::Optional(self)
     }
 
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
     fn configuration(&self, version: ZarrVersion) -> Configuration {
         // Use the existing configuration() method
         OptionalDataType::configuration(self, version)
@@ -191,10 +195,6 @@ impl crate::DataTypeTraits for OptionalDataType {
             .as_any()
             .downcast_ref::<Self>()
             .is_some_and(|other| self == other)
-    }
-
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
     }
 }
 
@@ -260,6 +260,10 @@ mod tests {
             DataType::Fixed(self)
         }
 
+        fn as_any(&self) -> &dyn Any {
+            self
+        }
+
         fn configuration(&self, _version: ZarrVersion) -> Configuration {
             Configuration::default()
         }
@@ -278,15 +282,15 @@ mod tests {
         ) -> Result<FillValueMetadata, DataTypeFillValueError> {
             Ok(FillValueMetadata::from(0))
         }
-
-        fn as_any(&self) -> &dyn Any {
-            self
-        }
     }
 
     impl DataTypeTraits for UnnamedB {
         fn into_data_type(self: std::sync::Arc<Self>) -> DataType {
             DataType::Variable(self)
+        }
+
+        fn as_any(&self) -> &dyn Any {
+            self
         }
 
         fn configuration(&self, _version: ZarrVersion) -> Configuration {
@@ -307,15 +311,15 @@ mod tests {
         ) -> Result<FillValueMetadata, DataTypeFillValueError> {
             Ok(FillValueMetadata::Null)
         }
-
-        fn as_any(&self) -> &dyn Any {
-            self
-        }
     }
 
     impl DataTypeTraits for TaggedEq {
         fn into_data_type(self: std::sync::Arc<Self>) -> DataType {
             DataType::Fixed(self)
+        }
+
+        fn as_any(&self) -> &dyn Any {
+            self
         }
 
         fn configuration(&self, _version: ZarrVersion) -> Configuration {
@@ -342,10 +346,6 @@ mod tests {
                 .as_any()
                 .downcast_ref::<Self>()
                 .is_some_and(|other| self.0 == other.0)
-        }
-
-        fn as_any(&self) -> &dyn Any {
-            self
         }
     }
 

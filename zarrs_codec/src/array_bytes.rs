@@ -1386,6 +1386,10 @@ mod tests {
             DataType::Fixed(self)
         }
 
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+
         fn configuration(&self, _: zarrs_plugin::ZarrVersion) -> zarrs_metadata::Configuration {
             serde_json::Map::from_iter([("size".to_string(), self.0.into())]).into()
         }
@@ -1410,10 +1414,6 @@ mod tests {
                 .then(|| fill_value.as_ne_bytes().to_vec().into())
                 .ok_or(DataTypeFillValueError)
         }
-
-        fn as_any(&self) -> &dyn std::any::Any {
-            self
-        }
     }
 
     impl zarrs_data_type::FixedDataTypeTraits for FixedTestDataType {
@@ -1430,6 +1430,10 @@ mod tests {
     impl zarrs_data_type::DataTypeTraits for VariableTestDataType {
         fn into_data_type(self: std::sync::Arc<Self>) -> DataType {
             DataType::Variable(self)
+        }
+
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
         }
 
         fn configuration(&self, _: zarrs_plugin::ZarrVersion) -> zarrs_metadata::Configuration {
@@ -1449,10 +1453,6 @@ mod tests {
             _: &FillValue,
         ) -> Result<zarrs_metadata::FillValueMetadata, DataTypeFillValueError> {
             Ok(zarrs_metadata::FillValueMetadata::Null)
-        }
-
-        fn as_any(&self) -> &dyn std::any::Any {
-            self
         }
     }
 

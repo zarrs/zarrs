@@ -45,6 +45,27 @@ pub trait AsyncArrayReadOps: ArrayOps {
         super::chunk_or_fill_value(self, chunk_indices, chunk)
     }
 
+    /// Read and decode the chunk at `chunk_indices` into its bytes if it exists.
+    ///
+    /// Even a missing chunk can cost a storage lookup. For very sparse arrays, these
+    /// lookups can dominate a full scan. If you know bounds covering all stored chunks,
+    /// use [`chunks_in_array_subset`](ArrayOps::chunks_in_array_subset) to limit the scan.
+    /// See the [sparse array example](https://github.com/zarrs/zarrs/blob/main/zarrs/examples/sparse_array_read.rs).
+    ///
+    /// # Errors
+    /// Returns an [`ArrayError`] if
+    ///  - `chunk_indices` are invalid,
+    ///  - there is a codec decoding error, or
+    ///  - an underlying store error.
+    ///
+    /// # Panics
+    /// Panics if the number of elements in the chunk exceeds `usize::MAX`.
+    async fn async_retrieve_chunk_if_exists<T: FromArrayBytes>(
+        &self,
+        chunk_indices: &[u64],
+        resources: &Resources,
+    ) -> Result<Option<T>, ArrayError>;
+
     /// Read and decode the chunk at `chunk_indices` into a preallocated `output_target`.
     ///
     /// Only supports fixed-length data types (including optional types with fixed inner types).
@@ -147,58 +168,30 @@ pub trait AsyncArrayReadOps: ArrayOps {
         resources: &Resources,
     ) -> Result<T, ArrayError>;
 
-    /// Read and decode the chunk at `chunk_indices` into its bytes if it exists.
+    /// Read and decode the `array_subset` of array into a preallocated `output_target`.
     ///
-    /// Even a missing chunk can cost a storage lookup. For very sparse arrays, these
-    /// lookups can dominate a full scan. If you know bounds covering all stored chunks,
-    /// use [`chunks_in_array_subset`](ArrayOps::chunks_in_array_subset) to limit the scan.
-    /// See the [sparse array example](https://github.com/zarrs/zarrs/blob/main/zarrs/examples/sparse_array_read.rs).
+    /// Only supports fixed-length data types (including optional types with fixed inner types).
+    ///
+    /// Out-of-bounds elements will have the fill value.
     ///
     /// # Errors
-    /// Returns an [`ArrayError`] if
-    ///  - `chunk_indices` are invalid,
+    /// Returns an [`ArrayError`] if:
+    ///  - the `array_subset` dimensionality does not match the chunk grid dimensionality,
+    ///  - the data type is variable-length,
+    ///  - the number of elements in `output_target` does not match `array_subset`,
     ///  - there is a codec decoding error, or
     ///  - an underlying store error.
     ///
+    /// If an error is returned, `output_target` may have been partially written.
+    ///
     /// # Panics
-    /// Panics if the number of elements in the chunk exceeds `usize::MAX`.
-    async fn async_retrieve_chunk_if_exists<T: FromArrayBytes>(
+    /// Panics if the number of chunks intersecting `array_subset` exceeds `usize::MAX`.
+    async fn async_retrieve_array_subset_into(
         &self,
-        chunk_indices: &[u64],
+        array_subset: &dyn ArraySubsetTraits,
+        output_target: &mut ArrayBytesTarget<'_>,
         resources: &Resources,
-    ) -> Result<Option<T>, ArrayError>;
-
-    /// Retrieve the encoded bytes of a chunk.
-    ///
-    /// # Errors
-    /// Returns an [`ArrayError`] if the chunk key cannot be encoded or there is an underlying store error.
-    async fn async_retrieve_encoded_chunk(
-        &self,
-        chunk_indices: &[u64],
-    ) -> Result<Option<Bytes>, ArrayError>;
-
-    /// Retrieve the encoded bytes of the chunks selected by `chunks`.
-    ///
-    /// `chunks` indexes the chunk grid. It may be an [`ArraySubset`] or any other [`Indexer`],
-    /// such as a list of chunk indices.
-    ///
-    /// The chunks are in order of the chunk indices returned by `chunks.iter_indices()`.
-    ///
-    /// # Errors
-    /// Returns an [`ArrayError`] if `chunks` is out-of-bounds of the chunk grid or has an incompatible dimensionality, a chunk key cannot be encoded, or there is an underlying store error.
-    async fn async_retrieve_encoded_chunks(
-        &self,
-        chunks: &dyn Indexer,
-        resources: &Resources,
-    ) -> Result<Vec<Option<Bytes>>, ArrayError> {
-        chunks
-            .validate(self.chunk_grid_shape())
-            .map_err(CodecError::from)?;
-        let retrieve = |chunk_indices: ArrayIndices| async move {
-            self.async_retrieve_encoded_chunk(&chunk_indices).await
-        };
-        super::async_concurrent_try_map(chunks, resources.compute_target(), retrieve).await
-    }
+    ) -> Result<(), ArrayError>;
 
     /// Read and decode the subchunk at `subchunk_indices`.
     ///
@@ -273,30 +266,37 @@ pub trait AsyncArrayReadOps: ArrayOps {
             .await
     }
 
-    /// Read and decode the `array_subset` of array into a preallocated `output_target`.
-    ///
-    /// Only supports fixed-length data types (including optional types with fixed inner types).
-    ///
-    /// Out-of-bounds elements will have the fill value.
+    /// Retrieve the encoded bytes of a chunk.
     ///
     /// # Errors
-    /// Returns an [`ArrayError`] if:
-    ///  - the `array_subset` dimensionality does not match the chunk grid dimensionality,
-    ///  - the data type is variable-length,
-    ///  - the number of elements in `output_target` does not match `array_subset`,
-    ///  - there is a codec decoding error, or
-    ///  - an underlying store error.
-    ///
-    /// If an error is returned, `output_target` may have been partially written.
-    ///
-    /// # Panics
-    /// Panics if the number of chunks intersecting `array_subset` exceeds `usize::MAX`.
-    async fn async_retrieve_array_subset_into(
+    /// Returns an [`ArrayError`] if the chunk key cannot be encoded or there is an underlying store error.
+    async fn async_retrieve_encoded_chunk(
         &self,
-        array_subset: &dyn ArraySubsetTraits,
-        output_target: &mut ArrayBytesTarget<'_>,
+        chunk_indices: &[u64],
+    ) -> Result<Option<Bytes>, ArrayError>;
+
+    /// Retrieve the encoded bytes of the chunks selected by `chunks`.
+    ///
+    /// `chunks` indexes the chunk grid. It may be an [`ArraySubset`] or any other [`Indexer`],
+    /// such as a list of chunk indices.
+    ///
+    /// The chunks are in order of the chunk indices returned by `chunks.iter_indices()`.
+    ///
+    /// # Errors
+    /// Returns an [`ArrayError`] if `chunks` is out-of-bounds of the chunk grid or has an incompatible dimensionality, a chunk key cannot be encoded, or there is an underlying store error.
+    async fn async_retrieve_encoded_chunks(
+        &self,
+        chunks: &dyn Indexer,
         resources: &Resources,
-    ) -> Result<(), ArrayError>;
+    ) -> Result<Vec<Option<Bytes>>, ArrayError> {
+        chunks
+            .validate(self.chunk_grid_shape())
+            .map_err(CodecError::from)?;
+        let retrieve = |chunk_indices: ArrayIndices| async move {
+            self.async_retrieve_encoded_chunk(&chunk_indices).await
+        };
+        super::async_concurrent_try_map(chunks, resources.compute_target(), retrieve).await
+    }
 
     /// Initialises a partial decoder for the chunk at `chunk_indices`.
     ///

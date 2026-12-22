@@ -160,20 +160,19 @@ unsafe impl ChunkGridTraits for RegularChunkGrid {
         ])
     }
 
-    fn subset(
+    fn chunk_origin(
         &self,
         chunk_indices: &[u64],
-    ) -> Result<Option<ArraySubset>, IncompatibleDimensionalityError> {
+    ) -> Result<Option<ArrayIndices>, IncompatibleDimensionalityError> {
         if self.array_shape.contains(&0) {
             return Ok(None);
         }
         if chunk_indices.len() == self.dimensionality() {
-            let ranges =
-                std::iter::zip(chunk_indices, self.chunk_shape.as_slice()).map(|(i, s)| {
-                    let start = i * s.get();
-                    start..(start + s.get())
-                });
-            Ok(Some(ArraySubset::from(ranges)))
+            Ok(Some(
+                std::iter::zip(chunk_indices, self.chunk_shape.as_slice())
+                    .map(|(i, s)| i * s.get())
+                    .collect(),
+            ))
         } else {
             Err(IncompatibleDimensionalityError::new(
                 chunk_indices.len(),
@@ -216,19 +215,20 @@ unsafe impl ChunkGridTraits for RegularChunkGrid {
         }
     }
 
-    fn chunk_origin(
+    fn subset(
         &self,
         chunk_indices: &[u64],
-    ) -> Result<Option<ArrayIndices>, IncompatibleDimensionalityError> {
+    ) -> Result<Option<ArraySubset>, IncompatibleDimensionalityError> {
         if self.array_shape.contains(&0) {
             return Ok(None);
         }
         if chunk_indices.len() == self.dimensionality() {
-            Ok(Some(
-                std::iter::zip(chunk_indices, self.chunk_shape.as_slice())
-                    .map(|(i, s)| i * s.get())
-                    .collect(),
-            ))
+            let ranges =
+                std::iter::zip(chunk_indices, self.chunk_shape.as_slice()).map(|(i, s)| {
+                    let start = i * s.get();
+                    start..(start + s.get())
+                });
+            Ok(Some(ArraySubset::from(ranges)))
         } else {
             Err(IncompatibleDimensionalityError::new(
                 chunk_indices.len(),

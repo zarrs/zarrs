@@ -67,6 +67,32 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits + 'static> AsyncArrayReadOps
     }
 
     #[allow(clippy::missing_errors_doc)]
+    pub async fn async_retrieve_chunk_if_exists<T: FromArrayBytes>(
+        &self,
+        chunk_indices: &[u64],
+        resources: &Resources,
+    ) -> Result<Option<T>, ArrayError> {
+        let Some(chunk_encoded) = self.async_retrieve_encoded_chunk(chunk_indices).await? else {
+            return Ok(None);
+        };
+        let options = self.codec_options();
+        let chunk_shape = self.chunk_shape(chunk_indices)?;
+        // One retrieval decodes the chunk, and takes it so that its bytes can be decoded in place if they are unique
+        let chunk_encoded = std::cell::Cell::new(Some(chunk_encoded));
+        let take_encoded = || chunk_encoded.take().expect("one retrieval");
+        super::retrieve_in_order(
+            self.data_type(),
+            self.element_order(),
+            bytemuck::must_cast_slice(&chunk_shape),
+            |target| {
+                self.decode_chunk_into(take_encoded(), &chunk_shape, target, options, resources)
+            },
+            || self.decode_chunk(take_encoded(), &chunk_shape, options, resources),
+        )
+        .map(Some)
+    }
+
+    #[allow(clippy::missing_errors_doc)]
     pub async fn async_retrieve_chunk_into(
         &self,
         chunk_indices: &[u64],
@@ -176,36 +202,22 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits + 'static> AsyncArrayReadOps
     }
 
     #[allow(clippy::missing_errors_doc)]
-    pub async fn async_retrieve_encoded_chunk(
+    pub async fn async_retrieve_array_subset_into(
         &self,
-        chunk_indices: &[u64],
-    ) -> Result<Option<Bytes>, ArrayError> {
-        let chunk_key = self.chunk_key(chunk_indices)?;
-        let storage_transformer = self.async_readable_storage().await?;
-
-        Ok(storage_transformer.get(&chunk_key).await?)
-    }
-
-    #[allow(clippy::missing_errors_doc)]
-    pub async fn async_retrieve_encoded_chunks(
-        &self,
-        chunks: &dyn Indexer,
+        array_subset: &dyn ArraySubsetTraits,
+        output_target: &mut ArrayBytesTarget<'_>,
         resources: &Resources,
-    ) -> Result<Vec<Option<Bytes>>, ArrayError> {
-        chunks
-            .validate(self.chunk_grid_shape())
-            .map_err(CodecError::from)?;
-        let storage_transformer = &self.async_readable_storage().await?;
-
-        let retrieve_encoded_chunk = |chunk_indices: ArrayIndices| async move {
-            Ok::<_, ArrayError>(
-                storage_transformer
-                    .get(&self.chunk_key(&chunk_indices)?)
-                    .await?,
-            )
-        };
-        super::async_concurrent_try_map(chunks, resources.compute_target(), retrieve_encoded_chunk)
-            .await
+    ) -> Result<(), ArrayError> {
+        super::array_read_ops_common::async_retrieve_array_subset_into(
+            self,
+            self,
+            array_subset,
+            output_target,
+            self.chunk_concurrent_minimum,
+            self.codec_options(),
+            resources,
+        )
+        .await
     }
 
     #[allow(clippy::missing_errors_doc)]
@@ -239,6 +251,49 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits + 'static> AsyncArrayReadOps
     ) -> Result<T, ArrayError>;
 
     #[allow(clippy::missing_errors_doc)]
+    pub async fn async_retrieve_encoded_chunk(
+        &self,
+        chunk_indices: &[u64],
+    ) -> Result<Option<Bytes>, ArrayError> {
+        let chunk_key = self.chunk_key(chunk_indices)?;
+        let storage_transformer = self.async_readable_storage().await?;
+
+        Ok(storage_transformer.get(&chunk_key).await?)
+    }
+
+    #[allow(clippy::missing_errors_doc)]
+    pub async fn async_retrieve_encoded_chunks(
+        &self,
+        chunks: &dyn Indexer,
+        resources: &Resources,
+    ) -> Result<Vec<Option<Bytes>>, ArrayError> {
+        chunks
+            .validate(self.chunk_grid_shape())
+            .map_err(CodecError::from)?;
+        let storage_transformer = &self.async_readable_storage().await?;
+
+        let retrieve_encoded_chunk = |chunk_indices: ArrayIndices| async move {
+            Ok::<_, ArrayError>(
+                storage_transformer
+                    .get(&self.chunk_key(&chunk_indices)?)
+                    .await?,
+            )
+        };
+        super::async_concurrent_try_map(chunks, resources.compute_target(), retrieve_encoded_chunk)
+            .await
+    }
+
+    #[allow(clippy::missing_errors_doc)]
+    pub async fn async_partial_decoder(
+        &self,
+        chunk_indices: &[u64],
+        resources: &Resources,
+    ) -> Result<AsyncArrayPartialDecoder, ArrayError> {
+        self.async_partial_decoder_with_options(chunk_indices, self.codec_options(), resources)
+            .await
+    }
+
+    #[allow(clippy::missing_errors_doc)]
     pub async fn async_local_subchunk_grid(
         &self,
         chunk_indices: &[u64],
@@ -252,65 +307,6 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits + 'static> AsyncArrayReadOps
         chunk_indices: &[u64],
         resources: &Resources,
     ) -> Result<Option<ChunkGrid>, ArrayError>;
-
-    /////////////////////////////////////////////////////////////////////////////
-    // Advanced methods
-    /////////////////////////////////////////////////////////////////////////////
-
-    #[allow(clippy::missing_errors_doc)]
-    pub async fn async_retrieve_chunk_if_exists<T: FromArrayBytes>(
-        &self,
-        chunk_indices: &[u64],
-        resources: &Resources,
-    ) -> Result<Option<T>, ArrayError> {
-        let Some(chunk_encoded) = self.async_retrieve_encoded_chunk(chunk_indices).await? else {
-            return Ok(None);
-        };
-        let options = self.codec_options();
-        let chunk_shape = self.chunk_shape(chunk_indices)?;
-        // One retrieval decodes the chunk, and takes it so that its bytes can be decoded in place if they are unique
-        let chunk_encoded = std::cell::Cell::new(Some(chunk_encoded));
-        let take_encoded = || chunk_encoded.take().expect("one retrieval");
-        super::retrieve_in_order(
-            self.data_type(),
-            self.element_order(),
-            bytemuck::must_cast_slice(&chunk_shape),
-            |target| {
-                self.decode_chunk_into(take_encoded(), &chunk_shape, target, options, resources)
-            },
-            || self.decode_chunk(take_encoded(), &chunk_shape, options, resources),
-        )
-        .map(Some)
-    }
-
-    #[allow(clippy::missing_errors_doc)]
-    pub async fn async_retrieve_array_subset_into(
-        &self,
-        array_subset: &dyn ArraySubsetTraits,
-        output_target: &mut ArrayBytesTarget<'_>,
-        resources: &Resources,
-    ) -> Result<(), ArrayError> {
-        super::array_read_ops_common::async_retrieve_array_subset_into(
-            self,
-            self,
-            array_subset,
-            output_target,
-            self.chunk_concurrent_minimum,
-            self.codec_options(),
-            resources,
-        )
-        .await
-    }
-
-    #[allow(clippy::missing_errors_doc)]
-    pub async fn async_partial_decoder(
-        &self,
-        chunk_indices: &[u64],
-        resources: &Resources,
-    ) -> Result<AsyncArrayPartialDecoder, ArrayError> {
-        self.async_partial_decoder_with_options(chunk_indices, self.codec_options(), resources)
-            .await
-    }
 }
 
 #[ambisync]

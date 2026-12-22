@@ -519,6 +519,10 @@ impl Indexer for OpaqueSubset {
         Indexer::output_shape(&self.0)
     }
 
+    fn validate(&self, array_shape: &[u64]) -> Result<(), IndexerError> {
+        Indexer::validate(&self.0, array_shape)
+    }
+
     fn iter_indices(&self) -> Box<dyn IndexerIterator<Item = ArrayIndices>> {
         Indexer::iter_indices(&self.0)
     }
@@ -535,10 +539,6 @@ impl Indexer for OpaqueSubset {
         array_shape: &[u64],
     ) -> Result<Box<dyn IndexerIterator<Item = (u64, u64)>>, IndexerError> {
         Indexer::iter_contiguous_linearised_indices(&self.0, array_shape)
-    }
-
-    fn validate(&self, array_shape: &[u64]) -> Result<(), IndexerError> {
-        Indexer::validate(&self.0, array_shape)
     }
 }
 

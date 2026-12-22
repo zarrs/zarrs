@@ -621,23 +621,31 @@ where
     S: AsyncChunkCacheTraits<Value = ChunkCacheTypeDecoded> + ?Sized + 'static,
     C: AsyncArrayCache,
 {
-    async fn async_cached_partial_decoder(
+    async fn async_cached_chunk_bytes(
         &self,
         array: &dyn AsyncCachedArray,
         chunk_indices: &[u64],
         options: &CodecOptions,
         resources: &Resources,
-    ) -> Result<Arc<dyn AsyncArrayPartialDecoderTraits>, ArrayError> {
+    ) -> Result<Arc<ArrayBytes<'static>>, ArrayError> {
         let chunk = ChunkSubchunks::new(array, self.level, chunk_indices)?;
-        let inner = self
-            .chunks
-            .async_cached_partial_decoder(array, chunk_indices, options, resources)
-            .await?;
-        Ok(Arc::new(SubchunkCachePartialDecoder::new(
-            self.subchunks.clone(),
-            &chunk,
-            inner,
-        )))
+        let decoder = LazyDecoder::new(|| {
+            self.chunks
+                .async_cached_partial_decoder(array, chunk_indices, options, resources)
+        });
+        let whole_chunk = chunk.whole_chunk();
+        match chunk
+            .async_assemble(&*self.subchunks, &whole_chunk, &decoder, options, resources)
+            .await?
+        {
+            // A chunk of only fill subchunks is the fill value whether or not it is stored
+            Some(assembled) => chunk.region_bytes(assembled, whole_chunk.num_elements()),
+            None => {
+                self.chunks
+                    .async_cached_chunk_bytes(array, chunk_indices, options, resources)
+                    .await
+            }
+        }
     }
 
     async fn async_cached_chunk_bytes_if_exists(
@@ -669,33 +677,6 @@ where
             None => {
                 self.chunks
                     .async_cached_chunk_bytes_if_exists(array, chunk_indices, options, resources)
-                    .await
-            }
-        }
-    }
-
-    async fn async_cached_chunk_bytes(
-        &self,
-        array: &dyn AsyncCachedArray,
-        chunk_indices: &[u64],
-        options: &CodecOptions,
-        resources: &Resources,
-    ) -> Result<Arc<ArrayBytes<'static>>, ArrayError> {
-        let chunk = ChunkSubchunks::new(array, self.level, chunk_indices)?;
-        let decoder = LazyDecoder::new(|| {
-            self.chunks
-                .async_cached_partial_decoder(array, chunk_indices, options, resources)
-        });
-        let whole_chunk = chunk.whole_chunk();
-        match chunk
-            .async_assemble(&*self.subchunks, &whole_chunk, &decoder, options, resources)
-            .await?
-        {
-            // A chunk of only fill subchunks is the fill value whether or not it is stored
-            Some(assembled) => chunk.region_bytes(assembled, whole_chunk.num_elements()),
-            None => {
-                self.chunks
-                    .async_cached_chunk_bytes(array, chunk_indices, options, resources)
                     .await
             }
         }
@@ -774,6 +755,25 @@ where
                 )
                 .await
         }
+    }
+
+    async fn async_cached_partial_decoder(
+        &self,
+        array: &dyn AsyncCachedArray,
+        chunk_indices: &[u64],
+        options: &CodecOptions,
+        resources: &Resources,
+    ) -> Result<Arc<dyn AsyncArrayPartialDecoderTraits>, ArrayError> {
+        let chunk = ChunkSubchunks::new(array, self.level, chunk_indices)?;
+        let inner = self
+            .chunks
+            .async_cached_partial_decoder(array, chunk_indices, options, resources)
+            .await?;
+        Ok(Arc::new(SubchunkCachePartialDecoder::new(
+            self.subchunks.clone(),
+            &chunk,
+            inner,
+        )))
     }
 
     async fn async_invalidate_cached_all(&self, array: &dyn CachedArrayMeta) {

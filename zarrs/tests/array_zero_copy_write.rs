@@ -62,12 +62,12 @@ impl SyncWritableStorageTraits for PtrRecordingStore {
         self.inner.erase_prefix(prefix)
     }
 
-    fn supports_set_partial(&self) -> bool {
-        self.inner.supports_set_partial()
-    }
-
     fn flush(&self) -> Result<(), StorageError> {
         self.inner.flush()
+    }
+
+    fn supports_set_partial(&self) -> bool {
+        self.inner.supports_set_partial()
     }
 }
 
@@ -404,12 +404,12 @@ mod r#async {
             self.inner.erase_prefix(prefix).await
         }
 
-        fn supports_set_partial(&self) -> bool {
-            self.inner.supports_set_partial()
-        }
-
         async fn flush(&self) -> Result<(), StorageError> {
             self.inner.flush().await
+        }
+
+        fn supports_set_partial(&self) -> bool {
+            self.inner.supports_set_partial()
         }
     }
 

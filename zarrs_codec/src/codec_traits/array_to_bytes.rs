@@ -81,17 +81,6 @@ pub trait ArrayToBytesCodecSubchunkingTraits: ArrayToBytesCodecTraits {
         decoded_chunk_grid: ChunkGridDecodedRef<'_>,
     ) -> Result<Vec<ChunkGridDecoded>, ChunkGridCreateError>;
 
-    /// Return the codecs that encode the subchunks at each level, outermost first.
-    ///
-    /// There is one codec per level in [`decoded_subchunk_grids`](Self::decoded_subchunk_grids),
-    /// or an empty vector if the codec does not expose subchunks.
-    ///
-    /// Each returned codec is bound to its data type and fill value, but not to a fixed subchunk
-    /// shape; callers pass the concrete shape (which may vary across edge or rectilinear subchunks)
-    /// when encoding or decoding. See [Subchunk Domains](Self#subchunk-domains) for the domain each
-    /// codec operates in.
-    fn subchunk_codecs(&self) -> Vec<ArrayToBytesCodec>;
-
     /// Return the outermost decoded subchunk grid created by this codec.
     ///
     /// This is a compatibility wrapper around [`decoded_subchunk_grids`](Self::decoded_subchunk_grids).
@@ -109,6 +98,17 @@ pub trait ArrayToBytesCodecSubchunkingTraits: ArrayToBytesCodecTraits {
             .next()
             .unwrap_or(ChunkGridDecoded::None))
     }
+
+    /// Return the codecs that encode the subchunks at each level, outermost first.
+    ///
+    /// There is one codec per level in [`decoded_subchunk_grids`](Self::decoded_subchunk_grids),
+    /// or an empty vector if the codec does not expose subchunks.
+    ///
+    /// Each returned codec is bound to its data type and fill value, but not to a fixed subchunk
+    /// shape; callers pass the concrete shape (which may vary across edge or rectilinear subchunks)
+    /// when encoding or decoding. See [Subchunk Domains](Self#subchunk-domains) for the domain each
+    /// codec operates in.
+    fn subchunk_codecs(&self) -> Vec<ArrayToBytesCodec>;
 }
 
 #[cfg(feature = "async")]
@@ -146,13 +146,6 @@ pub trait UnboundArrayToBytesCodecTraits: CodecTraits + core::fmt::Debug {
 pub trait ArrayToBytesCodecTraits: ArrayCodecTraits + core::fmt::Debug {
     /// Return a dynamic version of the bound codec.
     fn into_dyn(self: Arc<Self>) -> ArrayToBytesCodec;
-
-    /// Return this codec as a subchunking codec, if supported.
-    ///
-    /// Implement [`ArrayToBytesCodecSubchunkingTraits`] and return `Some(self)` to expose subchunks.
-    fn as_subchunking(&self) -> Option<&dyn ArrayToBytesCodecSubchunkingTraits> {
-        None
-    }
 
     /// Returns the size of the encoded representation given a size of the decoded representation.
     ///
@@ -227,6 +220,13 @@ pub trait ArrayToBytesCodecTraits: ArrayCodecTraits + core::fmt::Debug {
         Ok(false)
     }
 
+    /// Return this codec as a subchunking codec, if supported.
+    ///
+    /// Implement [`ArrayToBytesCodecSubchunkingTraits`] and return `Some(self)` to expose subchunks.
+    fn as_subchunking(&self) -> Option<&dyn ArrayToBytesCodecSubchunkingTraits> {
+        None
+    }
+
     /// Initialise a partial decoder.
     /// # Errors
     /// Returns a [`CodecError`] if initialisation fails.
@@ -237,6 +237,29 @@ pub trait ArrayToBytesCodecTraits: ArrayCodecTraits + core::fmt::Debug {
         options: &CodecOptions,
         resources: &Resources,
     ) -> Result<SyncArrayPartialDecoder, CodecError> {
+        _ = options;
+        _ = resources;
+        Ok(Arc::new(ArrayToBytesCodecPartialDefault::new(
+            input_handle,
+            shape.to_vec(),
+            self.data_type().clone(),
+            self.fill_value().cloned(),
+            self.into_dyn(),
+        )))
+    }
+
+    #[cfg(feature = "async")]
+    /// Initialise an asynchronous partial decoder.
+    ///
+    /// # Errors
+    /// Returns a [`CodecError`] if initialisation fails.
+    async fn async_partial_decoder(
+        self: Arc<Self>,
+        input_handle: AsyncBytesPartialDecoder,
+        shape: &[NonZeroU64],
+        options: &CodecOptions,
+        resources: &Resources,
+    ) -> Result<AsyncArrayPartialDecoder, CodecError> {
         _ = options;
         _ = resources;
         Ok(Arc::new(ArrayToBytesCodecPartialDefault::new(
@@ -263,29 +286,6 @@ pub trait ArrayToBytesCodecTraits: ArrayCodecTraits + core::fmt::Debug {
         _ = resources;
         Ok(Arc::new(ArrayToBytesCodecPartialDefault::new(
             input_output_handle,
-            shape.to_vec(),
-            self.data_type().clone(),
-            self.fill_value().cloned(),
-            self.into_dyn(),
-        )))
-    }
-
-    #[cfg(feature = "async")]
-    /// Initialise an asynchronous partial decoder.
-    ///
-    /// # Errors
-    /// Returns a [`CodecError`] if initialisation fails.
-    async fn async_partial_decoder(
-        self: Arc<Self>,
-        input_handle: AsyncBytesPartialDecoder,
-        shape: &[NonZeroU64],
-        options: &CodecOptions,
-        resources: &Resources,
-    ) -> Result<AsyncArrayPartialDecoder, CodecError> {
-        _ = options;
-        _ = resources;
-        Ok(Arc::new(ArrayToBytesCodecPartialDefault::new(
-            input_handle,
             shape.to_vec(),
             self.data_type().clone(),
             self.fill_value().cloned(),

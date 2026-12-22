@@ -37,25 +37,6 @@ pub trait ArraySubsetTraits: Indexer + private::Sealed {
     /// Returns the shape (size along each dimension) of the subset.
     fn shape(&self) -> Cow<'_, [u64]>;
 
-    /// Returns the total number of elements, saturating at [`u64::MAX`].
-    fn num_elements(&self) -> u64 {
-        let shape = self.shape();
-        crate::indexer::checked_num_elements(&shape).unwrap_or(u64::MAX)
-    }
-
-    /// Returns the number of elements as usize.
-    ///
-    /// # Panics
-    /// Panics if [`num_elements()`](Self::num_elements) is greater than [`usize::MAX`].
-    fn num_elements_usize(&self) -> usize {
-        usize::try_from(self.num_elements()).unwrap()
-    }
-
-    // /// Returns true if any dimension has size 0.
-    // fn is_empty(&self) -> bool {
-    //     self.shape().contains(&0)
-    // }
-
     /// Returns exclusive end indices.
     fn end_exc(&self) -> ArrayIndices {
         std::iter::zip(self.start().iter(), self.shape().iter())
@@ -76,12 +57,24 @@ pub trait ArraySubsetTraits: Indexer + private::Sealed {
         }
     }
 
-    /// Converts to ranges.
-    fn to_ranges(&self) -> Vec<Range<u64>> {
-        std::iter::zip(self.start().iter(), self.shape().iter())
-            .map(|(&start, &size)| start..start + size)
-            .collect()
+    /// Returns the total number of elements, saturating at [`u64::MAX`].
+    fn num_elements(&self) -> u64 {
+        let shape = self.shape();
+        crate::indexer::checked_num_elements(&shape).unwrap_or(u64::MAX)
     }
+
+    /// Returns the number of elements as usize.
+    ///
+    /// # Panics
+    /// Panics if [`num_elements()`](Self::num_elements) is greater than [`usize::MAX`].
+    fn num_elements_usize(&self) -> usize {
+        usize::try_from(self.num_elements()).unwrap()
+    }
+
+    // /// Returns true if any dimension has size 0.
+    // fn is_empty(&self) -> bool {
+    //     self.shape().contains(&0)
+    // }
 
     /// Returns true if the region contains the given indices.
     fn contains(&self, indices: &[u64]) -> bool {
@@ -93,14 +86,6 @@ pub trait ArraySubsetTraits: Indexer + private::Sealed {
     /// Returns true if the region is all of an array with `array_shape`: it starts at the origin and has `array_shape`.
     fn is_whole(&self, array_shape: &[u64]) -> bool {
         self.start().iter().all(|&start| start == 0) && self.shape().as_ref() == array_shape
-    }
-
-    /// Returns true if the region is within the bounds of an array with the given shape.
-    ///
-    /// An empty region references no elements, so it is in-bounds of any array with a matching
-    /// dimensionality, irrespective of its start.
-    fn inbounds_shape(&self, array_shape: &[u64]) -> bool {
-        inbounds_start_shape(&self.start(), &self.shape(), array_shape)
     }
 
     /// Returns true if the region is within another region.
@@ -125,6 +110,14 @@ pub trait ArraySubsetTraits: Indexer + private::Sealed {
             other_shape.iter()
         )
         .all(|(&s, &ss, &o, &os)| s >= o && s + ss <= o + os)
+    }
+
+    /// Returns true if the region is within the bounds of an array with the given shape.
+    ///
+    /// An empty region references no elements, so it is in-bounds of any array with a matching
+    /// dimensionality, irrespective of its start.
+    fn inbounds_shape(&self, array_shape: &[u64]) -> bool {
+        inbounds_start_shape(&self.start(), &self.shape(), array_shape)
     }
 
     /// Return the overlapping subset between this region and `other`.
@@ -157,6 +150,29 @@ pub trait ArraySubsetTraits: Indexer + private::Sealed {
         }
     }
 
+    /// Return the region offset by `offset`.
+    ///
+    /// Creates an array subset starting at `self.start()` + `offset`.
+    ///
+    /// # Errors
+    /// Returns [`ArraySubset`] if the length of `offset` does not match the dimensionality.
+    fn offset(&self, offset: &[u64]) -> Result<ArraySubset, ArraySubsetError> {
+        let self_start = self.start();
+        if offset.len() == self_start.len() {
+            Ok(ArraySubset {
+                start: std::iter::zip(self_start.iter(), offset)
+                    .map(|(&start, offset)| start + offset)
+                    .collect(),
+                shape: self.shape().iter().copied().collect(),
+            })
+        } else {
+            Err(ArraySubsetError::IncompatibleOffset {
+                start: self_start.to_vec(),
+                offset: offset.to_vec(),
+            })
+        }
+    }
+
     /// Return the region relative to `offset`.
     ///
     /// Creates an array subset starting at `self.start()` - `offset`.
@@ -184,27 +200,11 @@ pub trait ArraySubsetTraits: Indexer + private::Sealed {
         }
     }
 
-    /// Return the region offset by `offset`.
-    ///
-    /// Creates an array subset starting at `self.start()` + `offset`.
-    ///
-    /// # Errors
-    /// Returns [`ArraySubset`] if the length of `offset` does not match the dimensionality.
-    fn offset(&self, offset: &[u64]) -> Result<ArraySubset, ArraySubsetError> {
-        let self_start = self.start();
-        if offset.len() == self_start.len() {
-            Ok(ArraySubset {
-                start: std::iter::zip(self_start.iter(), offset)
-                    .map(|(&start, offset)| start + offset)
-                    .collect(),
-                shape: self.shape().iter().copied().collect(),
-            })
-        } else {
-            Err(ArraySubsetError::IncompatibleOffset {
-                start: self_start.to_vec(),
-                offset: offset.to_vec(),
-            })
-        }
+    /// Converts to ranges.
+    fn to_ranges(&self) -> Vec<Range<u64>> {
+        std::iter::zip(self.start().iter(), self.shape().iter())
+            .map(|(&start, &size)| start..start + size)
+            .collect()
     }
 
     /// Converts to an owned `ArraySubset`.

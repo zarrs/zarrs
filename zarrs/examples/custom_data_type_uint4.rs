@@ -54,6 +54,14 @@ impl zarrs_data_type::FixedDataTypeTraits for CustomDataTypeUInt4 {
 }
 
 impl DataTypeTraits for CustomDataTypeUInt4 {
+    fn into_data_type(self: std::sync::Arc<Self>) -> zarrs_data_type::DataType {
+        zarrs_data_type::DataType::Fixed(self)
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+
     fn configuration(&self, _version: ZarrVersion) -> Configuration {
         Configuration::default()
     }
@@ -82,14 +90,6 @@ impl DataTypeTraits for CustomDataTypeUInt4 {
                 .map_err(|_| DataTypeFillValueError)?,
         );
         Ok(FillValueMetadata::from(element.into_u8()))
-    }
-
-    fn into_data_type(self: std::sync::Arc<Self>) -> zarrs_data_type::DataType {
-        zarrs_data_type::DataType::Fixed(self)
-    }
-
-    fn as_any(&self) -> &dyn Any {
-        self
     }
 
     /// Allow u8 as compatible element type.

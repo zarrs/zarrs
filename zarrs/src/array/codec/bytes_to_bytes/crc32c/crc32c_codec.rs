@@ -77,6 +77,21 @@ impl BytesToBytesCodecTraits for Crc32cCodec {
         Ok(RecommendedConcurrency::new_maximum(1))
     }
 
+    fn encoded_representation(
+        &self,
+        decoded_representation: &BytesRepresentation,
+    ) -> BytesRepresentation {
+        match decoded_representation {
+            BytesRepresentation::FixedSize(size) => {
+                BytesRepresentation::FixedSize(size + CHECKSUM_SIZE as u64)
+            }
+            BytesRepresentation::BoundedSize(size) => {
+                BytesRepresentation::BoundedSize(size + CHECKSUM_SIZE as u64)
+            }
+            BytesRepresentation::UnboundedSize => BytesRepresentation::UnboundedSize,
+        }
+    }
+
     fn encode<'a>(
         &self,
         decoded_value: CowBytes<'a>,
@@ -163,20 +178,5 @@ impl BytesToBytesCodecTraits for Crc32cCodec {
             location,
             CHECKSUM_SIZE,
         ))
-    }
-
-    fn encoded_representation(
-        &self,
-        decoded_representation: &BytesRepresentation,
-    ) -> BytesRepresentation {
-        match decoded_representation {
-            BytesRepresentation::FixedSize(size) => {
-                BytesRepresentation::FixedSize(size + CHECKSUM_SIZE as u64)
-            }
-            BytesRepresentation::BoundedSize(size) => {
-                BytesRepresentation::BoundedSize(size + CHECKSUM_SIZE as u64)
-            }
-            BytesRepresentation::UnboundedSize => BytesRepresentation::UnboundedSize,
-        }
     }
 }

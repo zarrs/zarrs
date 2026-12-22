@@ -32,6 +32,14 @@ impl ExtensionName for Producer {
 }
 
 impl CodecTraits for Producer {
+    fn configuration(
+        &self,
+        _: ZarrVersion,
+        _: &CodecMetadataOptions,
+    ) -> Result<Option<zarrs_metadata::Configuration>, CodecCreateError> {
+        Ok(None)
+    }
+
     fn partial_decoder_capability(
         &self,
         _options: &zarrs_codec::CodecOptions,
@@ -46,25 +54,17 @@ impl CodecTraits for Producer {
             partial_encode: false,
         }
     }
-
-    fn configuration(
-        &self,
-        _: ZarrVersion,
-        _: &CodecMetadataOptions,
-    ) -> Result<Option<zarrs_metadata::Configuration>, CodecCreateError> {
-        Ok(None)
-    }
 }
 
 impl BytesToBytesCodecTraits for Producer {
+    fn into_dyn(self: Arc<Self>) -> Arc<dyn BytesToBytesCodecTraits> {
+        self
+    }
     fn recommended_concurrency(
         &self,
         _: &zarrs_codec::BytesRepresentation,
     ) -> Result<zarrs_codec::RecommendedConcurrency, zarrs_codec::CodecError> {
         Ok(zarrs_codec::RecommendedConcurrency::new_maximum(1))
-    }
-    fn into_dyn(self: Arc<Self>) -> Arc<dyn BytesToBytesCodecTraits> {
-        self
     }
     fn encoded_representation(&self, repr: &BytesRepresentation) -> BytesRepresentation {
         *repr
@@ -125,12 +125,6 @@ struct Receiver {
     data_type: DataType,
 }
 impl ArrayCodecTraits for Receiver {
-    fn recommended_concurrency(
-        &self,
-        _: &[std::num::NonZeroU64],
-    ) -> Result<zarrs_codec::RecommendedConcurrency, zarrs_codec::CodecError> {
-        Ok(zarrs_codec::RecommendedConcurrency::new_maximum(1))
-    }
     fn as_any(&self) -> &dyn std::any::Any {
         self
     }
@@ -139,6 +133,12 @@ impl ArrayCodecTraits for Receiver {
     }
     fn fill_value(&self) -> Option<&FillValue> {
         panic!("unused")
+    }
+    fn recommended_concurrency(
+        &self,
+        _: &[std::num::NonZeroU64],
+    ) -> Result<zarrs_codec::RecommendedConcurrency, zarrs_codec::CodecError> {
+        Ok(zarrs_codec::RecommendedConcurrency::new_maximum(1))
     }
 }
 impl ArrayToBytesCodecTraits for Receiver {

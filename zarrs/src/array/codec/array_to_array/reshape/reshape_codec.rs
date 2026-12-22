@@ -152,21 +152,6 @@ impl zarrs_codec::ArrayToArrayCodecGeometryTraits for ReshapeCodecBound {
         super::get_encoded_shape(&self.shape, decoded_shape)
     }
 
-    fn encoded_chunk_grid(
-        &self,
-        decoded_chunk_grid: ChunkGridDecodedRef<'_>,
-    ) -> Result<ChunkGridEncoded, ChunkGridCreateError> {
-        encoded_chunk_grid(&self.shape, decoded_chunk_grid)
-    }
-
-    fn decoded_subchunk_grid(
-        &self,
-        decoded_chunk_grid: ChunkGridDecodedRef<'_>,
-        encoded_subchunk_grid: ChunkGridEncodedRef<'_>,
-    ) -> Result<ChunkGridDecoded, ChunkGridCreateError> {
-        decoded_subchunk_grid(&self.shape, decoded_chunk_grid, encoded_subchunk_grid)
-    }
-
     fn encoded_element_indices(
         &self,
         decoded_shape: &[NonZeroU64],
@@ -179,19 +164,6 @@ impl zarrs_codec::ArrayToArrayCodecGeometryTraits for ReshapeCodecBound {
             &encoded_shape,
             decoded_element_indices,
         )))
-    }
-
-    fn decoded_local_subchunk_grid(
-        &self,
-        decoded_shape: &[NonZeroU64],
-        encoded_subchunk_grid: &ChunkGrid,
-    ) -> Result<Option<ChunkGrid>, CodecError> {
-        reshape_rectilinear_grid(
-            &self.encoded_shape(decoded_shape)?,
-            decoded_shape,
-            encoded_subchunk_grid,
-        )
-        .map_err(|err| CodecError::Other(err.to_string()))
     }
 
     fn encoded_subset(
@@ -222,14 +194,38 @@ impl zarrs_codec::ArrayToArrayCodecGeometryTraits for ReshapeCodecBound {
             candidate.contiguous_linearised_indices(bytemuck::must_cast_slice(&encoded_shape))?;
         Ok((decoded_runs == encoded_runs).then_some(candidate))
     }
+
+    fn encoded_chunk_grid(
+        &self,
+        decoded_chunk_grid: ChunkGridDecodedRef<'_>,
+    ) -> Result<ChunkGridEncoded, ChunkGridCreateError> {
+        encoded_chunk_grid(&self.shape, decoded_chunk_grid)
+    }
+
+    fn decoded_subchunk_grid(
+        &self,
+        decoded_chunk_grid: ChunkGridDecodedRef<'_>,
+        encoded_subchunk_grid: ChunkGridEncodedRef<'_>,
+    ) -> Result<ChunkGridDecoded, ChunkGridCreateError> {
+        decoded_subchunk_grid(&self.shape, decoded_chunk_grid, encoded_subchunk_grid)
+    }
+
+    fn decoded_local_subchunk_grid(
+        &self,
+        decoded_shape: &[NonZeroU64],
+        encoded_subchunk_grid: &ChunkGrid,
+    ) -> Result<Option<ChunkGrid>, CodecError> {
+        reshape_rectilinear_grid(
+            &self.encoded_shape(decoded_shape)?,
+            decoded_shape,
+            encoded_subchunk_grid,
+        )
+        .map_err(|err| CodecError::Other(err.to_string()))
+    }
 }
 
 #[cfg_attr(feature = "async", maybe_send_sync::async_trait)]
 impl ArrayToArrayCodecTraits for ReshapeCodecBound {
-    fn as_direct_decoder(&self) -> Option<&dyn zarrs_codec::ArrayToArrayCodecDirectDecodeTraits> {
-        Some(self)
-    }
-
     fn into_dyn(self: Arc<Self>) -> Arc<dyn ArrayToArrayCodecTraits> {
         self as Arc<dyn ArrayToArrayCodecTraits>
     }
@@ -262,6 +258,10 @@ impl ArrayToArrayCodecTraits for ReshapeCodecBound {
         Ok(bytes)
     }
 
+    fn as_direct_decoder(&self) -> Option<&dyn zarrs_codec::ArrayToArrayCodecDirectDecodeTraits> {
+        Some(self)
+    }
+
     fn partial_decoder(
         self: Arc<Self>,
         input_handle: Arc<dyn SyncArrayPartialDecoderTraits>,
@@ -270,16 +270,6 @@ impl ArrayToArrayCodecTraits for ReshapeCodecBound {
         _resources: &Resources,
     ) -> Result<Arc<dyn SyncArrayPartialDecoderTraits>, CodecError> {
         Ok(Arc::new(self.new_partial(input_handle, shape)?))
-    }
-
-    fn partial_encoder(
-        self: Arc<Self>,
-        input_output_handle: Arc<dyn SyncArrayPartialEncoderTraits>,
-        shape: &[NonZeroU64],
-        _options: &CodecOptions,
-        _resources: &Resources,
-    ) -> Result<Arc<dyn SyncArrayPartialEncoderTraits>, CodecError> {
-        Ok(Arc::new(self.new_partial(input_output_handle, shape)?))
     }
 
     #[cfg(feature = "async")]
@@ -291,6 +281,16 @@ impl ArrayToArrayCodecTraits for ReshapeCodecBound {
         _resources: &Resources,
     ) -> Result<Arc<dyn AsyncArrayPartialDecoderTraits>, CodecError> {
         Ok(Arc::new(self.new_partial(input_handle, shape)?))
+    }
+
+    fn partial_encoder(
+        self: Arc<Self>,
+        input_output_handle: Arc<dyn SyncArrayPartialEncoderTraits>,
+        shape: &[NonZeroU64],
+        _options: &CodecOptions,
+        _resources: &Resources,
+    ) -> Result<Arc<dyn SyncArrayPartialEncoderTraits>, CodecError> {
+        Ok(Arc::new(self.new_partial(input_output_handle, shape)?))
     }
 
     #[cfg(feature = "async")]

@@ -205,12 +205,6 @@ pub type AsyncArrayPartialEncoder = Arc<dyn AsyncArrayPartialEncoderTraits>;
 pub trait AsyncArrayPartialEncoderTraits:
     AsyncArrayPartialDecoderTraits + Any + MaybeSend + MaybeSync
 {
-    /// Erase the chunk.
-    ///
-    /// # Errors
-    /// Returns an error if there is an underlying store error.
-    async fn erase(&self) -> Result<(), CodecError>;
-
     /// Partially encode a chunk.
     ///
     /// # Implementation Requirements
@@ -227,6 +221,12 @@ pub trait AsyncArrayPartialEncoderTraits:
         options: &CodecOptions,
         resources: &Resources,
     ) -> Result<(), CodecError>;
+
+    /// Erase the chunk.
+    ///
+    /// # Errors
+    /// Returns an error if there is an underlying store error.
+    async fn erase(&self) -> Result<(), CodecError>;
 
     /// Returns whether this encoder supports partial encoding.
     ///

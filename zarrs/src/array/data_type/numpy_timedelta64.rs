@@ -50,15 +50,19 @@ impl zarrs_data_type::FixedDataTypeTraits for NumpyTimeDelta64DataType {
 }
 
 impl zarrs_data_type::DataTypeTraits for NumpyTimeDelta64DataType {
+    fn into_data_type(self: std::sync::Arc<Self>) -> zarrs_data_type::DataType {
+        zarrs_data_type::DataType::Fixed(self)
+    }
+
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
     fn configuration(&self, _version: zarrs_plugin::ZarrVersion) -> zarrs_metadata::Configuration {
         zarrs_metadata::Configuration::from(NumpyTimeDelta64DataTypeConfigurationV1 {
             unit: self.unit,
             scale_factor: self.scale_factor,
         })
-    }
-
-    fn into_data_type(self: std::sync::Arc<Self>) -> zarrs_data_type::DataType {
-        zarrs_data_type::DataType::Fixed(self)
     }
 
     fn fill_value(
@@ -91,10 +95,6 @@ impl zarrs_data_type::DataTypeTraits for NumpyTimeDelta64DataType {
         } else {
             Ok(zarrs_metadata::FillValueMetadata::from(i))
         }
-    }
-
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
     }
 
     fn compatible_element_types(&self) -> &'static [std::any::TypeId] {

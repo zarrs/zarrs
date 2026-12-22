@@ -29,28 +29,36 @@ use zarrs_storage::{Bytes, MaybeSend, MaybeSync};
 
 /// Storage-independent array metadata needed by cache operations.
 pub trait CachedArrayMeta: MaybeSend + MaybeSync {
+    fn data_type(&self) -> &DataType;
+
+    fn fill_value(&self) -> &FillValue;
+
     fn shape(&self) -> &[u64];
 
     fn dimensionality(&self) -> usize;
 
+    fn codecs_bound(&self) -> &Arc<CodecChainBound>;
+
     fn chunk_grid_shape(&self) -> &[u64];
+
+    fn subchunk_grid_at_level(&self, level: usize) -> Result<&ChunkGrid, ArrayError>;
 
     fn chunk_shape(&self, chunk_indices: &[u64]) -> Result<ChunkShape, ArrayError>;
 
     fn chunk_subset(&self, chunk_indices: &[u64]) -> Result<ArraySubset, ArrayError>;
 
     fn chunks_subset(&self, chunks: &dyn ArraySubsetTraits) -> Result<ArraySubset, ArrayError>;
-
-    fn subchunk_grid_at_level(&self, level: usize) -> Result<&ChunkGrid, ArrayError>;
-
-    fn data_type(&self) -> &DataType;
-
-    fn fill_value(&self) -> &FillValue;
-
-    fn codecs_bound(&self) -> &Arc<CodecChainBound>;
 }
 
 impl<TStorage: ?Sized + MaybeSend + MaybeSync> CachedArrayMeta for Array<TStorage> {
+    fn data_type(&self) -> &DataType {
+        self.data_type()
+    }
+
+    fn fill_value(&self) -> &FillValue {
+        self.fill_value()
+    }
+
     fn shape(&self) -> &[u64] {
         self.shape()
     }
@@ -59,8 +67,16 @@ impl<TStorage: ?Sized + MaybeSend + MaybeSync> CachedArrayMeta for Array<TStorag
         self.dimensionality()
     }
 
+    fn codecs_bound(&self) -> &Arc<CodecChainBound> {
+        &self.codecs_bound
+    }
+
     fn chunk_grid_shape(&self) -> &[u64] {
         self.chunk_grid_shape()
+    }
+
+    fn subchunk_grid_at_level(&self, level: usize) -> Result<&ChunkGrid, ArrayError> {
+        subchunk_grid_at_level(self, level)
     }
 
     fn chunk_shape(&self, chunk_indices: &[u64]) -> Result<ChunkShape, ArrayError> {
@@ -74,41 +90,16 @@ impl<TStorage: ?Sized + MaybeSend + MaybeSync> CachedArrayMeta for Array<TStorag
     fn chunks_subset(&self, chunks: &dyn ArraySubsetTraits) -> Result<ArraySubset, ArrayError> {
         self.chunks_subset(chunks)
     }
-
-    fn subchunk_grid_at_level(&self, level: usize) -> Result<&ChunkGrid, ArrayError> {
-        subchunk_grid_at_level(self, level)
-    }
-
-    fn data_type(&self) -> &DataType {
-        self.data_type()
-    }
-
-    fn fill_value(&self) -> &FillValue {
-        self.fill_value()
-    }
-
-    fn codecs_bound(&self) -> &Arc<CodecChainBound> {
-        &self.codecs_bound
-    }
 }
 
 /// Dyn-compatible array facade for synchronous cache reads.
 pub trait SyncCachedArray: CachedArrayMeta {
-    fn retrieve_encoded_chunk(&self, chunk_indices: &[u64]) -> Result<Option<Bytes>, ArrayError>;
-
     fn retrieve_chunk_if_exists_with_options(
         &self,
         chunk_indices: &[u64],
         options: &CodecOptions,
         resources: &Resources,
     ) -> Result<Option<ArrayBytes<'static>>, ArrayError>;
-
-    fn partial_decoder_with_options(
-        &self,
-        chunk_indices: &[u64],
-        options: &CodecOptions,
-        resources: &Resources,
-    ) -> Result<Arc<dyn SyncArrayPartialDecoderTraits>, ArrayError>;
 
     fn retrieve_partial_chunk_with_options(
         &self,
@@ -117,13 +108,18 @@ pub trait SyncCachedArray: CachedArrayMeta {
         options: &CodecOptions,
         resources: &Resources,
     ) -> Result<ArrayBytes<'static>, ArrayError>;
+
+    fn retrieve_encoded_chunk(&self, chunk_indices: &[u64]) -> Result<Option<Bytes>, ArrayError>;
+
+    fn partial_decoder_with_options(
+        &self,
+        chunk_indices: &[u64],
+        options: &CodecOptions,
+        resources: &Resources,
+    ) -> Result<Arc<dyn SyncArrayPartialDecoderTraits>, ArrayError>;
 }
 
 impl<TStorage: ?Sized + SyncReadableStorageTraits + 'static> SyncCachedArray for Array<TStorage> {
-    fn retrieve_encoded_chunk(&self, chunk_indices: &[u64]) -> Result<Option<Bytes>, ArrayError> {
-        self.retrieve_encoded_chunk(chunk_indices)
-    }
-
     fn retrieve_chunk_if_exists_with_options(
         &self,
         chunk_indices: &[u64],
@@ -131,15 +127,6 @@ impl<TStorage: ?Sized + SyncReadableStorageTraits + 'static> SyncCachedArray for
         resources: &Resources,
     ) -> Result<Option<ArrayBytes<'static>>, ArrayError> {
         self.retrieve_chunk_if_exists_with_options(chunk_indices, options, resources)
-    }
-
-    fn partial_decoder_with_options(
-        &self,
-        chunk_indices: &[u64],
-        options: &CodecOptions,
-        resources: &Resources,
-    ) -> Result<Arc<dyn SyncArrayPartialDecoderTraits>, ArrayError> {
-        self.partial_decoder_with_options(chunk_indices, options, resources)
     }
 
     fn retrieve_partial_chunk_with_options(
@@ -151,30 +138,31 @@ impl<TStorage: ?Sized + SyncReadableStorageTraits + 'static> SyncCachedArray for
     ) -> Result<ArrayBytes<'static>, ArrayError> {
         self.retrieve_partial_chunk_with_options(chunk_indices, indexer, options, resources)
     }
+
+    fn retrieve_encoded_chunk(&self, chunk_indices: &[u64]) -> Result<Option<Bytes>, ArrayError> {
+        self.retrieve_encoded_chunk(chunk_indices)
+    }
+
+    fn partial_decoder_with_options(
+        &self,
+        chunk_indices: &[u64],
+        options: &CodecOptions,
+        resources: &Resources,
+    ) -> Result<Arc<dyn SyncArrayPartialDecoderTraits>, ArrayError> {
+        self.partial_decoder_with_options(chunk_indices, options, resources)
+    }
 }
 
 /// Dyn-compatible array facade for asynchronous cache reads.
 #[cfg(feature = "async")]
 #[maybe_send_sync::async_trait]
 pub trait AsyncCachedArray: CachedArrayMeta {
-    async fn async_retrieve_encoded_chunk(
-        &self,
-        chunk_indices: &[u64],
-    ) -> Result<Option<Bytes>, ArrayError>;
-
     async fn async_retrieve_chunk_if_exists_with_options(
         &self,
         chunk_indices: &[u64],
         options: &CodecOptions,
         resources: &Resources,
     ) -> Result<Option<ArrayBytes<'static>>, ArrayError>;
-
-    async fn async_partial_decoder_with_options(
-        &self,
-        chunk_indices: &[u64],
-        options: &CodecOptions,
-        resources: &Resources,
-    ) -> Result<Arc<dyn AsyncArrayPartialDecoderTraits>, ArrayError>;
 
     async fn async_retrieve_partial_chunk_with_options(
         &self,
@@ -183,18 +171,23 @@ pub trait AsyncCachedArray: CachedArrayMeta {
         options: &CodecOptions,
         resources: &Resources,
     ) -> Result<ArrayBytes<'static>, ArrayError>;
+
+    async fn async_retrieve_encoded_chunk(
+        &self,
+        chunk_indices: &[u64],
+    ) -> Result<Option<Bytes>, ArrayError>;
+
+    async fn async_partial_decoder_with_options(
+        &self,
+        chunk_indices: &[u64],
+        options: &CodecOptions,
+        resources: &Resources,
+    ) -> Result<Arc<dyn AsyncArrayPartialDecoderTraits>, ArrayError>;
 }
 
 #[cfg(feature = "async")]
 #[maybe_send_sync::async_trait]
 impl<TStorage: ?Sized + AsyncReadableStorageTraits + 'static> AsyncCachedArray for Array<TStorage> {
-    async fn async_retrieve_encoded_chunk(
-        &self,
-        chunk_indices: &[u64],
-    ) -> Result<Option<Bytes>, ArrayError> {
-        self.async_retrieve_encoded_chunk(chunk_indices).await
-    }
-
     async fn async_retrieve_chunk_if_exists_with_options(
         &self,
         chunk_indices: &[u64],
@@ -202,16 +195,6 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits + 'static> AsyncCachedArray f
         resources: &Resources,
     ) -> Result<Option<ArrayBytes<'static>>, ArrayError> {
         self.async_retrieve_chunk_if_exists_with_options(chunk_indices, options, resources)
-            .await
-    }
-
-    async fn async_partial_decoder_with_options(
-        &self,
-        chunk_indices: &[u64],
-        options: &CodecOptions,
-        resources: &Resources,
-    ) -> Result<Arc<dyn AsyncArrayPartialDecoderTraits>, ArrayError> {
-        self.async_partial_decoder_with_options(chunk_indices, options, resources)
             .await
     }
 
@@ -223,6 +206,23 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits + 'static> AsyncCachedArray f
         resources: &Resources,
     ) -> Result<ArrayBytes<'static>, ArrayError> {
         self.async_retrieve_partial_chunk_with_options(chunk_indices, indexer, options, resources)
+            .await
+    }
+
+    async fn async_retrieve_encoded_chunk(
+        &self,
+        chunk_indices: &[u64],
+    ) -> Result<Option<Bytes>, ArrayError> {
+        self.async_retrieve_encoded_chunk(chunk_indices).await
+    }
+
+    async fn async_partial_decoder_with_options(
+        &self,
+        chunk_indices: &[u64],
+        options: &CodecOptions,
+        resources: &Resources,
+    ) -> Result<Arc<dyn AsyncArrayPartialDecoderTraits>, ArrayError> {
+        self.async_partial_decoder_with_options(chunk_indices, options, resources)
             .await
     }
 }
@@ -273,24 +273,6 @@ pub(crate) mod array_cache_sealed {
     /// [`ArrayCached`](crate::array::ArrayCached), which is bounded by this trait rather than [`SyncChunkCacheTraits`], cannot
     /// invalidate a cache by chunk without going through it.
     pub trait SyncArrayCacheOps: MaybeSend + MaybeSync {
-        /// Return a partial decoder of the chunk at `chunk_indices`, through the cache.
-        fn cached_partial_decoder(
-            &self,
-            array: &dyn SyncCachedArray,
-            chunk_indices: &[u64],
-            options: &CodecOptions,
-            resources: &Resources,
-        ) -> Result<Arc<dyn SyncArrayPartialDecoderTraits>, ArrayError>;
-
-        /// Return the decoded chunk at `chunk_indices` through the cache, or [`None`] if it does not exist.
-        fn cached_chunk_bytes_if_exists(
-            &self,
-            array: &dyn SyncCachedArray,
-            chunk_indices: &[u64],
-            options: &CodecOptions,
-            resources: &Resources,
-        ) -> Result<Option<Arc<ArrayBytes<'static>>>, ArrayError>;
-
         /// Return the decoded chunk at `chunk_indices` through the cache, which is the fill value if it does not exist.
         ///
         /// The default implementation returns the fill value if [`cached_chunk_bytes_if_exists`] returns [`None`].
@@ -312,6 +294,15 @@ pub(crate) mod array_cache_sealed {
                 fill_value_chunk_bytes(array, chunk_indices)
             }
         }
+
+        /// Return the decoded chunk at `chunk_indices` through the cache, or [`None`] if it does not exist.
+        fn cached_chunk_bytes_if_exists(
+            &self,
+            array: &dyn SyncCachedArray,
+            chunk_indices: &[u64],
+            options: &CodecOptions,
+            resources: &Resources,
+        ) -> Result<Option<Arc<ArrayBytes<'static>>>, ArrayError>;
 
         /// Decode the chunk at `chunk_indices` into `output_target`, through the cache.
         fn cached_chunk_into(
@@ -357,6 +348,15 @@ pub(crate) mod array_cache_sealed {
                 .map_err(ArrayError::CodecError)
         }
 
+        /// Return a partial decoder of the chunk at `chunk_indices`, through the cache.
+        fn cached_partial_decoder(
+            &self,
+            array: &dyn SyncCachedArray,
+            chunk_indices: &[u64],
+            options: &CodecOptions,
+            resources: &Resources,
+        ) -> Result<Arc<dyn SyncArrayPartialDecoderTraits>, ArrayError>;
+
         /// Invalidate everything cached for `array`.
         fn invalidate_cached_all(&self, array: &dyn CachedArrayMeta);
 
@@ -372,16 +372,6 @@ pub(crate) mod array_cache_sealed {
     }
 
     impl<C: SyncChunkCacheTraits + ?Sized> SyncArrayCacheOps for C {
-        fn cached_partial_decoder(
-            &self,
-            array: &dyn SyncCachedArray,
-            chunk_indices: &[u64],
-            options: &CodecOptions,
-            resources: &Resources,
-        ) -> Result<Arc<dyn SyncArrayPartialDecoderTraits>, ArrayError> {
-            C::Value::partial_decoder(self, array, chunk_indices, options, resources)
-        }
-
         fn cached_chunk_bytes_if_exists(
             &self,
             array: &dyn SyncCachedArray,
@@ -448,6 +438,16 @@ pub(crate) mod array_cache_sealed {
             )
         }
 
+        fn cached_partial_decoder(
+            &self,
+            array: &dyn SyncCachedArray,
+            chunk_indices: &[u64],
+            options: &CodecOptions,
+            resources: &Resources,
+        ) -> Result<Arc<dyn SyncArrayPartialDecoderTraits>, ArrayError> {
+            C::Value::partial_decoder(self, array, chunk_indices, options, resources)
+        }
+
         fn invalidate_cached_all(&self, _array: &dyn CachedArrayMeta) {
             self.invalidate();
         }
@@ -464,14 +464,14 @@ pub(crate) mod array_cache_sealed {
     macro_rules! impl_SyncArrayCacheOps_deref {
         ($ty:ty) => {
             impl SyncArrayCacheOps for $ty {
-                fn cached_partial_decoder(
+                fn cached_chunk_bytes(
                     &self,
                     array: &dyn SyncCachedArray,
                     chunk_indices: &[u64],
                     options: &CodecOptions,
                     resources: &Resources,
-                ) -> Result<Arc<dyn SyncArrayPartialDecoderTraits>, ArrayError> {
-                    (**self).cached_partial_decoder(array, chunk_indices, options, resources)
+                ) -> Result<Arc<ArrayBytes<'static>>, ArrayError> {
+                    (**self).cached_chunk_bytes(array, chunk_indices, options, resources)
                 }
 
                 fn cached_chunk_bytes_if_exists(
@@ -482,16 +482,6 @@ pub(crate) mod array_cache_sealed {
                     resources: &Resources,
                 ) -> Result<Option<Arc<ArrayBytes<'static>>>, ArrayError> {
                     (**self).cached_chunk_bytes_if_exists(array, chunk_indices, options, resources)
-                }
-
-                fn cached_chunk_bytes(
-                    &self,
-                    array: &dyn SyncCachedArray,
-                    chunk_indices: &[u64],
-                    options: &CodecOptions,
-                    resources: &Resources,
-                ) -> Result<Arc<ArrayBytes<'static>>, ArrayError> {
-                    (**self).cached_chunk_bytes(array, chunk_indices, options, resources)
                 }
 
                 fn cached_chunk_into(
@@ -547,6 +537,16 @@ pub(crate) mod array_cache_sealed {
                     )
                 }
 
+                fn cached_partial_decoder(
+                    &self,
+                    array: &dyn SyncCachedArray,
+                    chunk_indices: &[u64],
+                    options: &CodecOptions,
+                    resources: &Resources,
+                ) -> Result<Arc<dyn SyncArrayPartialDecoderTraits>, ArrayError> {
+                    (**self).cached_partial_decoder(array, chunk_indices, options, resources)
+                }
+
                 fn invalidate_cached_all(&self, array: &dyn CachedArrayMeta) {
                     (**self).invalidate_cached_all(array);
                 }
@@ -578,24 +578,6 @@ pub(crate) mod array_cache_sealed {
     #[cfg(feature = "async")]
     #[maybe_send_sync::async_trait]
     pub trait AsyncArrayCacheOps: MaybeSend + MaybeSync {
-        /// Return an asynchronous partial decoder of the chunk at `chunk_indices`, through the cache.
-        async fn async_cached_partial_decoder(
-            &self,
-            array: &dyn AsyncCachedArray,
-            chunk_indices: &[u64],
-            options: &CodecOptions,
-            resources: &Resources,
-        ) -> Result<Arc<dyn AsyncArrayPartialDecoderTraits>, ArrayError>;
-
-        /// Return the decoded chunk at `chunk_indices` through the cache, or [`None`] if it does not exist.
-        async fn async_cached_chunk_bytes_if_exists(
-            &self,
-            array: &dyn AsyncCachedArray,
-            chunk_indices: &[u64],
-            options: &CodecOptions,
-            resources: &Resources,
-        ) -> Result<Option<Arc<ArrayBytes<'static>>>, ArrayError>;
-
         /// Return the decoded chunk at `chunk_indices` through the cache, which is the fill value if it does not exist.
         ///
         /// See [`SyncArrayCacheOps::cached_chunk_bytes`].
@@ -615,6 +597,15 @@ pub(crate) mod array_cache_sealed {
                 fill_value_chunk_bytes(array, chunk_indices)
             }
         }
+
+        /// Return the decoded chunk at `chunk_indices` through the cache, or [`None`] if it does not exist.
+        async fn async_cached_chunk_bytes_if_exists(
+            &self,
+            array: &dyn AsyncCachedArray,
+            chunk_indices: &[u64],
+            options: &CodecOptions,
+            resources: &Resources,
+        ) -> Result<Option<Arc<ArrayBytes<'static>>>, ArrayError>;
 
         /// Decode the chunk at `chunk_indices` into `output_target`, through the cache.
         async fn async_cached_chunk_into(
@@ -662,6 +653,15 @@ pub(crate) mod array_cache_sealed {
                 .map_err(ArrayError::CodecError)
         }
 
+        /// Return an asynchronous partial decoder of the chunk at `chunk_indices`, through the cache.
+        async fn async_cached_partial_decoder(
+            &self,
+            array: &dyn AsyncCachedArray,
+            chunk_indices: &[u64],
+            options: &CodecOptions,
+            resources: &Resources,
+        ) -> Result<Arc<dyn AsyncArrayPartialDecoderTraits>, ArrayError>;
+
         /// Invalidate everything cached for `array`.
         async fn async_invalidate_cached_all(&self, array: &dyn CachedArrayMeta);
 
@@ -688,33 +688,6 @@ pub(crate) mod array_cache_sealed {
     #[cfg(feature = "async")]
     #[maybe_send_sync::async_trait]
     impl<C: AsyncChunkCacheTraits + ?Sized> AsyncArrayCacheOps for C {
-        async fn async_cached_partial_decoder(
-            &self,
-            array: &dyn AsyncCachedArray,
-            chunk_indices: &[u64],
-            options: &CodecOptions,
-            resources: &Resources,
-        ) -> Result<Arc<dyn AsyncArrayPartialDecoderTraits>, ArrayError> {
-            C::Value::async_partial_decoder(self, array, chunk_indices, options, resources).await
-        }
-
-        async fn async_cached_chunk_bytes_if_exists(
-            &self,
-            array: &dyn AsyncCachedArray,
-            chunk_indices: &[u64],
-            options: &CodecOptions,
-            resources: &Resources,
-        ) -> Result<Option<Arc<ArrayBytes<'static>>>, ArrayError> {
-            C::Value::async_retrieve_chunk_bytes_if_exists(
-                self,
-                array,
-                chunk_indices,
-                options,
-                resources,
-            )
-            .await
-        }
-
         async fn async_cached_chunk_bytes(
             &self,
             array: &dyn AsyncCachedArray,
@@ -735,6 +708,23 @@ pub(crate) mod array_cache_sealed {
             } else {
                 fill_value_chunk_bytes(array, chunk_indices)
             }
+        }
+
+        async fn async_cached_chunk_bytes_if_exists(
+            &self,
+            array: &dyn AsyncCachedArray,
+            chunk_indices: &[u64],
+            options: &CodecOptions,
+            resources: &Resources,
+        ) -> Result<Option<Arc<ArrayBytes<'static>>>, ArrayError> {
+            C::Value::async_retrieve_chunk_bytes_if_exists(
+                self,
+                array,
+                chunk_indices,
+                options,
+                resources,
+            )
+            .await
         }
 
         async fn async_cached_chunk_into(
@@ -796,6 +786,16 @@ pub(crate) mod array_cache_sealed {
             .await
         }
 
+        async fn async_cached_partial_decoder(
+            &self,
+            array: &dyn AsyncCachedArray,
+            chunk_indices: &[u64],
+            options: &CodecOptions,
+            resources: &Resources,
+        ) -> Result<Arc<dyn AsyncArrayPartialDecoderTraits>, ArrayError> {
+            C::Value::async_partial_decoder(self, array, chunk_indices, options, resources).await
+        }
+
         async fn async_invalidate_cached_all(&self, _array: &dyn CachedArrayMeta) {
             self.invalidate().await;
         }
@@ -822,15 +822,15 @@ pub(crate) mod array_cache_sealed {
         ($ty:ty) => {
             #[maybe_send_sync::async_trait]
             impl AsyncArrayCacheOps for $ty {
-                async fn async_cached_partial_decoder(
+                async fn async_cached_chunk_bytes(
                     &self,
                     array: &dyn AsyncCachedArray,
                     chunk_indices: &[u64],
                     options: &CodecOptions,
                     resources: &Resources,
-                ) -> Result<Arc<dyn AsyncArrayPartialDecoderTraits>, ArrayError> {
+                ) -> Result<Arc<ArrayBytes<'static>>, ArrayError> {
                     (**self)
-                        .async_cached_partial_decoder(array, chunk_indices, options, resources)
+                        .async_cached_chunk_bytes(array, chunk_indices, options, resources)
                         .await
                 }
 
@@ -848,18 +848,6 @@ pub(crate) mod array_cache_sealed {
                             options,
                             resources,
                         )
-                        .await
-                }
-
-                async fn async_cached_chunk_bytes(
-                    &self,
-                    array: &dyn AsyncCachedArray,
-                    chunk_indices: &[u64],
-                    options: &CodecOptions,
-                    resources: &Resources,
-                ) -> Result<Arc<ArrayBytes<'static>>, ArrayError> {
-                    (**self)
-                        .async_cached_chunk_bytes(array, chunk_indices, options, resources)
                         .await
                 }
 
@@ -919,6 +907,18 @@ pub(crate) mod array_cache_sealed {
                             options,
                             resources,
                         )
+                        .await
+                }
+
+                async fn async_cached_partial_decoder(
+                    &self,
+                    array: &dyn AsyncCachedArray,
+                    chunk_indices: &[u64],
+                    options: &CodecOptions,
+                    resources: &Resources,
+                ) -> Result<Arc<dyn AsyncArrayPartialDecoderTraits>, ArrayError> {
+                    (**self)
+                        .async_cached_partial_decoder(array, chunk_indices, options, resources)
                         .await
                 }
 

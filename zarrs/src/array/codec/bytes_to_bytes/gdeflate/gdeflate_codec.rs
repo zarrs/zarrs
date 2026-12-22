@@ -91,6 +91,22 @@ impl BytesToBytesCodecTraits for GDeflateCodec {
         Ok(RecommendedConcurrency::new_maximum(1))
     }
 
+    fn encoded_representation(
+        &self,
+        decoded_representation: &BytesRepresentation,
+    ) -> BytesRepresentation {
+        match decoded_representation {
+            BytesRepresentation::BoundedSize(size) | BytesRepresentation::FixedSize(size) => {
+                let compressor = GDeflateCompressor::new(self.compression_level).unwrap(); // FIXME: Make encoded_representation fallible?
+                let size = usize::try_from(*size).unwrap();
+                let (_, compress_bound) = compressor.get_npages_compress_bound(size);
+                let compress_bound = u64::try_from(compress_bound).unwrap();
+                BytesRepresentation::BoundedSize(compress_bound)
+            }
+            BytesRepresentation::UnboundedSize => BytesRepresentation::UnboundedSize,
+        }
+    }
+
     fn encode<'a>(
         &self,
         decoded_value: CowBytes<'a>,
@@ -139,22 +155,6 @@ impl BytesToBytesCodecTraits for GDeflateCodec {
 
     fn as_direct_decoder(&self) -> Option<&dyn BytesToBytesCodecDirectDecodeTraits> {
         Some(self)
-    }
-
-    fn encoded_representation(
-        &self,
-        decoded_representation: &BytesRepresentation,
-    ) -> BytesRepresentation {
-        match decoded_representation {
-            BytesRepresentation::BoundedSize(size) | BytesRepresentation::FixedSize(size) => {
-                let compressor = GDeflateCompressor::new(self.compression_level).unwrap(); // FIXME: Make encoded_representation fallible?
-                let size = usize::try_from(*size).unwrap();
-                let (_, compress_bound) = compressor.get_npages_compress_bound(size);
-                let compress_bound = u64::try_from(compress_bound).unwrap();
-                BytesRepresentation::BoundedSize(compress_bound)
-            }
-            BytesRepresentation::UnboundedSize => BytesRepresentation::UnboundedSize,
-        }
     }
 }
 

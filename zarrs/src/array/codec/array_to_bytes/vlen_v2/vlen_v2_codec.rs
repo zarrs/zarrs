@@ -107,6 +107,13 @@ impl ArrayToBytesCodecTraits for VlenV2CodecBound {
         self as Arc<dyn ArrayToBytesCodecTraits>
     }
 
+    fn encoded_representation(
+        &self,
+        _shape: &[NonZeroU64],
+    ) -> Result<BytesRepresentation, CodecError> {
+        Ok(BytesRepresentation::UnboundedSize)
+    }
+
     fn encode<'a>(
         &self,
         bytes: ArrayBytes<'a>,
@@ -185,12 +192,5 @@ impl ArrayToBytesCodecTraits for VlenV2CodecBound {
                 self.fill_value.clone(),
             ),
         ))
-    }
-
-    fn encoded_representation(
-        &self,
-        _shape: &[NonZeroU64],
-    ) -> Result<BytesRepresentation, CodecError> {
-        Ok(BytesRepresentation::UnboundedSize)
     }
 }

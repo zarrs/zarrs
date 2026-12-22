@@ -150,6 +150,36 @@ pub trait Indexer: MaybeSend + MaybeSync {
     #[must_use]
     fn output_shape(&self) -> Vec<u64>;
 
+    /// Validate the indexer against an array with `array_shape`.
+    ///
+    /// An indexer is in-bounds if every index it references is within `array_shape`.
+    /// An empty indexer references no indices, so it is in-bounds of any `array_shape` with a
+    /// matching dimensionality.
+    ///
+    /// # Errors
+    /// Returns [`IndexerError`] if the `array_shape` has an incompatible dimensionality or does not encapsulate the indices, or if the length of the indexer exceeds [`u64::MAX`].
+    fn validate(&self, array_shape: &[u64]) -> Result<(), IndexerError>;
+
+    /// Return the indexer as an [`ArraySubsetTraits`].
+    ///
+    /// Returns [`None`] if the indexer does not represent a contiguous array subset.
+    fn as_array_subset(&self) -> Option<&dyn ArraySubsetTraits> {
+        None
+    }
+
+    /// Returns true if the indexer references every element of an array with `array_shape` exactly once, in C order.
+    ///
+    /// The indexer is then equivalent to the whole array, so callers may use bytes for the indexer as the bytes of the whole array.
+    /// An indexer that references every element in another order (e.g. a permutation) must return false.
+    ///
+    /// The default implementation only recognises indexers that represent an array subset (see [`Indexer::as_array_subset`]), and is otherwise false.
+    /// A false result is conservative: callers may still assume that some elements are not referenced.
+    #[must_use]
+    fn covers_array(&self, array_shape: &[u64]) -> bool {
+        self.as_array_subset()
+            .is_some_and(|subset| subset.is_whole(array_shape))
+    }
+
     /// Returns an iterator over the indices of elements.
     fn iter_indices(&self) -> Box<dyn IndexerIterator<Item = ArrayIndices>>;
 
@@ -189,45 +219,11 @@ pub trait Indexer: MaybeSend + MaybeSync {
         );
         Ok(Box::new(byte_ranges))
     }
-
-    /// Validate the indexer against an array with `array_shape`.
-    ///
-    /// An indexer is in-bounds if every index it references is within `array_shape`.
-    /// An empty indexer references no indices, so it is in-bounds of any `array_shape` with a
-    /// matching dimensionality.
-    ///
-    /// # Errors
-    /// Returns [`IndexerError`] if the `array_shape` has an incompatible dimensionality or does not encapsulate the indices, or if the length of the indexer exceeds [`u64::MAX`].
-    fn validate(&self, array_shape: &[u64]) -> Result<(), IndexerError>;
-
-    /// Return the indexer as an [`ArraySubsetTraits`].
-    ///
-    /// Returns [`None`] if the indexer does not represent a contiguous array subset.
-    fn as_array_subset(&self) -> Option<&dyn ArraySubsetTraits> {
-        None
-    }
-
-    /// Returns true if the indexer references every element of an array with `array_shape` exactly once, in C order.
-    ///
-    /// The indexer is then equivalent to the whole array, so callers may use bytes for the indexer as the bytes of the whole array.
-    /// An indexer that references every element in another order (e.g. a permutation) must return false.
-    ///
-    /// The default implementation only recognises indexers that represent an array subset (see [`Indexer::as_array_subset`]), and is otherwise false.
-    /// A false result is conservative: callers may still assume that some elements are not referenced.
-    #[must_use]
-    fn covers_array(&self, array_shape: &[u64]) -> bool {
-        self.as_array_subset()
-            .is_some_and(|subset| subset.is_whole(array_shape))
-    }
 }
 
 impl<T: Indexer> Indexer for &T {
     fn dimensionality(&self) -> usize {
         (**self).dimensionality()
-    }
-
-    fn validate(&self, array_shape: &[u64]) -> Result<(), IndexerError> {
-        (**self).validate(array_shape)
     }
 
     fn len(&self) -> u64 {
@@ -236,6 +232,18 @@ impl<T: Indexer> Indexer for &T {
 
     fn output_shape(&self) -> Vec<u64> {
         (**self).output_shape()
+    }
+
+    fn validate(&self, array_shape: &[u64]) -> Result<(), IndexerError> {
+        (**self).validate(array_shape)
+    }
+
+    fn as_array_subset(&self) -> Option<&dyn ArraySubsetTraits> {
+        (**self).as_array_subset()
+    }
+
+    fn covers_array(&self, array_shape: &[u64]) -> bool {
+        (**self).covers_array(array_shape)
     }
 
     fn iter_indices(&self) -> Box<dyn IndexerIterator<Item = ArrayIndices>> {
@@ -255,23 +263,11 @@ impl<T: Indexer> Indexer for &T {
     ) -> Result<Box<dyn IndexerIterator<Item = (u64, u64)>>, IndexerError> {
         (**self).iter_contiguous_linearised_indices(array_shape)
     }
-
-    fn as_array_subset(&self) -> Option<&dyn ArraySubsetTraits> {
-        (**self).as_array_subset()
-    }
-
-    fn covers_array(&self, array_shape: &[u64]) -> bool {
-        (**self).covers_array(array_shape)
-    }
 }
 
 impl<T: Indexer> Indexer for &[T] {
     fn dimensionality(&self) -> usize {
         self.first().map_or(0, T::dimensionality)
-    }
-
-    fn validate(&self, array_shape: &[u64]) -> Result<(), IndexerError> {
-        validate_collection(self, array_shape)
     }
 
     fn len(&self) -> u64 {
@@ -281,6 +277,10 @@ impl<T: Indexer> Indexer for &[T] {
     fn output_shape(&self) -> Vec<u64> {
         // flatten a slice of array subsets on output
         vec![self.len()]
+    }
+
+    fn validate(&self, array_shape: &[u64]) -> Result<(), IndexerError> {
+        validate_collection(self, array_shape)
     }
 
     fn iter_indices(&self) -> Box<dyn IndexerIterator<Item = ArrayIndices>> {
@@ -328,10 +328,6 @@ impl<T: Indexer> Indexer for Vec<T> {
         self.as_slice().dimensionality()
     }
 
-    fn validate(&self, array_shape: &[u64]) -> Result<(), IndexerError> {
-        self.as_slice().validate(array_shape)
-    }
-
     fn len(&self) -> u64 {
         collection_len(self)
     }
@@ -342,6 +338,10 @@ impl<T: Indexer> Indexer for Vec<T> {
 
     fn output_shape(&self) -> Vec<u64> {
         self.as_slice().output_shape()
+    }
+
+    fn validate(&self, array_shape: &[u64]) -> Result<(), IndexerError> {
+        self.as_slice().validate(array_shape)
     }
 
     fn iter_indices(&self) -> Box<dyn IndexerIterator<Item = ArrayIndices>> {
@@ -369,10 +369,6 @@ impl<T: Indexer, const N: usize> Indexer for [T; N] {
         self.as_slice().dimensionality()
     }
 
-    fn validate(&self, array_shape: &[u64]) -> Result<(), IndexerError> {
-        self.as_slice().validate(array_shape)
-    }
-
     fn len(&self) -> u64 {
         collection_len(self)
     }
@@ -383,6 +379,10 @@ impl<T: Indexer, const N: usize> Indexer for [T; N] {
 
     fn output_shape(&self) -> Vec<u64> {
         self.as_slice().output_shape()
+    }
+
+    fn validate(&self, array_shape: &[u64]) -> Result<(), IndexerError> {
+        self.as_slice().validate(array_shape)
     }
 
     fn iter_indices(&self) -> Box<dyn IndexerIterator<Item = ArrayIndices>> {
@@ -413,6 +413,18 @@ macro_rules! impl_indexer_for_indices {
                 self.first().map_or(0, |indices| indices.len())
             }
 
+            fn len(&self) -> u64 {
+                <[$indices]>::len(self) as u64
+            }
+
+            fn is_empty(&self) -> bool {
+                <[$indices]>::is_empty(self)
+            }
+
+            fn output_shape(&self) -> Vec<u64> {
+                vec![self.len()]
+            }
+
             fn validate(&self, array_shape: &[u64]) -> Result<(), IndexerError> {
                 self.iter().try_for_each(|indices| {
                     if indices.len() != array_shape.len() {
@@ -432,18 +444,6 @@ macro_rules! impl_indexer_for_indices {
                         Ok(())
                     }
                 })
-            }
-
-            fn len(&self) -> u64 {
-                <[$indices]>::len(self) as u64
-            }
-
-            fn is_empty(&self) -> bool {
-                <[$indices]>::is_empty(self)
-            }
-
-            fn output_shape(&self) -> Vec<u64> {
-                vec![self.len()]
             }
 
             fn iter_indices(&self) -> Box<dyn IndexerIterator<Item = ArrayIndices>> {
@@ -492,10 +492,6 @@ macro_rules! impl_indexer_for_indices {
                 self.as_slice().dimensionality()
             }
 
-            fn validate(&self, array_shape: &[u64]) -> Result<(), IndexerError> {
-                self.as_slice().validate(array_shape)
-            }
-
             fn len(&self) -> u64 {
                 self.len() as u64
             }
@@ -506,6 +502,10 @@ macro_rules! impl_indexer_for_indices {
 
             fn output_shape(&self) -> Vec<u64> {
                 self.as_slice().output_shape()
+            }
+
+            fn validate(&self, array_shape: &[u64]) -> Result<(), IndexerError> {
+                self.as_slice().validate(array_shape)
             }
 
             fn iter_indices(&self) -> Box<dyn IndexerIterator<Item = ArrayIndices>> {
@@ -533,10 +533,6 @@ macro_rules! impl_indexer_for_indices {
                 self.as_slice().dimensionality()
             }
 
-            fn validate(&self, array_shape: &[u64]) -> Result<(), IndexerError> {
-                self.as_slice().validate(array_shape)
-            }
-
             fn len(&self) -> u64 {
                 self.as_slice().len() as u64
             }
@@ -547,6 +543,10 @@ macro_rules! impl_indexer_for_indices {
 
             fn output_shape(&self) -> Vec<u64> {
                 self.as_slice().output_shape()
+            }
+
+            fn validate(&self, array_shape: &[u64]) -> Result<(), IndexerError> {
+                self.as_slice().validate(array_shape)
             }
 
             fn iter_indices(&self) -> Box<dyn IndexerIterator<Item = ArrayIndices>> {
@@ -584,16 +584,20 @@ macro_rules! impl_indexer_for_ranges {
                 (*self).len()
             }
 
-            fn validate(&self, array_shape: &[u64]) -> Result<(), IndexerError> {
-                validate_array_subset(self, array_shape)
-            }
-
             fn len(&self) -> u64 {
                 ArraySubsetTraits::num_elements(self)
             }
 
             fn output_shape(&self) -> Vec<u64> {
                 self.iter().map(|r| r.end.saturating_sub(r.start)).collect()
+            }
+
+            fn validate(&self, array_shape: &[u64]) -> Result<(), IndexerError> {
+                validate_array_subset(self, array_shape)
+            }
+
+            fn as_array_subset(&self) -> Option<&dyn ArraySubsetTraits> {
+                Some(self)
             }
 
             fn iter_indices(&self) -> Box<dyn IndexerIterator<Item = ArrayIndices>> {
@@ -621,10 +625,6 @@ macro_rules! impl_indexer_for_ranges {
                         .into_iter(),
                 ))
             }
-
-            fn as_array_subset(&self) -> Option<&dyn ArraySubsetTraits> {
-                Some(self)
-            }
         }
     };
 }
@@ -637,16 +637,20 @@ impl<const N: usize> Indexer for [Range<u64>; N] {
         N
     }
 
-    fn validate(&self, array_shape: &[u64]) -> Result<(), IndexerError> {
-        validate_array_subset(self, array_shape)
-    }
-
     fn len(&self) -> u64 {
         ArraySubsetTraits::num_elements(self)
     }
 
     fn output_shape(&self) -> Vec<u64> {
         self.iter().map(|r| r.end.saturating_sub(r.start)).collect()
+    }
+
+    fn validate(&self, array_shape: &[u64]) -> Result<(), IndexerError> {
+        validate_array_subset(self, array_shape)
+    }
+
+    fn as_array_subset(&self) -> Option<&dyn ArraySubsetTraits> {
+        Some(self)
     }
 
     fn iter_indices(&self) -> Box<dyn IndexerIterator<Item = ArrayIndices>> {
@@ -673,10 +677,6 @@ impl<const N: usize> Indexer for [Range<u64>; N] {
                 .contiguous_linearised_indices(array_shape)?
                 .into_iter(),
         ))
-    }
-
-    fn as_array_subset(&self) -> Option<&dyn ArraySubsetTraits> {
-        Some(self)
     }
 }
 

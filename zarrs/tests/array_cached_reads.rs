@@ -258,6 +258,10 @@ impl Indexer for OpaqueSubset {
         Indexer::output_shape(&self.0)
     }
 
+    fn validate(&self, array_shape: &[u64]) -> Result<(), IndexerError> {
+        Indexer::validate(&self.0, array_shape)
+    }
+
     fn iter_indices(&self) -> Box<dyn IndexerIterator<Item = ArrayIndices>> {
         Indexer::iter_indices(&self.0)
     }
@@ -274,10 +278,6 @@ impl Indexer for OpaqueSubset {
         array_shape: &[u64],
     ) -> Result<Box<dyn IndexerIterator<Item = (u64, u64)>>, IndexerError> {
         Indexer::iter_contiguous_linearised_indices(&self.0, array_shape)
-    }
-
-    fn validate(&self, array_shape: &[u64]) -> Result<(), IndexerError> {
-        Indexer::validate(&self.0, array_shape)
     }
 }
 
@@ -609,6 +609,14 @@ mod invalid_partial_decode_validation {
     }
 
     impl CodecTraits for TruncatingPartialCodec {
+        fn configuration(
+            &self,
+            _: ZarrVersion,
+            _: &CodecMetadataOptions,
+        ) -> Result<Option<Configuration>, CodecCreateError> {
+            Ok(Some(Configuration::default()))
+        }
+
         fn partial_decoder_capability(&self, _options: &CodecOptions) -> PartialDecoderCapability {
             PartialDecoderCapability {
                 partial_read: true,
@@ -620,18 +628,18 @@ mod invalid_partial_decode_validation {
             PartialEncoderCapability {
                 partial_encode: false,
             }
-        }
-
-        fn configuration(
-            &self,
-            _: ZarrVersion,
-            _: &CodecMetadataOptions,
-        ) -> Result<Option<Configuration>, CodecCreateError> {
-            Ok(Some(Configuration::default()))
         }
     }
 
     impl CodecTraits for TruncatingPartialCodecBound {
+        fn configuration(
+            &self,
+            _: ZarrVersion,
+            _: &CodecMetadataOptions,
+        ) -> Result<Option<Configuration>, CodecCreateError> {
+            Ok(Some(Configuration::default()))
+        }
+
         fn partial_decoder_capability(&self, _options: &CodecOptions) -> PartialDecoderCapability {
             PartialDecoderCapability {
                 partial_read: true,
@@ -643,14 +651,6 @@ mod invalid_partial_decode_validation {
             PartialEncoderCapability {
                 partial_encode: false,
             }
-        }
-
-        fn configuration(
-            &self,
-            _: ZarrVersion,
-            _: &CodecMetadataOptions,
-        ) -> Result<Option<Configuration>, CodecCreateError> {
-            Ok(Some(Configuration::default()))
         }
     }
 
@@ -779,6 +779,14 @@ mod invalid_partial_decode_validation {
             self
         }
 
+        fn encoded_representation(
+            &self,
+            shape: &[NonZeroU64],
+        ) -> Result<BytesRepresentation, CodecError> {
+            let n: u64 = shape.iter().map(|v| v.get()).product();
+            Ok(BytesRepresentation::FixedSize(n * 2))
+        }
+
         fn encode<'a>(
             &self,
             bytes: ArrayBytes<'a>,
@@ -797,14 +805,6 @@ mod invalid_partial_decode_validation {
             _: &ComputeResources,
         ) -> Result<ArrayBytes<'a>, CodecError> {
             Ok(ArrayBytes::Fixed(bytes))
-        }
-
-        fn encoded_representation(
-            &self,
-            shape: &[NonZeroU64],
-        ) -> Result<BytesRepresentation, CodecError> {
-            let n: u64 = shape.iter().map(|v| v.get()).product();
-            Ok(BytesRepresentation::FixedSize(n * 2))
         }
 
         fn partial_decoder(

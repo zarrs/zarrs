@@ -349,6 +349,11 @@ pub trait DataTypeTraits: Any + ExtensionName + Debug + MaybeSend + MaybeSync {
     /// Wrap this shared instance in its [`DataType`] variant.
     fn into_data_type(self: Arc<Self>) -> DataType;
 
+    /// Returns self as `Any` for downcasting.
+    ///
+    /// This enables accessing concrete type-specific methods (like `OptionalDataType::data_type()`).
+    fn as_any(&self) -> &dyn Any;
+
     /// The configuration of the data type.
     fn configuration(&self, version: ZarrVersion) -> Configuration;
 
@@ -372,17 +377,6 @@ pub trait DataTypeTraits: Any + ExtensionName + Debug + MaybeSend + MaybeSync {
         version: ZarrVersion,
     ) -> Result<FillValue, DataTypeFillValueMetadataError>;
 
-    /// Create a fill value from Zarr V2 metadata.
-    ///
-    /// # Errors
-    /// Returns [`DataTypeFillValueMetadataError`] if the fill value is incompatible with the data type.
-    fn fill_value_v2(
-        &self,
-        fill_value_metadata: &FillValueMetadata,
-    ) -> Result<FillValue, DataTypeFillValueMetadataError> {
-        self.fill_value(fill_value_metadata, ZarrVersion::V2)
-    }
-
     /// Create a fill value from Zarr V3 metadata.
     ///
     /// # Errors
@@ -392,6 +386,17 @@ pub trait DataTypeTraits: Any + ExtensionName + Debug + MaybeSend + MaybeSync {
         fill_value_metadata: &FillValueMetadata,
     ) -> Result<FillValue, DataTypeFillValueMetadataError> {
         self.fill_value(fill_value_metadata, ZarrVersion::V3)
+    }
+
+    /// Create a fill value from Zarr V2 metadata.
+    ///
+    /// # Errors
+    /// Returns [`DataTypeFillValueMetadataError`] if the fill value is incompatible with the data type.
+    fn fill_value_v2(
+        &self,
+        fill_value_metadata: &FillValueMetadata,
+    ) -> Result<FillValue, DataTypeFillValueMetadataError> {
+        self.fill_value(fill_value_metadata, ZarrVersion::V2)
     }
 
     /// Create fill value metadata.
@@ -414,11 +419,6 @@ pub trait DataTypeTraits: Any + ExtensionName + Debug + MaybeSend + MaybeSync {
         self.as_any().type_id() == other.as_any().type_id()
             && self.configuration(ZarrVersion::V3) == other.configuration(ZarrVersion::V3)
     }
-
-    /// Returns self as `Any` for downcasting.
-    ///
-    /// This enables accessing concrete type-specific methods (like `OptionalDataType::data_type()`).
-    fn as_any(&self) -> &dyn Any;
 
     /// Returns the set of Rust element types this data type is compatible with.
     ///

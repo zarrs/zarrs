@@ -84,12 +84,12 @@ maybe_send_sync::cfg_not_send! {
             Ok(())
         }
 
-        fn supports_set_partial(&self) -> bool {
-            false
-        }
-
         async fn flush(&self) -> Result<(), StorageError> {
             Ok(())
+        }
+
+        fn supports_set_partial(&self) -> bool {
+            false
         }
     }
 

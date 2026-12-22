@@ -968,6 +968,9 @@ macro_rules! _impl_cast_value_data_type_traits_float {
             fn cast_value_is_integral(&self) -> bool {
                 false
             }
+            fn cast_value_repr(&self) -> Option<$crate::codec_traits::cast_value::CastValueRepr> {
+                Some($crate::codec_traits::cast_value::CastValueRepr::F16)
+            }
             fn cast_value_read(
                 &self,
                 bytes: &[u8],
@@ -983,9 +986,6 @@ macro_rules! _impl_cast_value_data_type_traits_float {
                         half::f16::from_ne_bytes(bytes),
                     ),
                 ))
-            }
-            fn cast_value_repr(&self) -> Option<$crate::codec_traits::cast_value::CastValueRepr> {
-                Some($crate::codec_traits::cast_value::CastValueRepr::F16)
             }
             fn cast_value_write(
                 &self,
@@ -1023,6 +1023,9 @@ macro_rules! _impl_cast_value_data_type_traits_float {
             fn cast_value_is_integral(&self) -> bool {
                 false
             }
+            fn cast_value_repr(&self) -> Option<$crate::codec_traits::cast_value::CastValueRepr> {
+                Some($crate::codec_traits::cast_value::CastValueRepr::BF16)
+            }
             fn cast_value_read(
                 &self,
                 bytes: &[u8],
@@ -1038,9 +1041,6 @@ macro_rules! _impl_cast_value_data_type_traits_float {
                         half::bf16::from_ne_bytes(bytes),
                     ),
                 ))
-            }
-            fn cast_value_repr(&self) -> Option<$crate::codec_traits::cast_value::CastValueRepr> {
-                Some($crate::codec_traits::cast_value::CastValueRepr::BF16)
             }
             fn cast_value_write(
                 &self,
@@ -1078,6 +1078,9 @@ macro_rules! _impl_cast_value_data_type_traits_float {
             fn cast_value_is_integral(&self) -> bool {
                 false
             }
+            fn cast_value_repr(&self) -> Option<$crate::codec_traits::cast_value::CastValueRepr> {
+                Some($crate::codec_traits::cast_value::CastValueRepr::F32)
+            }
             fn cast_value_read(
                 &self,
                 bytes: &[u8],
@@ -1093,9 +1096,6 @@ macro_rules! _impl_cast_value_data_type_traits_float {
                         f32::from_ne_bytes(bytes),
                     ),
                 ))
-            }
-            fn cast_value_repr(&self) -> Option<$crate::codec_traits::cast_value::CastValueRepr> {
-                Some($crate::codec_traits::cast_value::CastValueRepr::F32)
             }
             fn cast_value_write(
                 &self,
@@ -1133,6 +1133,9 @@ macro_rules! _impl_cast_value_data_type_traits_float {
             fn cast_value_is_integral(&self) -> bool {
                 false
             }
+            fn cast_value_repr(&self) -> Option<$crate::codec_traits::cast_value::CastValueRepr> {
+                Some($crate::codec_traits::cast_value::CastValueRepr::F64)
+            }
             fn cast_value_read(
                 &self,
                 bytes: &[u8],
@@ -1148,9 +1151,6 @@ macro_rules! _impl_cast_value_data_type_traits_float {
                         f64::from_ne_bytes(bytes),
                     ),
                 ))
-            }
-            fn cast_value_repr(&self) -> Option<$crate::codec_traits::cast_value::CastValueRepr> {
-                Some($crate::codec_traits::cast_value::CastValueRepr::F64)
             }
             fn cast_value_write(
                 &self,
