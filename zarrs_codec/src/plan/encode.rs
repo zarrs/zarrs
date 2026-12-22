@@ -14,6 +14,7 @@ use super::decode::PlanIndexer;
 use super::prepare::PreparedDecoder;
 use super::source::ByteSource;
 use super::task::{Outcome, Task, TaskValue};
+use crate::codec_chain::checked_shape_num_elements;
 use crate::stream::BytePayload;
 use crate::{
     ArrayBytes, ArrayToBytesCodec, ArrayToBytesCodecTraits, CodecError, CodecOptions,
@@ -254,10 +255,7 @@ pub fn decode_and_update<'a>(
     options: &CodecOptions,
     resources: &ComputeResources,
 ) -> Result<ArrayBytes<'a>, CodecError> {
-    let num_elements = shape
-        .iter()
-        .try_fold(1u64, |acc, d| acc.checked_mul(d.get()))
-        .ok_or("chunk element count overflows u64")?;
+    let num_elements = checked_shape_num_elements(shape)?;
     let chunk = match encoded {
         Some(encoded) => {
             let decoded = codec.decode(encoded, shape, options, resources)?;
