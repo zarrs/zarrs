@@ -1286,14 +1286,6 @@ impl CodecChainBound {
         &self.bytes_to_bytes
     }
 
-    /// Returns `true` if a whole-chunk decode with `options` may bypass partial decoding of the bytes-to-bytes codecs.
-    ///
-    /// This is `false` if a bytes-to-bytes codec strips framing bytes that a whole-chunk read with `options` does not validate.
-    #[must_use]
-    pub fn can_decode_whole_directly(&self, options: &CodecOptions) -> bool {
-        options.validate_checksums().validate_whole_chunk() || !self.strips_framing()
-    }
-
     /// Returns `true` if a bytes-to-bytes codec strips framing bytes (e.g. checksums) on a partial read.
     fn strips_framing(&self) -> bool {
         self.bytes_to_bytes
@@ -1958,11 +1950,9 @@ impl ArrayToBytesCodecTraits for CodecChainBound {
         request: DecodeRequest<'a>,
         options: &CodecOptions,
     ) -> Result<Task<'a>, CodecError> {
-        // Preserve zero-copy deferred whole-chunk `decode_into` when there are wrapping codecs
-        // and no outer checksum strip would be bypassed.
+        // Preserve zero-copy deferred whole-chunk `decode_into` when there are wrapping codecs.
         if (!self.array_to_array.is_empty() || !self.bytes_to_bytes.is_empty())
             && request.indexer.is_whole(shape)
-            && self.can_decode_whole_directly(options)
         {
             return plan_decode_whole(self, source, shape, request, options);
         }

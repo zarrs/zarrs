@@ -18,6 +18,8 @@ pub enum SourceStep {
     #[default]
     Materialize,
     /// Strip fixed `prefix` and `suffix` framing bytes without reading or validating them (e.g. checksums).
+    ///
+    /// Reads of a whole chunk use [`decode`](BytesToBytesCodecTraits::decode) instead, which must only validate the framing bytes if [`ValidateChecksums::validate_whole_chunk`](crate::ValidateChecksums::validate_whole_chunk) is `true`.
     Strip {
         /// Number of leading bytes to exclude.
         prefix: u64,

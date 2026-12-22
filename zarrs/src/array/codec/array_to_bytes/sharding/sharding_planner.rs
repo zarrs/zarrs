@@ -859,8 +859,7 @@ impl ShardingCodecBound {
             inner_concurrency: self
                 .inner_codecs
                 .recommended_concurrency(&self.subchunk_shape)?,
-            direct_whole: self.inner_codecs.as_subchunking().is_none()
-                && self.inner_codecs.can_decode_whole_directly(ctx.options),
+            direct_whole: self.inner_codecs.as_subchunking().is_none(),
             codec: self,
             source: ctx.source,
             shard_index: ctx.shard_index,
