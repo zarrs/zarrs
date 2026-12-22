@@ -816,7 +816,7 @@ impl ArrayToBytesCodecTraits for BytesCodecBound {
         }
 
         if request.indexer.is_whole(shape) {
-            if request.mode.omit_empty(options)
+            if !options.store_empty_chunks()
                 && self
                     .fill_value
                     .as_ref()
@@ -833,7 +833,7 @@ impl ArrayToBytesCodecTraits for BytesCodecBound {
         }
 
         let shape_small: SmallVec<[NonZeroU64; 4]> = shape.into();
-        let omit_empty = request.mode.omit_empty(options);
+        let omit_empty = !options.store_empty_chunks();
         let PartialEncodeRequest { indexer, bytes, .. } = request;
         Ok(Task::exists(source, move |reads, _ctx| match reads {
             Reads::Present { .. } => {

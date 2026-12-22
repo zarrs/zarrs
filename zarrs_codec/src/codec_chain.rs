@@ -884,7 +884,7 @@ impl CodecChainBound {
             .ok_or_else(|| CodecError::Other("codec chain index out of bounds".to_string()))?
             .fill_value();
         if allow_omit_empty
-            && mode.omit_empty(options)
+            && !options.store_empty_chunks()
             && fill_value.is_some_and(|fv| encoded_chunk.is_fill_value(fv))
         {
             return Ok(mode.erased(|| TaskValue::None));
@@ -2120,7 +2120,7 @@ impl ArrayToBytesCodecTraits for CodecChainBound {
         let outer_is_fill = self
             .fill_value()
             .is_some_and(|fv| request.bytes.is_fill_value(fv));
-        if request.mode.omit_empty(options) && outer_is_fill && request.indexer.is_whole(shape) {
+        if !options.store_empty_chunks() && outer_is_fill && request.indexer.is_whole(shape) {
             return Ok(Task::ready(request.mode.erased(|| TaskValue::None)));
         }
 
@@ -2194,12 +2194,12 @@ impl ArrayToBytesCodecTraits for CodecChainBound {
         // not decode to the fill value, so writing the fill value must not omit an existing chunk.
         let fill_not_preserved = outer_is_fill && !a2a_preserves_fill_value(&self.array_to_array);
         let omit_if_missing =
-            (fill_not_preserved && mode.omit_empty(&options)).then(|| source.clone());
+            (fill_not_preserved && !options.store_empty_chunks()).then(|| source.clone());
         let encode = move |ctx: &ComputeCtx| {
             let encoded_bytes =
                 Self::encode_pre_steps(bytes, pre_steps, &options, ctx.resources())?;
             let inner_options = if (!outer_is_fill || fill_not_preserved)
-                && mode.omit_empty(&options)
+                && !options.store_empty_chunks()
                 && self
                     .array_to_bytes
                     .fill_value()

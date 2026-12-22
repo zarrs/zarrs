@@ -50,12 +50,6 @@ pub enum PartialWriteMode {
 }
 
 impl PartialWriteMode {
-    /// Returns `true` if a chunk consisting solely of the fill value should be omitted rather than stored.
-    #[must_use]
-    pub fn omit_empty(self, options: &CodecOptions) -> bool {
-        !options.store_empty_chunks()
-    }
-
     /// The mode for a whole-chunk rewrite: [`ReturnBytes`](Self::ReturnBytes) or [`FullOnly`](Self::FullOnly).
     #[must_use]
     pub fn whole(self) -> Self {
@@ -300,7 +294,7 @@ pub fn encode_or_erase<'a>(
     options: &CodecOptions,
     resources: &ComputeResources,
 ) -> Result<Outcome<'a>, CodecError> {
-    if mode.omit_empty(options)
+    if !options.store_empty_chunks()
         && codec
             .fill_value()
             .is_some_and(|fill| bytes.is_fill_value(fill))

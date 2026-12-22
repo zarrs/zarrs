@@ -545,7 +545,7 @@ impl ShardEncodePlan {
         }
 
         let all_empty = shard_index.iter().all(|&x| x == u64::MAX);
-        if all_empty && self.mode.omit_empty(&self.options) {
+        if all_empty && !self.options.store_empty_chunks() {
             return Ok(self
                 .mode
                 .erased(|| TaskValue::EncodeState(self.make_state(None, None))));
@@ -942,8 +942,7 @@ impl ShardingCodecBound {
         // Whole-shard overwrite: replace without reading the existing shard or index.
         if indexer.is_whole(shape) {
             return Ok(Task::compute(move |ctx| {
-                if plan.mode.omit_empty(&plan.options)
-                    && bytes.is_fill_value(&plan.codec.fill_value)
+                if !plan.options.store_empty_chunks() && bytes.is_fill_value(&plan.codec.fill_value)
                 {
                     return Ok(plan
                         .mode
