@@ -45,6 +45,7 @@ pub enum PartialWriteMode {
     ///
     /// Used by composite codecs such as nested sharding to compose inner partial encodes in memory
     /// without decoding untouched inner subchunks.
+    /// Such codecs should disable [`CodecOptions::store_empty_chunks`] if empty inner chunks are to be omitted.
     ReturnBytes,
 }
 
@@ -52,7 +53,7 @@ impl PartialWriteMode {
     /// Returns `true` if a chunk consisting solely of the fill value should be omitted rather than stored.
     #[must_use]
     pub fn omit_empty(self, options: &CodecOptions) -> bool {
-        self == Self::ReturnBytes || !options.store_empty_chunks()
+        !options.store_empty_chunks()
     }
 
     /// The mode for a whole-chunk rewrite: [`ReturnBytes`](Self::ReturnBytes) or [`FullOnly`](Self::FullOnly).

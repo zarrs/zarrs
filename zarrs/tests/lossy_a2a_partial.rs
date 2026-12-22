@@ -113,6 +113,101 @@ fn fixedscaleoffset_partial_encode_non_fill_encoding_to_encoded_fill_not_erased(
     );
 }
 
+#[cfg(feature = "sharding")]
+mod sharded {
+    use std::num::NonZeroU64;
+
+    use super::*;
+    use zarrs::array::Array;
+    use zarrs::array::codec::array_to_bytes::sharding::ShardingCodecBuilder;
+
+    fn f32_bytes(elements: &[f32]) -> ArrayBytes<'static> {
+        ArrayBytes::from(
+            elements
+                .iter()
+                .flat_map(|v| v.to_ne_bytes())
+                .collect::<Vec<u8>>(),
+        )
+    }
+
+    /// A shard of two `int32` elements per subchunk.
+    fn int32_sharding() -> ShardingCodecBuilder {
+        ShardingCodecBuilder::new(vec![NonZeroU64::new(2).unwrap()], &data_type::int32())
+    }
+
+    /// A single chunk of eight `float32` elements with a fill value (0.5) that encodes to 0 and decodes to 0.0.
+    ///
+    /// The scaled integers are sharded, within outer subchunks of four elements if `nested`.
+    fn array(nested: bool) -> Array<MemoryStore> {
+        let options = CodecOptions::default().with_experimental_partial_encoding(true);
+        let mut builder = ArrayBuilder::new(vec![8], vec![8], data_type::float32(), 0.5f32);
+        if nested {
+            let mut outer =
+                ShardingCodecBuilder::new(vec![NonZeroU64::new(4).unwrap()], &data_type::float32());
+            outer
+                .array_to_array_codecs(vec![fixed_scale_offset_f32_to_i32()])
+                .array_to_bytes_codec(int32_sharding().build_arc());
+            builder.array_to_bytes_codec(outer.build_arc());
+        } else {
+            builder
+                .array_to_array_codecs(vec![fixed_scale_offset_f32_to_i32()])
+                .array_to_bytes_codec(int32_sharding().build_arc());
+        }
+        builder
+            .bytes_to_bytes_codecs(vec![])
+            .build(Arc::new(MemoryStore::new()), "/array")
+            .unwrap()
+            .with_codec_options(options)
+    }
+
+    fn partial_encode(array: &Array<MemoryStore>, start: u64, elements: &[f32]) {
+        let resources = Resources::default();
+        array
+            .partial_encoder(&[0], &resources)
+            .unwrap()
+            .partial_encode(
+                &ArraySubset::new_with_ranges(&[start..start + elements.len() as u64]),
+                &f32_bytes(elements),
+                array.codec_options(),
+                &resources,
+            )
+            .unwrap();
+    }
+
+    fn retrieve(array: &Array<MemoryStore>) -> Vec<f32> {
+        array.retrieve_chunk(&[0], &Resources::default()).unwrap()
+    }
+
+    #[test]
+    fn partial_encode_of_values_encoding_to_the_encoded_fill_is_stored() {
+        let array_flat = array(false);
+        partial_encode(&array_flat, 0, &[0.2; 2]);
+        assert_eq!(retrieve(&array_flat), [0.0; 8]);
+
+        // Part of, then all of, a missing outer subchunk
+        for len in [2, 4] {
+            let array_nested = array(true);
+            partial_encode(&array_nested, 0, &vec![0.2; len]);
+            assert_eq!(
+                retrieve(&array_nested),
+                [0.0, 0.0, 0.0, 0.0, 0.5, 0.5, 0.5, 0.5]
+            );
+        }
+    }
+
+    #[test]
+    fn partial_encode_of_the_fill_value_leaves_a_missing_chunk_absent() {
+        for nested in [false, true] {
+            let array = array(nested);
+            partial_encode(&array, 0, &[0.5; 2]);
+            assert!(
+                array.retrieve_encoded_chunk(&[0]).unwrap().is_none(),
+                "nested={nested}"
+            );
+        }
+    }
+}
+
 #[cfg(feature = "bitround")]
 #[test]
 fn bitround_missing_chunk_partial_decode_and_partial_encode() {

@@ -415,7 +415,8 @@ impl ShardEncodePlan {
                 codec: Arc::clone(&self.codec),
                 inputs,
                 inner_concurrency,
-                options: self.options,
+                // Empty subchunks are omitted from a shard irrespective of whether empty chunks are stored.
+                options: self.options.with_store_empty_chunks(false),
             });
             return Ok(Outcome::Fork {
                 children: Children::Indexed(children),
