@@ -105,6 +105,25 @@ pub struct PlannedArrayPartialDecoder<H: ?Sized> {
     trusted: bool,
 }
 
+/// Return `codec`, and whether it is trusted to initialise targets.
+///
+/// A codec is trusted if it implements [`ArrayToBytesCodecDirectDecodeTraits`](zarrs_codec::ArrayToBytesCodecDirectDecodeTraits).
+pub(super) fn split_trusted(codec: ArrayToBytesCodec) -> (ArrayToBytesCodec, bool) {
+    match codec.try_into_direct_decoder() {
+        Ok(decoder) => (decoder as ArrayToBytesCodec, true),
+        Err(codec) => (codec, false),
+    }
+}
+
+impl<H: ?Sized> PlannedArrayPartialDecoder<H> {
+    /// Return the input handle if decoding with it needs external I/O.
+    fn external_handle(&self) -> Option<&H> {
+        self.input_handle
+            .as_deref()
+            .filter(|_| self.prepared.needs_external_io())
+    }
+}
+
 /// Drive `prepare` against `handle` to a prepared decoder.
 pub(crate) fn drive_prepare<H: SyncBytesPartialDecoderTraits + ?Sized>(
     prepare: PrepareDecode,
@@ -280,10 +299,7 @@ impl PlannedArrayPartialDecoder<NoExternalHandle> {
         resources: &Resources,
     ) -> Result<Self, CodecIoError> {
         let data_type = codec.data_type().clone();
-        let (codec, trusted) = match codec.try_into_direct_decoder() {
-            Ok(decoder) => (decoder as ArrayToBytesCodec, true),
-            Err(codec) => (codec, false),
-        };
+        let (codec, trusted) = split_trusted(codec);
         let in_memory_exists = Some(encoded.is_some());
         let source = encoded.map_or_else(ByteSource::missing, |encoded| {
             ByteSource::memory(CowBytes::Shared(encoded))
@@ -320,10 +336,7 @@ where
         resources: &Resources,
     ) -> Result<Self, CodecIoError> {
         let data_type = codec.data_type().clone();
-        let (codec, trusted) = match codec.try_into_direct_decoder() {
-            Ok(decoder) => (decoder as ArrayToBytesCodec, true),
-            Err(codec) => (codec, false),
-        };
+        let (codec, trusted) = split_trusted(codec);
         let prepared = drive_prepare(
             codec.prepare_decode(ByteSource::external(), shape, options)?,
             &*input_handle,
@@ -351,10 +364,7 @@ where
         resources: &Resources,
     ) -> Result<Self, CodecIoError> {
         let data_type = codec.data_type().clone();
-        let (codec, trusted) = match codec.try_into_direct_decoder() {
-            Ok(decoder) => (decoder as ArrayToBytesCodec, true),
-            Err(codec) => (codec, false),
-        };
+        let (codec, trusted) = split_trusted(codec);
         let prepared = async_drive_prepare(
             codec.prepare_decode(ByteSource::external(), shape, options)?,
             &*input_handle,
@@ -429,11 +439,8 @@ where
     }
 
     fn supports_partial_decode(&self) -> bool {
-        !self.prepared.needs_external_io()
-            || self
-                .input_handle
-                .as_ref()
-                .is_none_or(|handle| handle.supports_partial_decode())
+        self.external_handle()
+            .is_none_or(|handle| handle.supports_partial_decode())
     }
 }
 
@@ -448,10 +455,8 @@ where
         resources: &Resources,
     ) -> Result<TaskValue<'a>, CodecIoError> {
         let task = self.prepared.clone().plan_decode(request, options)?;
-        if !self.prepared.needs_external_io() {
-            driver::drive_in_memory(task, options, resources)
-        } else if let Some(handle) = &self.input_handle {
-            driver::drive(task, &**handle, options, resources)
+        if let Some(handle) = self.external_handle() {
+            driver::drive(task, handle, options, resources)
         } else {
             driver::drive_in_memory(task, options, resources)
         }
@@ -541,10 +546,8 @@ where
             target: TaskTarget::Value,
         };
         let task = self.prepared.clone().plan_decode(request, options)?;
-        let value = if !self.prepared.needs_external_io() {
-            driver::drive_in_memory(task, options, resources)?
-        } else if let Some(handle) = &self.input_handle {
-            driver::async_drive(task, &**handle, options, resources).await?
+        let value = if let Some(handle) = self.external_handle() {
+            driver::async_drive(task, handle, options, resources).await?
         } else {
             driver::drive_in_memory(task, options, resources)?
         };
@@ -556,11 +559,8 @@ where
     }
 
     fn supports_partial_decode(&self) -> bool {
-        !self.prepared.needs_external_io()
-            || self
-                .input_handle
-                .as_ref()
-                .is_none_or(|handle| handle.supports_partial_decode())
+        self.external_handle()
+            .is_none_or(|handle| handle.supports_partial_decode())
     }
 }
 
@@ -593,10 +593,8 @@ where
             target: TaskTarget::Into(output_target.reborrow()),
         };
         let task = self.prepared.clone().plan_decode(request, options)?;
-        let _ = if !self.prepared.needs_external_io() {
-            driver::drive_in_memory(task, options, resources)?
-        } else if let Some(handle) = &self.input_handle {
-            driver::async_drive(task, &**handle, options, resources).await?
+        let _ = if let Some(handle) = self.external_handle() {
+            driver::async_drive(task, handle, options, resources).await?
         } else {
             driver::drive_in_memory(task, options, resources)?
         };

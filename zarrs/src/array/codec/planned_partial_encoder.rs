@@ -21,7 +21,7 @@ use super::array_partial_async::async_partial_decode_into_by_value;
 use super::array_partial_sync::partial_decode_into_by_value;
 #[cfg(feature = "async")]
 use super::planned_partial_decoder::async_drive_prepare;
-use super::planned_partial_decoder::{drive_prepare, expect_array_value};
+use super::planned_partial_decoder::{drive_prepare, expect_array_value, split_trusted};
 #[cfg(feature = "async")]
 use super::{
     AsyncArrayPartialDecoderDirectDecodeTraits, AsyncArrayPartialDecoderSubchunkingTraits,
@@ -118,10 +118,7 @@ impl<H: ?Sized> SyncPlannedArrayPartialEncoder<H> {
     /// Create a new synchronous planned partial encoder over `handle` for chunks of `shape`.
     #[must_use]
     pub fn new(codec: ArrayToBytesCodec, handle: Arc<H>, shape: &[NonZeroU64]) -> Self {
-        let (codec, trusted) = match codec.try_into_direct_decoder() {
-            Ok(decoder) => (decoder as ArrayToBytesCodec, true),
-            Err(codec) => (codec, false),
-        };
+        let (codec, trusted) = split_trusted(codec);
         Self {
             trusted,
             codec,
@@ -363,10 +360,7 @@ impl<H: ?Sized> AsyncPlannedArrayPartialEncoder<H> {
     /// Create a new asynchronous planned partial encoder over `handle` for chunks of `shape`.
     #[must_use]
     pub fn new(codec: ArrayToBytesCodec, handle: Arc<H>, shape: &[NonZeroU64]) -> Self {
-        let (codec, trusted) = match codec.try_into_direct_decoder() {
-            Ok(decoder) => (decoder as ArrayToBytesCodec, true),
-            Err(codec) => (codec, false),
-        };
+        let (codec, trusted) = split_trusted(codec);
         Self {
             trusted,
             codec,
