@@ -238,7 +238,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Fix `Array::[async_]partial_encoder` leaving trailing bytes of the previous chunk if a bytes-to-bytes codec (e.g. `zstd`) re-encoded the chunk shorter, which could make it undecodable
   - Fix partial chunk writes with `experimental_partial_encoding` (and direct `bytes` partial encoders) storing a missing chunk if only the fill value is written, unless `store_empty_chunks` is enabled
     - *Behavioural change*: an empty partial chunk write no longer stores a missing chunk, even if `store_empty_chunks` is enabled
-  - Fix partial decode and partial encode of lossy array-to-array codecs (`bitround`, `numcodecs.fixedscaleoffset`) to use explicit fill-preservation guarantees, return the outer fill value for missing chunks and avoid erasing non-fill chunks whose encoded representation matches the encoded fill value
+  - Fix partial decode and partial encode of lossy array-to-array codecs (`bitround`, `numcodecs.fixedscaleoffset`) to use explicit fill-preservation guarantees, return the outer fill value for missing chunks and avoid erasing non-fill chunks whose encoded representation matches the encoded fill value, including when writing the fill value to part of one
   - Return errors instead of panicking on overflowing chunk/shard shapes or invalid custom `Indexer` coordinates and inverted byte ranges in `CodecChainBound`, `sharding_indexed`, `bytes`, and `packbits` partial codecs
   - Fix partial codecs to validate indexers against their own decoded shape
 - Fix the partial decode granularity potentially being incorrect with multiple array-to-array codecs
@@ -305,6 +305,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 #### `blosc`
 - Decode directly into preallocated output on native and WebAssembly backends
+- Decompress only the blocks needed by a partial read, each at most once. Reused partial decoders still retain the decompressed chunk
 - Fix incorrect partial decoding for byte ranges not aligned to the blosc `typesize` (e.g. optional data types)
 - Return an error instead of panicking or returning short output when decompression yields fewer bytes than expected, and from `blosc_decompress_bytes_partial` if the requested item range exceeds `c_int::MAX`
 
