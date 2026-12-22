@@ -9,9 +9,11 @@ use crate::array::Resources;
 use zarrs_chunk_grid::{ChunkGrid, Indexer};
 use zarrs_codec::plan::{
     ByteSource, DecodeRequest, PartialEncodeRequest, PartialEncodeState, PartialWriteMode,
-    PlanIndexer, Task, TaskTarget, TaskValue,
+    PlanIndexer, PrepareDecode, PreparedDecoder, Task, TaskTarget, TaskValue,
 };
-use zarrs_codec::{ArrayBytes, ArrayBytesTarget, ArrayToBytesCodec, CodecError, CodecOptions};
+use zarrs_codec::{
+    ArrayBytes, ArrayBytesTarget, ArrayToBytesCodec, CodecError, CodecOptions, ValidateChecksums,
+};
 use zarrs_data_type::DataType;
 use zarrs_metadata::ChunkShape;
 use zarrs_storage::StorageError;
@@ -110,7 +112,7 @@ pub struct SyncPlannedArrayPartialEncoder<H: ?Sized> {
     trusted: bool,
     handle: Arc<H>,
     shape: ChunkShape,
-    state: Mutex<Option<PartialEncodeState>>,
+    state: Mutex<ChunkState>,
     state_size_held: AtomicUsize,
 }
 
@@ -124,9 +126,21 @@ impl<H: ?Sized> SyncPlannedArrayPartialEncoder<H> {
             codec,
             handle,
             shape: shape.to_vec(),
-            state: Mutex::new(None),
+            state: Mutex::default(),
             state_size_held: AtomicUsize::new(0),
         }
+    }
+
+    /// Retain `prepared` for later reads.
+    fn retain_prepared(
+        &self,
+        state: &mut ChunkState,
+        prepared: Arc<dyn PreparedDecoder>,
+        options: &CodecOptions,
+    ) {
+        state.prepared = Some((options.validate_checksums(), prepared));
+        self.state_size_held
+            .store(state.size_held(), Ordering::Relaxed);
     }
 }
 
@@ -139,11 +153,8 @@ where
         options: &CodecOptions,
         resources: &Resources,
     ) -> Result<Vec<Option<ChunkGrid>>, CodecIoError> {
-        let state_guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(prepared) = state_guard
-            .as_ref()
-            .and_then(PartialEncodeState::prepared_decoder)
-        {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(prepared) = state.prepared_decoder(options) {
             return Ok(prepared.local_subchunk_grids()?);
         }
         let prepared = drive_prepare(
@@ -153,28 +164,106 @@ where
             &*self.handle,
             resources,
         )?;
-        Ok(prepared.local_subchunk_grids()?)
+        let grids = prepared.local_subchunk_grids()?;
+        self.retain_prepared(&mut state, prepared, options);
+        Ok(grids)
     }
 }
 
-/// Plan a partial decode using cached partial-encode state if available, returning the planned
-/// task and whether it requires external storage I/O.
-fn plan_decode_with_state<'a>(
-    codec: &ArrayToBytesCodec,
-    shape: &[NonZeroU64],
-    state: Option<&PartialEncodeState>,
-    request: DecodeRequest<'a>,
-    options: &CodecOptions,
-) -> Result<(Task<'a>, bool), CodecError> {
-    if let Some(prepared) = state.and_then(PartialEncodeState::prepared_decoder) {
-        let needs_io = prepared.needs_external_io();
-        let task = prepared.plan_decode(request, options)?;
-        Ok((task, needs_io))
-    } else {
-        let task = codec
-            .clone()
-            .plan_decode(ByteSource::external(), shape, request, options)?;
-        Ok((task, true))
+/// Chunk state retained by a partial encoder between operations.
+#[derive(Default)]
+struct ChunkState {
+    /// The state returned by the last partial encode.
+    encode: Option<PartialEncodeState>,
+    /// The decoder prepared by a read since the last partial encode or erase, and the checksum validation it was prepared with.
+    prepared: Option<(ValidateChecksums, Arc<dyn PreparedDecoder>)>,
+}
+
+impl ChunkState {
+    /// Return the decoder reusing the retained state, if any is usable with `options`.
+    ///
+    /// A decoder prepared by a read with other checksum validation is not reused, as it may hold an unvalidated index.
+    fn prepared_decoder(&self, options: &CodecOptions) -> Option<Arc<dyn PreparedDecoder>> {
+        self.encode
+            .as_ref()
+            .and_then(PartialEncodeState::prepared_decoder)
+            .or_else(|| {
+                let (validate_checksums, prepared) = self.prepared.as_ref()?;
+                (*validate_checksums == options.validate_checksums()).then(|| Arc::clone(prepared))
+            })
+    }
+
+    /// Return whether the chunk exists, if known from the retained state.
+    fn exists(&self) -> Option<bool> {
+        self.encode
+            .as_ref()
+            .and_then(PartialEncodeState::prepared_decoder)
+            .or_else(|| {
+                self.prepared
+                    .as_ref()
+                    .map(|(_, prepared)| Arc::clone(prepared))
+            })?
+            .exists()
+    }
+
+    /// Return the number of bytes retained.
+    fn size_held(&self) -> usize {
+        let encode = self
+            .encode
+            .as_ref()
+            .map_or(0, PartialEncodeState::size_held);
+        let prepared = self
+            .prepared
+            .as_ref()
+            .map_or(0, |(_, prepared)| prepared.size_held());
+        encode.saturating_add(prepared)
+    }
+
+    /// Return the preparation to retain before decoding `request`, or [`None`] if a decoder is already retained or preparing one would not save reads.
+    ///
+    /// # Errors
+    /// Returns a [`CodecError`] if `request` is invalid or planning fails.
+    fn plan_prepare(
+        &self,
+        codec: &ArrayToBytesCodec,
+        shape: &[NonZeroU64],
+        request: &DecodeRequest<'_>,
+        options: &CodecOptions,
+    ) -> Result<Option<PrepareDecode>, CodecError> {
+        // A whole chunk is decoded with a single read without preparation.
+        if !codec.supports_partial_decode()
+            || request.indexer.is_whole(shape)
+            || self.prepared_decoder(options).is_some()
+            || request.validate(shape)? == 0
+        {
+            return Ok(None);
+        }
+        Ok(Some(codec.clone().prepare_decode(
+            ByteSource::external(),
+            shape,
+            options,
+        )?))
+    }
+
+    /// Plan a partial decode using the retained state if available, returning the planned task and whether it requires external storage I/O.
+    fn plan_decode<'a>(
+        &self,
+        codec: &ArrayToBytesCodec,
+        shape: &[NonZeroU64],
+        request: DecodeRequest<'a>,
+        options: &CodecOptions,
+    ) -> Result<(Task<'a>, bool), CodecError> {
+        if let Some(prepared) = self.prepared_decoder(options) {
+            let needs_io = prepared.needs_external_io();
+            let task = prepared.plan_decode(request, options)?;
+            Ok((task, needs_io))
+        } else {
+            let task =
+                codec
+                    .clone()
+                    .plan_decode(ByteSource::external(), shape, request, options)?;
+            Ok((task, true))
+        }
     }
 }
 
@@ -188,14 +277,12 @@ where
         options: &CodecOptions,
         resources: &Resources,
     ) -> Result<TaskValue<'a>, CodecIoError> {
-        let state_guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        let (task, needs_io) = plan_decode_with_state(
-            &self.codec,
-            &self.shape,
-            state_guard.as_ref(),
-            request,
-            options,
-        )?;
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(prepare) = state.plan_prepare(&self.codec, &self.shape, &request, options)? {
+            let prepared = drive_prepare(prepare, &*self.handle, resources)?;
+            self.retain_prepared(&mut state, prepared, options);
+        }
+        let (task, needs_io) = state.plan_decode(&self.codec, &self.shape, request, options)?;
         if needs_io {
             driver::drive(task, &*self.handle, resources)
         } else {
@@ -213,12 +300,8 @@ where
     }
 
     fn exists(&self) -> Result<bool, StorageError> {
-        let state_guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(exists) = state_guard
-            .as_ref()
-            .and_then(PartialEncodeState::prepared_decoder)
-            .and_then(|prepared| prepared.exists())
-        {
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(exists) = state.exists() {
             return Ok(exists);
         }
         self.handle.exists()
@@ -293,7 +376,7 @@ where
         resources: &Resources,
     ) -> Result<(), CodecIoError> {
         let mut state_guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        let prev_state = state_guard.take();
+        let prev_state = std::mem::take(&mut *state_guard).encode;
         self.state_size_held.store(0, Ordering::Relaxed);
 
         let mode = write_mode(self.handle.supports_partial_encode());
@@ -313,14 +396,14 @@ where
         if let TaskValue::EncodeState(new_state) = value {
             self.state_size_held
                 .store(new_state.size_held(), Ordering::Relaxed);
-            *state_guard = Some(new_state);
+            state_guard.encode = Some(new_state);
         }
         Ok(())
     }
 
     fn erase(&self) -> Result<(), CodecIoError> {
         let mut state_guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        *state_guard = None;
+        *state_guard = ChunkState::default();
         self.state_size_held.store(0, Ordering::Relaxed);
         Ok(self.handle.erase()?)
     }
@@ -350,7 +433,7 @@ pub struct AsyncPlannedArrayPartialEncoder<H: ?Sized> {
     trusted: bool,
     handle: Arc<H>,
     shape: ChunkShape,
-    state: futures::lock::Mutex<Option<PartialEncodeState>>,
+    state: futures::lock::Mutex<ChunkState>,
     state_size_held: AtomicUsize,
 }
 
@@ -365,9 +448,21 @@ impl<H: ?Sized> AsyncPlannedArrayPartialEncoder<H> {
             codec,
             handle,
             shape: shape.to_vec(),
-            state: futures::lock::Mutex::new(None),
+            state: futures::lock::Mutex::default(),
             state_size_held: AtomicUsize::new(0),
         }
+    }
+
+    /// Retain `prepared` for later reads.
+    fn retain_prepared(
+        &self,
+        state: &mut ChunkState,
+        prepared: Arc<dyn PreparedDecoder>,
+        options: &CodecOptions,
+    ) {
+        state.prepared = Some((options.validate_checksums(), prepared));
+        self.state_size_held
+            .store(state.size_held(), Ordering::Relaxed);
     }
 }
 
@@ -382,11 +477,8 @@ where
         options: &CodecOptions,
         resources: &Resources,
     ) -> Result<Vec<Option<ChunkGrid>>, CodecIoError> {
-        let state_guard = self.state.lock().await;
-        if let Some(prepared) = state_guard
-            .as_ref()
-            .and_then(PartialEncodeState::prepared_decoder)
-        {
+        let mut state = self.state.lock().await;
+        if let Some(prepared) = state.prepared_decoder(options) {
             return Ok(prepared.local_subchunk_grids()?);
         }
         let prepared = async_drive_prepare(
@@ -397,7 +489,9 @@ where
             resources,
         )
         .await?;
-        Ok(prepared.local_subchunk_grids()?)
+        let grids = prepared.local_subchunk_grids()?;
+        self.retain_prepared(&mut state, prepared, options);
+        Ok(grids)
     }
 }
 
@@ -412,12 +506,8 @@ where
     }
 
     async fn exists(&self) -> Result<bool, StorageError> {
-        let state_guard = self.state.lock().await;
-        if let Some(exists) = state_guard
-            .as_ref()
-            .and_then(PartialEncodeState::prepared_decoder)
-            .and_then(|prepared| prepared.exists())
-        {
+        let state = self.state.lock().await;
+        if let Some(exists) = state.exists() {
             return Ok(exists);
         }
         self.handle.exists().await
@@ -433,17 +523,16 @@ where
         options: &CodecOptions,
         resources: &Resources,
     ) -> Result<ArrayBytes<'a>, CodecIoError> {
-        let state_guard = self.state.lock().await;
-        let (task, needs_io) = plan_decode_with_state(
-            &self.codec,
-            &self.shape,
-            state_guard.as_ref(),
-            DecodeRequest {
-                indexer: PlanIndexer::Borrowed(indexer),
-                target: TaskTarget::Value,
-            },
-            options,
-        )?;
+        let request = DecodeRequest {
+            indexer: PlanIndexer::Borrowed(indexer),
+            target: TaskTarget::Value,
+        };
+        let mut state = self.state.lock().await;
+        if let Some(prepare) = state.plan_prepare(&self.codec, &self.shape, &request, options)? {
+            let prepared = async_drive_prepare(prepare, &*self.handle, resources).await?;
+            self.retain_prepared(&mut state, prepared, options);
+        }
+        let (task, needs_io) = state.plan_decode(&self.codec, &self.shape, request, options)?;
         let value = if needs_io {
             driver::async_drive(task, &*self.handle, resources).await?
         } else {
@@ -485,17 +574,16 @@ where
             )
             .await;
         }
-        let state_guard = self.state.lock().await;
-        let (task, needs_io) = plan_decode_with_state(
-            &self.codec,
-            &self.shape,
-            state_guard.as_ref(),
-            DecodeRequest {
-                indexer: PlanIndexer::Borrowed(indexer),
-                target: TaskTarget::Into(output_target.reborrow()),
-            },
-            options,
-        )?;
+        let request = DecodeRequest {
+            indexer: PlanIndexer::Borrowed(indexer),
+            target: TaskTarget::Into(output_target.reborrow()),
+        };
+        let mut state = self.state.lock().await;
+        if let Some(prepare) = state.plan_prepare(&self.codec, &self.shape, &request, options)? {
+            let prepared = async_drive_prepare(prepare, &*self.handle, resources).await?;
+            self.retain_prepared(&mut state, prepared, options);
+        }
+        let (task, needs_io) = state.plan_decode(&self.codec, &self.shape, request, options)?;
         let _ = if needs_io {
             driver::async_drive(task, &*self.handle, resources).await?
         } else {
@@ -519,7 +607,7 @@ where
         resources: &Resources,
     ) -> Result<(), CodecIoError> {
         let mut state_guard = self.state.lock().await;
-        let prev_state = state_guard.take();
+        let prev_state = std::mem::take(&mut *state_guard).encode;
         self.state_size_held.store(0, Ordering::Relaxed);
 
         let mode = write_mode(self.handle.supports_partial_encode());
@@ -539,14 +627,14 @@ where
         if let TaskValue::EncodeState(new_state) = value {
             self.state_size_held
                 .store(new_state.size_held(), Ordering::Relaxed);
-            *state_guard = Some(new_state);
+            state_guard.encode = Some(new_state);
         }
         Ok(())
     }
 
     async fn erase(&self) -> Result<(), CodecIoError> {
         let mut state_guard = self.state.lock().await;
-        *state_guard = None;
+        *state_guard = ChunkState::default();
         self.state_size_held.store(0, Ordering::Relaxed);
         Ok(self.handle.erase().await?)
     }
