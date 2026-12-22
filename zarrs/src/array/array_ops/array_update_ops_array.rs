@@ -200,10 +200,19 @@ impl<TStorage: ?Sized + AsyncReadableWritableStorageTraits + 'static> AsyncArray
     pub async fn async_partial_encoder(
         &self,
         chunk_indices: &[u64],
-        resources: &Resources,
+        _resources: &Resources,
     ) -> Result<AsyncArrayPartialEncoder, ArrayError> {
-        self.async_partial_encoder_with_options(chunk_indices, self.codec_options(), resources)
-            .await
+        let chunk_shape = self.chunk_shape(chunk_indices)?;
+
+        // Input/output
+        let chunk_key = self.chunk_key(chunk_indices)?;
+        let storage_transformer = self.async_readable_writable_storage().await?;
+        let input_output_handle = Arc::new((storage_transformer, chunk_key));
+        Ok(Arc::new(AsyncPlannedArrayPartialEncoder::new(
+            self.codecs_bound.clone(),
+            input_output_handle,
+            &chunk_shape,
+        )))
     }
 
     #[allow(clippy::must_use_candidate)]
@@ -346,24 +355,5 @@ impl<TStorage: ?Sized + AsyncReadableWritableStorageTraits + 'static> Array<TSto
             )
             .await
         }
-    }
-
-    pub(in crate::array) async fn async_partial_encoder_with_options(
-        &self,
-        chunk_indices: &[u64],
-        _options: &CodecOptions,
-        _resources: &Resources,
-    ) -> Result<AsyncArrayPartialEncoder, ArrayError> {
-        let chunk_shape = self.chunk_shape(chunk_indices)?;
-
-        // Input/output
-        let chunk_key = self.chunk_key(chunk_indices)?;
-        let storage_transformer = self.async_readable_writable_storage().await?;
-        let input_output_handle = Arc::new((storage_transformer, chunk_key));
-        Ok(Arc::new(AsyncPlannedArrayPartialEncoder::new(
-            self.codecs_bound.clone(),
-            input_output_handle,
-            &chunk_shape,
-        )))
     }
 }
