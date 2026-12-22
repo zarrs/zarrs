@@ -249,30 +249,24 @@ impl Children<'_> {
     }
 }
 
-/// Object-safe wrapper around a `Join::Collect` closure that respects [`MaybeSend`].
-trait JoinCollectFnBox<'a>: MaybeSend {
-    fn call(
-        self: Box<Self>,
-        values: Vec<TaskValue<'a>>,
-        ctx: &ComputeCtx,
-    ) -> Result<Outcome<'a>, CodecError>;
+/// Object-safe wrapper around a `FnOnce` continuation taking `In` that respects [`MaybeSend`].
+trait StepFnBox<'a, In>: MaybeSend {
+    fn call(self: Box<Self>, input: In, ctx: &ComputeCtx) -> Result<Outcome<'a>, CodecError>;
 }
 
-impl<'a, F> JoinCollectFnBox<'a> for F
+impl<'a, In, F> StepFnBox<'a, In> for F
 where
-    F: FnOnce(Vec<TaskValue<'a>>, &ComputeCtx) -> Result<Outcome<'a>, CodecError> + MaybeSend + 'a,
+    F: FnOnce(In, &ComputeCtx) -> Result<Outcome<'a>, CodecError> + MaybeSend + 'a,
 {
-    fn call(
-        self: Box<Self>,
-        values: Vec<TaskValue<'a>>,
-        ctx: &ComputeCtx,
-    ) -> Result<Outcome<'a>, CodecError> {
-        (*self)(values, ctx)
+    fn call(self: Box<Self>, input: In, ctx: &ComputeCtx) -> Result<Outcome<'a>, CodecError> {
+        (*self)(input, ctx)
     }
 }
 
+type StepFn<'a, In> = Box<dyn StepFnBox<'a, In> + 'a>;
+
 /// Reduction closure invoked by [`Join::Collect`] with every child's [`TaskValue`] in index order.
-pub struct JoinCollectFn<'a>(Box<dyn JoinCollectFnBox<'a> + 'a>);
+pub struct JoinCollectFn<'a>(StepFn<'a, Vec<TaskValue<'a>>>);
 
 impl std::fmt::Debug for JoinCollectFn<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -294,22 +288,8 @@ impl<'a> JoinCollectFn<'a> {
     }
 }
 
-/// Object-safe wrapper around a `Join::Then` closure that respects [`MaybeSend`].
-trait JoinThenFnBox<'a>: MaybeSend {
-    fn call(self: Box<Self>, ctx: &ComputeCtx) -> Result<Outcome<'a>, CodecError>;
-}
-
-impl<'a, F> JoinThenFnBox<'a> for F
-where
-    F: FnOnce(&ComputeCtx) -> Result<Outcome<'a>, CodecError> + MaybeSend + 'a,
-{
-    fn call(self: Box<Self>, ctx: &ComputeCtx) -> Result<Outcome<'a>, CodecError> {
-        (*self)(ctx)
-    }
-}
-
 /// Barrier continuation invoked by [`Join::Then`] once all children complete without collecting values.
-pub struct JoinThenFn<'a>(Box<dyn JoinThenFnBox<'a> + 'a>);
+pub struct JoinThenFn<'a>(StepFn<'a, ()>);
 
 impl std::fmt::Debug for JoinThenFn<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -323,7 +303,7 @@ impl<'a> JoinThenFn<'a> {
     /// # Errors
     /// Returns a [`CodecError`] if the continuation fails.
     pub fn call(self, ctx: &ComputeCtx) -> Result<Outcome<'a>, CodecError> {
-        self.0.call(ctx)
+        self.0.call((), ctx)
     }
 }
 
@@ -355,7 +335,7 @@ impl<'a> Join<'a> {
     pub fn then(
         f: impl FnOnce(&ComputeCtx) -> Result<Outcome<'a>, CodecError> + MaybeSend + 'a,
     ) -> Self {
-        Self::Then(JoinThenFn(Box::new(f)))
+        Self::Then(JoinThenFn(Box::new(move |(), ctx: &ComputeCtx| f(ctx))))
     }
 
     /// Returns `true` if this join requires collecting child [`TaskValue`]s in index order.
@@ -485,58 +465,13 @@ where
     }
 }
 
-/// Object-safe wrapper around a `FnOnce` compute continuation that respects [`MaybeSend`].
-trait ComputeFnBox<'a>: MaybeSend {
-    fn call(self: Box<Self>, reads: Reads<'a>, ctx: &ComputeCtx)
-    -> Result<Outcome<'a>, CodecError>;
-}
-
-impl<'a, F> ComputeFnBox<'a> for F
-where
-    F: FnOnce(Reads<'a>, &ComputeCtx) -> Result<Outcome<'a>, CodecError> + MaybeSend + 'a,
-{
-    fn call(
-        self: Box<Self>,
-        reads: Reads<'a>,
-        ctx: &ComputeCtx,
-    ) -> Result<Outcome<'a>, CodecError> {
-        (*self)(reads, ctx)
-    }
-}
-
-type ComputeFn<'a> = Box<dyn ComputeFnBox<'a> + 'a>;
-
-/// Object-safe wrapper around a fallible `FnOnce` post-step continuation that respects [`MaybeSend`].
-trait AndThenFnBox<'a>: MaybeSend {
-    fn call(
-        self: Box<Self>,
-        value: TaskValue<'a>,
-        ctx: &ComputeCtx,
-    ) -> Result<Outcome<'a>, CodecError>;
-}
-
-impl<'a, F> AndThenFnBox<'a> for F
-where
-    F: FnOnce(TaskValue<'a>, &ComputeCtx) -> Result<Outcome<'a>, CodecError> + MaybeSend + 'a,
-{
-    fn call(
-        self: Box<Self>,
-        value: TaskValue<'a>,
-        ctx: &ComputeCtx,
-    ) -> Result<Outcome<'a>, CodecError> {
-        (*self)(value, ctx)
-    }
-}
-
-type AndThenFn<'a> = Box<dyn AndThenFnBox<'a> + 'a>;
-
 /// A deferred sans-I/O step exposing everything a built-in or external driver needs.
 pub struct DeferredStep<'a> {
     source: Option<ByteSource<'a>>,
     intent: ReadIntent,
     // TODO: scheduling hint for drivers (e.g. offload large computes); restore when a driver consumes it.
     // hint: StepHint,
-    compute: ComputeFn<'a>,
+    compute: StepFn<'a, Reads<'a>>,
 }
 
 impl std::fmt::Debug for DeferredStep<'_> {
@@ -740,7 +675,7 @@ impl<'a> Task<'a> {
         self.and_then_impl(f)
     }
 
-    fn and_then_boxed(self, f: AndThenFn<'a>) -> Self {
+    fn and_then_boxed(self, f: StepFn<'a, TaskValue<'a>>) -> Self {
         match self.0 {
             TaskStep::Ready(Outcome::Next(next)) => {
                 Self::ready(Outcome::Next(Box::new((*next).and_then_boxed(f))))
