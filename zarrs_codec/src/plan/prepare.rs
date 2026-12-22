@@ -383,8 +383,8 @@ mod tests {
             panic!("expected immediate array value");
         };
         assert_eq!(
-            bytemuck::cast_slice::<u8, u16>(&bytes.into_fixed().unwrap()),
-            &[42u16, 42u16]
+            bytes.into_fixed().unwrap().as_ref(),
+            bytemuck::cast_slice::<u16, u8>(&[42u16, 42u16])
         );
 
         let undef = Arc::new(MissingDecoder::new(test_u16_dtype(), None, &shape));
@@ -429,8 +429,8 @@ mod tests {
             panic!("expected immediate array value");
         };
         assert_eq!(
-            bytemuck::cast_slice::<u8, u16>(&bytes.into_fixed().unwrap()),
-            &[11u16, 12, 21, 22]
+            bytes.into_fixed().unwrap().as_ref(),
+            bytemuck::cast_slice::<u16, u8>(&[11u16, 12, 21, 22])
         );
 
         let mut out = vec![0u16; 4];

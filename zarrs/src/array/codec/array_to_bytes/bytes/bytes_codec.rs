@@ -1376,8 +1376,8 @@ mod tests {
                 panic!("expected array value");
             };
             assert_eq!(
-                bytemuck::cast_slice::<u8, u16>(&decoded.into_fixed().unwrap()),
-                expected.as_slice()
+                decoded.into_fixed().unwrap().as_ref(),
+                bytemuck::cast_slice::<u16, u8>(&expected)
             );
 
             // Drive TaskTarget::Into directly into a strided output view.
@@ -1441,8 +1441,8 @@ mod tests {
                 panic!("expected array value");
             };
             assert_eq!(
-                bytemuck::cast_slice::<u8, u16>(&decoded.into_fixed().unwrap()),
-                vec![0xAA55u16; 20].as_slice()
+                decoded.into_fixed().unwrap().as_ref(),
+                bytemuck::cast_slice::<u16, u8>(&[0xAA55u16; 20])
             );
         }
     }

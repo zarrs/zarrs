@@ -871,8 +871,8 @@ fn default_plan_partial_encode_whole_works_through_external_driver() {
     assert!(matches!(val, TaskValue::None));
     assert_eq!(reads, 0);
     assert_eq!(
-        bytemuck::cast_slice::<u8, u16>(object.as_deref().unwrap()),
-        &[10u16, 20, 30, 40]
+        object.as_deref().unwrap(),
+        bytemuck::cast_slice::<u16, u8>(&[10u16, 20, 30, 40])
     );
 
     // Partial update reads once, modifies, and writes back.
@@ -894,8 +894,8 @@ fn default_plan_partial_encode_whole_works_through_external_driver() {
     let (_, reads) = drive_write_in_memory(task, &mut object, &ctx).unwrap();
     assert_eq!(reads, 1);
     assert_eq!(
-        bytemuck::cast_slice::<u8, u16>(object.as_deref().unwrap()),
-        &[10u16, 99, 88, 40]
+        object.as_deref().unwrap(),
+        bytemuck::cast_slice::<u16, u8>(&[10u16, 99, 88, 40])
     );
 
     // Replacing whole chunk with fill value erases without reading.
