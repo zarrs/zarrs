@@ -687,12 +687,9 @@ fn codec_chain_prepare_decode_caches_whole_chunk_a2a_over_streaming_a2b() {
         fn partial_decode_many(
             &self,
             decoded_regions: ByteRangeIterator,
-            options: &CodecOptions,
-            resources: &Resources,
         ) -> Result<Option<Vec<CowBytes<'_>>>, StorageError> {
             self.reads.fetch_add(1, Ordering::SeqCst);
-            self.bytes
-                .partial_decode_many(decoded_regions, options, resources)
+            self.bytes.partial_decode_many(decoded_regions)
         }
 
         fn supports_partial_decode(&self) -> bool {

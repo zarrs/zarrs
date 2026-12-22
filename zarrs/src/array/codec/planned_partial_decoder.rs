@@ -53,8 +53,6 @@ impl SyncBytesPartialDecoderTraits for NoExternalHandle {
     fn partial_decode_many(
         &self,
         _decoded_regions: ByteRangeIterator,
-        _options: &CodecOptions,
-        _resources: &Resources,
     ) -> Result<Option<Vec<CowBytes<'_>>>, StorageError> {
         Err(no_external_io_err())
     }
@@ -82,8 +80,6 @@ impl AsyncBytesPartialDecoderTraits for NoExternalHandle {
     async fn partial_decode_many<'a>(
         &'a self,
         _decoded_regions: ByteRangeIterator<'_>,
-        _options: &CodecOptions,
-        _resources: &Resources,
     ) -> Result<Option<Vec<CowBytes<'a>>>, StorageError> {
         Err(no_external_io_err())
     }
@@ -128,12 +124,11 @@ impl<H: ?Sized> PlannedArrayPartialDecoder<H> {
 pub(crate) fn drive_prepare<H: SyncBytesPartialDecoderTraits + ?Sized>(
     prepare: PrepareDecode,
     handle: &H,
-    options: &CodecOptions,
     resources: &Resources,
 ) -> Result<Arc<dyn PreparedDecoder>, CodecIoError> {
     match prepare {
         PrepareDecode::Ready(prepared) => Ok(prepared),
-        PrepareDecode::Plan(task) => driver::drive_prepare_task(task, handle, options, resources),
+        PrepareDecode::Plan(task) => driver::drive_prepare_task(task, handle, resources),
     }
 }
 
@@ -142,14 +137,13 @@ pub(crate) fn drive_prepare<H: SyncBytesPartialDecoderTraits + ?Sized>(
 pub(crate) async fn async_drive_prepare<H: AsyncBytesPartialDecoderTraits + ?Sized>(
     prepare: PrepareDecode,
     handle: &H,
-    options: &CodecOptions,
     resources: &Resources,
 ) -> Result<Arc<dyn PreparedDecoder>, CodecIoError> {
     match prepare {
         PrepareDecode::Ready(prepared) => Ok(prepared),
-        PrepareDecode::Plan(task) => driver::expect_prepared_value(
-            driver::async_drive(task, handle, options, resources).await?,
-        ),
+        PrepareDecode::Plan(task) => {
+            driver::expect_prepared_value(driver::async_drive(task, handle, resources).await?)
+        }
     }
 }
 
@@ -179,9 +173,7 @@ pub(crate) fn plan_and_drive_decode_sync<H: SyncBytesPartialDecoderTraits + ?Siz
         target: TaskTarget::Value,
     };
     let task = codec.plan_decode(source, shape, request, options)?;
-    Ok(expect_array_value(driver::drive(
-        task, handle, options, resources,
-    )?)?)
+    Ok(expect_array_value(driver::drive(task, handle, resources)?)?)
 }
 
 /// Plan and drive a one-shot synchronous partial decode into `output_target` directly.
@@ -203,7 +195,7 @@ pub(crate) fn plan_and_drive_decode_into_sync<H: SyncBytesPartialDecoderTraits +
         target: TaskTarget::Into(output_target.reborrow()),
     };
     let task = codec.plan_decode(source, shape, request, options)?;
-    let _ = driver::drive(task, handle, options, resources)?;
+    let _ = driver::drive(task, handle, resources)?;
     Ok(())
 }
 
@@ -225,7 +217,7 @@ pub(crate) async fn plan_and_drive_decode_async<H: AsyncBytesPartialDecoderTrait
     };
     let task = codec.plan_decode(source, shape, request, options)?;
     Ok(expect_array_value(
-        driver::async_drive(task, handle, options, resources).await?,
+        driver::async_drive(task, handle, resources).await?,
     )?)
 }
 
@@ -249,7 +241,7 @@ pub(crate) async fn plan_and_drive_decode_into_async<H: AsyncBytesPartialDecoder
         target: TaskTarget::Into(output_target.reborrow()),
     };
     let task = codec.plan_decode(source, shape, request, options)?;
-    let _ = driver::async_drive(task, handle, options, resources).await?;
+    let _ = driver::async_drive(task, handle, resources).await?;
     Ok(())
 }
 
@@ -307,7 +299,6 @@ impl PlannedArrayPartialDecoder<NoExternalHandle> {
         let prepared = drive_prepare(
             codec.prepare_decode(source, shape, options)?,
             &NoExternalHandle,
-            options,
             resources,
         )?;
         Ok(Self {
@@ -340,7 +331,6 @@ where
         let prepared = drive_prepare(
             codec.prepare_decode(ByteSource::external(), shape, options)?,
             &*input_handle,
-            options,
             resources,
         )?;
         Ok(Self::new(prepared, input_handle, data_type, trusted))
@@ -368,7 +358,6 @@ where
         let prepared = async_drive_prepare(
             codec.prepare_decode(ByteSource::external(), shape, options)?,
             &*input_handle,
-            options,
             resources,
         )
         .await?;
@@ -456,9 +445,9 @@ where
     ) -> Result<TaskValue<'a>, CodecIoError> {
         let task = self.prepared.clone().plan_decode(request, options)?;
         if let Some(handle) = self.external_handle() {
-            driver::drive(task, handle, options, resources)
+            driver::drive(task, handle, resources)
         } else {
-            driver::drive_in_memory(task, options, resources)
+            driver::drive_in_memory(task, resources)
         }
     }
 }
@@ -547,9 +536,9 @@ where
         };
         let task = self.prepared.clone().plan_decode(request, options)?;
         let value = if let Some(handle) = self.external_handle() {
-            driver::async_drive(task, handle, options, resources).await?
+            driver::async_drive(task, handle, resources).await?
         } else {
-            driver::drive_in_memory(task, options, resources)?
+            driver::drive_in_memory(task, resources)?
         };
         Ok(expect_array_value(value)?)
     }
@@ -594,9 +583,9 @@ where
         };
         let task = self.prepared.clone().plan_decode(request, options)?;
         let _ = if let Some(handle) = self.external_handle() {
-            driver::async_drive(task, handle, options, resources).await?
+            driver::async_drive(task, handle, resources).await?
         } else {
-            driver::drive_in_memory(task, options, resources)?
+            driver::drive_in_memory(task, resources)?
         };
         Ok(())
     }

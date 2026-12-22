@@ -1366,13 +1366,9 @@ mod tests {
                     &CodecOptions::default(),
                 )
                 .unwrap();
-            let TaskValue::Array(decoded) = crate::array::codec::driver::drive(
-                task,
-                &*handle,
-                &CodecOptions::default(),
-                &Resources::default(),
-            )
-            .unwrap() else {
+            let TaskValue::Array(decoded) =
+                crate::array::codec::driver::drive(task, &*handle, &Resources::default()).unwrap()
+            else {
                 panic!("expected array value");
             };
             assert_eq!(
@@ -1404,13 +1400,7 @@ mod tests {
                         &CodecOptions::default(),
                     )
                     .unwrap();
-                crate::array::codec::driver::drive(
-                    task,
-                    &*handle,
-                    &CodecOptions::default(),
-                    &Resources::default(),
-                )
-                .unwrap();
+                crate::array::codec::driver::drive(task, &*handle, &Resources::default()).unwrap();
             }
             for (i, &val) in expected.iter().enumerate() {
                 assert_eq!(out[i * 2], 0);
@@ -1431,13 +1421,9 @@ mod tests {
                     &CodecOptions::default(),
                 )
                 .unwrap();
-            let TaskValue::Array(decoded) = crate::array::codec::driver::drive(
-                task,
-                &*missing,
-                &CodecOptions::default(),
-                &Resources::default(),
-            )
-            .unwrap() else {
+            let TaskValue::Array(decoded) =
+                crate::array::codec::driver::drive(task, &*missing, &Resources::default()).unwrap()
+            else {
                 panic!("expected array value");
             };
             assert_eq!(

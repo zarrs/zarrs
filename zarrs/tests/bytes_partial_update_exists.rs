@@ -91,8 +91,6 @@ impl SyncBytesPartialDecoderTraits for ExistsHandle {
     fn partial_decode_many(
         &self,
         decoded_regions: ByteRangeIterator,
-        _options: &CodecOptions,
-        _resources: &Resources,
     ) -> Result<Option<Vec<CowBytes<'_>>>, StorageError> {
         self.read(decoded_regions)
     }
@@ -103,12 +101,7 @@ impl SyncBytesPartialDecoderTraits for ExistsHandle {
 }
 
 impl SyncBytesPartialEncoderTraits for ExistsHandle {
-    fn encode(
-        &self,
-        bytes: CowBytes<'_>,
-        _options: &CodecOptions,
-        _resources: &Resources,
-    ) -> Result<(), StorageError> {
+    fn encode(&self, bytes: CowBytes<'_>) -> Result<(), StorageError> {
         self.write(bytes);
         Ok(())
     }
@@ -116,8 +109,6 @@ impl SyncBytesPartialEncoderTraits for ExistsHandle {
     fn partial_encode_many(
         &self,
         offset_values: OffsetBytesIterator<CowBytes<'_>>,
-        _options: &CodecOptions,
-        _resources: &Resources,
     ) -> Result<(), StorageError> {
         self.write_partial(offset_values);
         Ok(())
@@ -147,8 +138,6 @@ impl zarrs::array::codec::AsyncBytesPartialDecoderTraits for ExistsHandle {
     async fn partial_decode_many<'a>(
         &'a self,
         decoded_regions: ByteRangeIterator<'_>,
-        _options: &CodecOptions,
-        _resources: &Resources,
     ) -> Result<Option<Vec<CowBytes<'a>>>, StorageError> {
         self.read(decoded_regions)
     }
@@ -161,12 +150,7 @@ impl zarrs::array::codec::AsyncBytesPartialDecoderTraits for ExistsHandle {
 #[cfg(feature = "async")]
 #[maybe_send_sync::async_trait]
 impl zarrs::array::codec::AsyncBytesPartialEncoderTraits for ExistsHandle {
-    async fn encode(
-        &self,
-        bytes: CowBytes<'_>,
-        _options: &CodecOptions,
-        _resources: &Resources,
-    ) -> Result<(), StorageError> {
+    async fn encode(&self, bytes: CowBytes<'_>) -> Result<(), StorageError> {
         self.write(bytes);
         Ok(())
     }
@@ -174,8 +158,6 @@ impl zarrs::array::codec::AsyncBytesPartialEncoderTraits for ExistsHandle {
     async fn partial_encode_many<'a>(
         &'a self,
         offset_values: OffsetBytesIterator<'a, CowBytes<'_>>,
-        _options: &CodecOptions,
-        _resources: &Resources,
     ) -> Result<(), StorageError> {
         self.write_partial(offset_values);
         Ok(())

@@ -825,11 +825,9 @@ fn collection_async_partial_decode() {
     for count in [0, 1, 1024] {
         let ranges = vec![ByteRange::FromStart(0, Some(1)); count];
         let (output, stats) = measure("collection_async_partial_decode", || {
-            futures::executor::block_on(decoder.partial_decode_many(
-                Box::new(ranges.iter().copied()),
-                &CodecOptions::default(),
-                &Resources::default().with_compute_target(1),
-            ))
+            futures::executor::block_on(
+                decoder.partial_decode_many(Box::new(ranges.iter().copied())),
+            )
             .unwrap()
             .unwrap()
         });

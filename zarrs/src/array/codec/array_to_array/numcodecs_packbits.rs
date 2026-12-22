@@ -674,12 +674,9 @@ mod tests {
         fn partial_decode_many(
             &self,
             decoded_regions: zarrs_storage::byte_range::ByteRangeIterator,
-            options: &CodecOptions,
-            resources: &Resources,
         ) -> Result<Option<Vec<CowBytes<'_>>>, zarrs_storage::StorageError> {
             self.1.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            self.0
-                .partial_decode_many(decoded_regions, options, resources)
+            self.0.partial_decode_many(decoded_regions)
         }
 
         fn supports_partial_decode(&self) -> bool {

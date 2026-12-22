@@ -63,7 +63,7 @@ where
         mode,
     };
     let task = codec.plan_partial_encode(ByteSource::external(), shape, request, options)?;
-    let _ = driver::drive_write(task, handle, options, resources)?;
+    let _ = driver::drive_write(task, handle, resources)?;
     Ok(())
 }
 
@@ -89,7 +89,7 @@ where
         mode,
     };
     let task = codec.plan_partial_encode(ByteSource::external(), shape, request, options)?;
-    let _ = driver::async_drive_write(task, handle, options, resources).await?;
+    let _ = driver::async_drive_write(task, handle, resources).await?;
     Ok(())
 }
 
@@ -151,7 +151,6 @@ where
                 .clone()
                 .prepare_decode(ByteSource::external(), &self.shape, options)?,
             &*self.handle,
-            options,
             resources,
         )?;
         Ok(prepared.local_subchunk_grids()?)
@@ -198,9 +197,9 @@ where
             options,
         )?;
         if needs_io {
-            driver::drive(task, &*self.handle, options, resources)
+            driver::drive(task, &*self.handle, resources)
         } else {
-            driver::drive_in_memory(task, options, resources)
+            driver::drive_in_memory(task, resources)
         }
     }
 }
@@ -310,7 +309,7 @@ where
             request,
             options,
         )?;
-        let value = driver::drive_write(task, &*self.handle, options, resources)?;
+        let value = driver::drive_write(task, &*self.handle, resources)?;
         if let TaskValue::EncodeState(new_state) = value {
             self.state_size_held
                 .store(new_state.size_held(), Ordering::Relaxed);
@@ -395,7 +394,6 @@ where
                 .clone()
                 .prepare_decode(ByteSource::external(), &self.shape, options)?,
             &*self.handle,
-            options,
             resources,
         )
         .await?;
@@ -447,9 +445,9 @@ where
             options,
         )?;
         let value = if needs_io {
-            driver::async_drive(task, &*self.handle, options, resources).await?
+            driver::async_drive(task, &*self.handle, resources).await?
         } else {
-            driver::drive_in_memory(task, options, resources)?
+            driver::drive_in_memory(task, resources)?
         };
         Ok(expect_array_value(value)?)
     }
@@ -499,9 +497,9 @@ where
             options,
         )?;
         let _ = if needs_io {
-            driver::async_drive(task, &*self.handle, options, resources).await?
+            driver::async_drive(task, &*self.handle, resources).await?
         } else {
-            driver::drive_in_memory(task, options, resources)?
+            driver::drive_in_memory(task, resources)?
         };
         Ok(())
     }
@@ -537,7 +535,7 @@ where
             request,
             options,
         )?;
-        let value = driver::async_drive_write(task, &*self.handle, options, resources).await?;
+        let value = driver::async_drive_write(task, &*self.handle, resources).await?;
         if let TaskValue::EncodeState(new_state) = value {
             self.state_size_held
                 .store(new_state.size_held(), Ordering::Relaxed);
@@ -963,12 +961,8 @@ mod tests {
             async fn partial_decode_many<'a>(
                 &'a self,
                 decoded_regions: ByteRangeIterator<'_>,
-                options: &CodecOptions,
-                resources: &Resources,
             ) -> Result<Option<Vec<CowBytes<'a>>>, StorageError> {
-                self.inner
-                    .partial_decode_many(decoded_regions, options, resources)
-                    .await
+                self.inner.partial_decode_many(decoded_regions).await
             }
 
             fn supports_partial_decode(&self) -> bool {
@@ -978,27 +972,18 @@ mod tests {
 
         #[maybe_send_sync::async_trait]
         impl AsyncBytesPartialEncoderTraits for StallingHandle {
-            async fn encode(
-                &self,
-                bytes: CowBytes<'_>,
-                options: &CodecOptions,
-                resources: &Resources,
-            ) -> Result<(), StorageError> {
+            async fn encode(&self, bytes: CowBytes<'_>) -> Result<(), StorageError> {
                 if self.stall.load(Ordering::Relaxed) {
                     PendingOnce.await;
                 }
-                self.inner.encode(bytes, options, resources).await
+                self.inner.encode(bytes).await
             }
 
             async fn partial_encode_many<'a>(
                 &'a self,
                 offset_values: OffsetBytesIterator<'a, CowBytes<'_>>,
-                options: &CodecOptions,
-                resources: &Resources,
             ) -> Result<(), StorageError> {
-                self.inner
-                    .partial_encode_many(offset_values, options, resources)
-                    .await
+                self.inner.partial_encode_many(offset_values).await
             }
 
             async fn erase(&self) -> Result<(), StorageError> {

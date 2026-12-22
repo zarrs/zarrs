@@ -529,13 +529,7 @@ mod tests {
             .unwrap();
         // The source is in memory, so the handle is never read.
         let handle: Vec<u8> = Vec::new();
-        driver::drive(
-            task,
-            &handle,
-            &CodecOptions::default(),
-            &Resources::default(),
-        )
-        .unwrap();
+        driver::drive(task, &handle, &Resources::default()).unwrap();
         let bytes = owned.into_array_bytes().unwrap();
         assert_eq!(
             crate::array::convert_from_bytes_slice::<u16>(&bytes.into_fixed().unwrap()),

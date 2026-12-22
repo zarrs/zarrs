@@ -174,7 +174,7 @@ fn case(
     };
     // The source is in memory, so the handle is never read.
     let TaskValue::Prepared(prepared) =
-        driver::drive(task, &Vec::<u8>::new(), &options, &Resources::default()).unwrap()
+        driver::drive(task, &Vec::<u8>::new(), &Resources::default()).unwrap()
     else {
         panic!("expected a prepared decoder");
     };
@@ -267,7 +267,7 @@ fn check(case: &Case) {
         .plan_decode(request(TaskTarget::Value), &options)
         .unwrap();
     let TaskValue::Array(bytes) =
-        driver::drive(task, &Vec::<u8>::new(), &options, &Resources::default()).unwrap()
+        driver::drive(task, &Vec::<u8>::new(), &Resources::default()).unwrap()
     else {
         panic!("expected an array value");
     };
@@ -303,7 +303,7 @@ fn check(case: &Case) {
             .clone()
             .plan_decode(request(TaskTarget::Into(buffers.target())), &options)
             .unwrap();
-        driver::drive(task, &Vec::<u8>::new(), &options, &Resources::default()).unwrap();
+        driver::drive(task, &Vec::<u8>::new(), &Resources::default()).unwrap();
     }
     assert_eq!(buffers.region(), case.expected);
 }

@@ -72,8 +72,6 @@ impl SyncBytesPartialDecoderTraits for CountingHandle {
     fn partial_decode_many(
         &self,
         decoded_regions: ByteRangeIterator,
-        _options: &CodecOptions,
-        _resources: &Resources,
     ) -> Result<Option<Vec<CowBytes<'_>>>, StorageError> {
         self.reads.fetch_add(1, Ordering::Relaxed);
         let Some(data) = self.data.as_ref() else {
@@ -188,12 +186,7 @@ fn decode_empty(
         },
         &CodecOptions::default(),
     )?;
-    match drive(
-        task,
-        handle,
-        &CodecOptions::default(),
-        &Resources::default(),
-    )? {
+    match drive(task, handle, &Resources::default())? {
         TaskValue::Array(bytes) => Ok(bytes),
         _ => panic!("expected an array"),
     }
