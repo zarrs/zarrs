@@ -149,6 +149,12 @@ pub fn blosc_nbytes(src: &[u8]) -> Option<usize> {
     (uncompressed_bytes > 0 && cbytes > 0 && blocksize > 0).then_some(uncompressed_bytes)
 }
 
+/// Return the block size of a `blosc` buffer validated with [`blosc_validate`].
+pub(super) fn blosc_blocksize(src: &[u8]) -> Option<std::num::NonZeroUsize> {
+    let (_uncompressed_bytes, _cbytes, blocksize) = blosc1_cbuffer_sizes(src);
+    std::num::NonZeroUsize::new(blocksize)
+}
+
 pub fn blosc_decompress_bytes(
     src: &[u8],
     destsize: usize,

@@ -19,7 +19,7 @@ use zarrs_codec::{
     ArrayCodecTraits, ArrayToArrayCodecGeometryIdentityTraits, ArrayToArrayCodecTraits,
     ArrayToBytesCodec, ArrayToBytesCodecTraits, BytesToBytesCodecTraits, CodecCreateError,
     CodecError, CodecMetadataOptions, CodecOptions, CodecSpecificOptions, CodecTraits,
-    RecommendedConcurrency, SourceStep, UnboundArrayToBytesCodecTraits,
+    RecommendedConcurrency, UnboundArrayToBytesCodecTraits,
 };
 use zarrs_storage::store::MemoryStore;
 
@@ -274,19 +274,7 @@ fn codec_chain_round_trip_impl(
         &Resources::default(),
     )
     .unwrap();
-    // When the innermost bytes-to-bytes codec is a range decoder (e.g. blosc), preparation
-    // caches its compressed buffer rather than the uncompressed bytes.
-    if matches!(
-        codec
-            .bytes_to_bytes_codecs()
-            .first()
-            .map(|c| c.source_step()),
-        Some(SourceStep::RangeDecode(_))
-    ) {
-        assert!(partial_decoder.size_held() > 0);
-    } else {
-        assert_eq!(partial_decoder.size_held(), decoded.size());
-    }
+    assert_eq!(partial_decoder.size_held(), decoded.size()); // the decompressed bytes are retained
     let decoded_partial_chunk = partial_decoder
         .partial_decode(
             decoded_region,

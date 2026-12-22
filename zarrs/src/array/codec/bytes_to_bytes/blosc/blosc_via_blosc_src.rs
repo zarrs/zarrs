@@ -167,6 +167,23 @@ pub fn blosc_nbytes(src: &[u8]) -> Option<usize> {
     (uncompressed_bytes > 0 && cbytes > 0 && blocksize > 0).then_some(uncompressed_bytes)
 }
 
+/// Return the block size of a `blosc` buffer validated with [`blosc_validate`].
+pub(super) fn blosc_blocksize(src: &[u8]) -> Option<std::num::NonZeroUsize> {
+    let mut uncompressed_bytes: usize = 0;
+    let mut cbytes: usize = 0;
+    let mut blocksize: usize = 0;
+    // SAFETY: the buffer was validated, so it is at least as long as the header that is read.
+    unsafe {
+        blosc_cbuffer_sizes(
+            src.as_ptr().cast::<c_void>(),
+            &raw mut uncompressed_bytes,
+            &raw mut cbytes,
+            &raw mut blocksize,
+        );
+    };
+    std::num::NonZeroUsize::new(blocksize)
+}
+
 /// Decompress a blosc buffer.
 ///
 /// # Errors

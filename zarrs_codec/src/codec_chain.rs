@@ -1773,17 +1773,25 @@ impl CodecChainBound {
                         // that it can still supply subchunk grids derived from the chunk shape.
                         let (inner_source, missing) = match reads.into_single()? {
                             None => (ByteSource::missing(), true),
-                            Some(raw) => (
-                                self.finish_b2b_fold(
+                            Some(raw) => {
+                                let mut source = self.finish_b2b_fold(
                                     raw,
                                     &bytes_representations,
                                     &steps,
                                     from_idx,
                                     &options,
                                     ctx.resources(),
-                                )?,
-                                false,
-                            ),
+                                )?;
+                                // A prepared decoder is reused, so decode once rather than for each request.
+                                if source.kind() == ByteSourceKind::RangeDecoded
+                                    && let Some(decoded) = source
+                                        .read_inline(&[ByteRange::FromStart(0, None)], false)?
+                                        .into_single()?
+                                {
+                                    source = ByteSource::memory(decoded);
+                                }
+                                (source, false)
+                            }
                         };
                         let prepare =
                             self.prepare_array_to_bytes(inner_source, &inner_shape, &options)?;

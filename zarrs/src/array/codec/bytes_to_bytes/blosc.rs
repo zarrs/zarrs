@@ -186,6 +186,7 @@ mod tests {
 
         let elements: Vec<u16> = (0..shape.num_elements_usize() as u16).collect();
         let bytes = crate::array::transmute_to_bytes_vec(elements);
+        let decoded_len = bytes.len();
 
         let codec_configuration: BloscCodecConfiguration =
             serde_json::from_str(JSON_VALID2).unwrap();
@@ -198,7 +199,6 @@ mod tests {
                 &ComputeResources::default(),
             )
             .unwrap();
-        let encoded_len = encoded.len();
         let decoded_region = ArraySubset::new_with_ranges(&[0..2, 1..2, 0..1]);
         let input_handle = Arc::new(encoded);
         let partial_decoder = crate::array::codec::test_helpers::b2b_partial_decoder(
@@ -211,7 +211,7 @@ mod tests {
             &Resources::default(),
         )
         .unwrap();
-        assert_eq!(partial_decoder.size_held(), encoded_len);
+        assert_eq!(partial_decoder.size_held(), decoded_len);
         let decoded = partial_decoder
             .partial_decode(
                 &decoded_region,
@@ -293,6 +293,51 @@ mod tests {
                 source.read_inline(&[byte_range], false),
                 Err(CodecError::InvalidByteRangeError(_))
             ));
+        }
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn codec_blosc_decode_ranges_across_blocks() {
+        let bytes = crate::array::transmute_to_bytes_vec((0..32768u32).collect::<Vec<_>>());
+        let codec_configuration: BloscCodecConfiguration = serde_json::from_str(
+            r#"{"cname": "lz4", "clevel": 5, "shuffle": "shuffle", "typesize": 4, "blocksize": 4096}"#,
+        )
+        .unwrap();
+        let codec = BloscCodec::new_with_configuration(&codec_configuration).unwrap();
+        let encoded = codec
+            .encode(
+                CowBytes::Borrowed(&bytes),
+                &CodecOptions::default(),
+                &ComputeResources::default(),
+            )
+            .unwrap();
+        let decoder = blosc_range_decoder::blosc_range_decoder();
+        let strided = |step: usize, len: usize| {
+            (0..bytes.len() - len)
+                .step_by(step)
+                .map(|start| start..start + len)
+                .collect::<Vec<_>>()
+        };
+        for ranges in [
+            // Many ranges per block, ranges that straddle blocks, and a few distant ranges
+            strided(256, 4),
+            strided(4092, 16),
+            strided(40000, 8),
+            // Unaligned
+            strided(1001, 3),
+            // Descending, with an empty range
+            strided(256, 4).into_iter().chain([8..8]).rev().collect(),
+        ] {
+            let byte_ranges: Vec<_> = ranges
+                .iter()
+                .map(|range| ByteRange::new(range.start as u64..range.end as u64))
+                .collect();
+            let decoded = decoder.decode_ranges(&encoded, &byte_ranges).unwrap();
+            assert_eq!(decoded.len(), ranges.len());
+            for (decoded, range) in std::iter::zip(decoded, ranges) {
+                assert_eq!(decoded, bytes[range]);
+            }
         }
     }
 
