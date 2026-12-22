@@ -342,27 +342,36 @@ fn finish_with_decoded_mask<'a>(
     })?;
     let inner_type = opt.data_type().clone();
     let shape_u64: &[u64] = bytemuck::must_cast_slice(shape);
-    let (req_mask, sparse_indices) = extract_mask_and_sparse_indices(
-        mask,
-        valid_count,
-        cached_block_prefix,
-        shape_u64,
-        request.indexer.as_indexer(),
-    )?;
+    let (req_mask, data_indexer) = if request.indexer.is_whole(shape) {
+        let data_indexer = (valid_count > 0)
+            .then(|| PlanIndexer::Subset(ArraySubset::new_with_shape(vec![valid_count as u64])));
+        (mask.to_vec(), data_indexer)
+    } else {
+        let (req_mask, sparse_indices) = extract_mask_and_sparse_indices(
+            mask,
+            valid_count,
+            cached_block_prefix,
+            shape_u64,
+            request.indexer.as_indexer(),
+        )?;
+        let data_indexer =
+            (!sparse_indices.is_empty()).then(|| build_sparse_indexer(sparse_indices));
+        (req_mask, data_indexer)
+    };
 
-    if sparse_indices.is_empty() {
+    let Some(data_indexer) = data_indexer else {
         let null_data = OptionalCodecBound::create_null_dense_data(req_mask.len(), &inner_type)?;
         // SAFETY: `req_mask` bytes were copied from a validated `ArrayBytesMask` or zero-filled.
         let req_mask = unsafe { ArrayBytesMask::new_unchecked(req_mask) };
         let result = null_data.with_optional_mask(req_mask);
         return place_decoded(result, request.target);
-    }
+    };
 
     let data = data.ok_or_else(|| {
         CodecError::Other("optional codec has valid elements but no data source".to_string())
     })?;
     let data_request = DecodeRequest {
-        indexer: build_sparse_indexer(sparse_indices),
+        indexer: data_indexer,
         target: TaskTarget::Value,
     };
     let inner_task = match data {
