@@ -775,6 +775,8 @@ impl ShardEncodePlan {
     }
 
     /// Complete a `FullOnly` or `ReturnBytes` rewrite from an optional complete shard buffer.
+    ///
+    /// `cached_index` is the index of `raw_shard` if it is already decoded, and is unused without a `raw_shard`.
     fn finish_full_rewrite<'a>(
         self,
         raw_shard: Option<CowBytes<'a>>,
@@ -848,26 +850,23 @@ impl ShardEncodePlan {
         indexer: PlanIndexer<'a>,
         bytes: ArrayBytes<'a>,
     ) -> Result<Task<'a>, CodecError> {
-        let Some(cached_index) = cached_index else {
-            return Ok(self.read_and_rewrite(source, None, indexer, bytes));
+        let needs_read = match &cached_index {
+            None => true,
+            Some(None) => false,
+            Some(Some(index)) => cached_full_rewrite_needs_read(
+                &self.chunk_grid,
+                index,
+                self.region(None)?,
+                indexer.as_indexer(),
+            )?,
         };
-        let Some(idx) = cached_index else {
-            return Ok(Task::compute(move |ctx| {
-                let empty_index = vec![u64::MAX; self.index_len];
-                self.finish_full_rewrite(None, Some(empty_index), indexer, bytes, ctx)
-            }));
-        };
-        if !cached_full_rewrite_needs_read(
-            &self.chunk_grid,
-            &idx,
-            self.region(None)?,
-            indexer.as_indexer(),
-        )? {
-            return Ok(Task::compute(move |ctx| {
-                self.finish_full_rewrite(None, Some(idx), indexer, bytes, ctx)
-            }));
+        if needs_read {
+            Ok(self.read_and_rewrite(source, cached_index.flatten(), indexer, bytes))
+        } else {
+            Ok(Task::compute(move |ctx| {
+                self.finish_full_rewrite(None, None, indexer, bytes, ctx)
+            }))
         }
-        Ok(self.read_and_rewrite(source, Some(idx), indexer, bytes))
     }
 }
 
@@ -948,8 +947,7 @@ impl ShardingCodecBound {
                         .mode
                         .erased(|| TaskValue::EncodeState(plan.make_state(None, None))));
                 }
-                let empty_index = vec![u64::MAX; plan.index_len];
-                plan.finish_full_rewrite(None, Some(empty_index), indexer, bytes, ctx)
+                plan.finish_full_rewrite(None, None, indexer, bytes, ctx)
             }));
         }
 
