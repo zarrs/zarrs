@@ -2182,10 +2182,15 @@ impl ArrayToBytesCodecTraits for CodecChainBound {
         }
 
         let options = *options;
-        Ok(Task::compute(move |ctx| {
+        // If the fill value is not preserved, stored elements that encode to the encoded fill value do
+        // not decode to the fill value, so writing the fill value must not omit an existing chunk.
+        let fill_not_preserved = outer_is_fill && !a2a_preserves_fill_value(&self.array_to_array);
+        let omit_if_missing =
+            (fill_not_preserved && mode.omit_empty(&options)).then(|| source.clone());
+        let encode = move |ctx: &ComputeCtx| {
             let encoded_bytes =
                 Self::encode_pre_steps(bytes, pre_steps, &options, ctx.resources())?;
-            let inner_options = if !outer_is_fill
+            let inner_options = if (!outer_is_fill || fill_not_preserved)
                 && mode.omit_empty(&options)
                 && self
                     .array_to_bytes
@@ -2210,7 +2215,14 @@ impl ArrayToBytesCodecTraits for CodecChainBound {
                     &inner_options,
                 )?
                 .into_outcome())
-        }))
+        };
+        Ok(match omit_if_missing {
+            Some(source) => Task::exists(source, move |reads, ctx| match reads {
+                Reads::Missing => Ok(Outcome::done()),
+                Reads::Present { .. } => encode(ctx),
+            }),
+            None => Task::compute(encode),
+        })
     }
 
     fn supports_partial_decode(&self) -> bool {

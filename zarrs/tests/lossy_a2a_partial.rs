@@ -196,6 +196,19 @@ mod sharded {
     }
 
     #[test]
+    fn partial_encode_of_the_fill_value_retains_untouched_elements() {
+        for nested in [false, true] {
+            let array = array(nested);
+            array
+                .store_chunk(&[0], vec![0.1f32; 8], &Resources::default())
+                .unwrap();
+            assert_eq!(retrieve(&array), [0.0; 8], "nested={nested}");
+            partial_encode(&array, 0, &[0.5; 2]);
+            assert_eq!(&retrieve(&array)[2..], [0.0; 6], "nested={nested}");
+        }
+    }
+
+    #[test]
     fn partial_encode_of_the_fill_value_leaves_a_missing_chunk_absent() {
         for nested in [false, true] {
             let array = array(nested);
