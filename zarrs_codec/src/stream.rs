@@ -5,6 +5,7 @@ use bytes::Bytes;
 use crate::CowBytes;
 
 /// A zero-copy encoded byte payload.
+#[non_exhaustive]
 #[derive(Clone, Debug)]
 pub enum BytePayload<'a> {
     /// A single contiguous buffer.
