@@ -91,20 +91,6 @@ fn read_in_memory<'a>(
                 }
             }
         }
-        ReadIntent::SizeOnly => {
-            if !src.is_external() {
-                src.read_inline(&[], true)
-            } else {
-                *external_reads += 1;
-                match object {
-                    None => Ok(Reads::Missing),
-                    Some(data) => Ok(Reads::present_with_size(
-                        SmallVec::new(),
-                        Some(src.resolve_total_size(data.len() as u64)?),
-                    )),
-                }
-            }
-        }
         ReadIntent::Ranges(ranges) | ReadIntent::RangesWithSize(ranges) => {
             let need_size = matches!(intent, ReadIntent::RangesWithSize(_));
             if !src.is_external() {
@@ -160,7 +146,6 @@ fn drive_in_memory<'a>(
                         Some(src),
                         intent @ (ReadIntent::Ranges(_)
                         | ReadIntent::RangesWithSize(_)
-                        | ReadIntent::SizeOnly
                         | ReadIntent::Exists),
                     ) => {
                         assert_eq!(step.needs_external_io(), src.is_external());
@@ -168,10 +153,7 @@ fn drive_in_memory<'a>(
                     }
                     (
                         None,
-                        ReadIntent::Ranges(_)
-                        | ReadIntent::RangesWithSize(_)
-                        | ReadIntent::SizeOnly
-                        | ReadIntent::Exists,
+                        ReadIntent::Ranges(_) | ReadIntent::RangesWithSize(_) | ReadIntent::Exists,
                     ) => {
                         return Err(CodecError::Other(
                             "deferred range step missing byte source".to_string(),

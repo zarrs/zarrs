@@ -65,15 +65,6 @@ fn prepare_read_intent<'a, 's>(
                 size_source: None,
             })
         }
-        (Some(source), ReadIntent::SizeOnly) => {
-            if !source.is_external() {
-                return Ok(PreparedFetch::Immediate(source.read_inline(&[], true)?));
-            }
-            Ok(PreparedFetch::External {
-                fetch: ExternalFetch::SizeOnly(source),
-                size_source: None,
-            })
-        }
         (Some(source), ReadIntent::Ranges(ranges) | ReadIntent::RangesWithSize(ranges)) => {
             let need_size = matches!(intent, ReadIntent::RangesWithSize(_));
             if !source.is_external() {
@@ -99,15 +90,9 @@ fn prepare_read_intent<'a, 's>(
             };
             Ok(PreparedFetch::External { fetch, size_source })
         }
-        (
-            None,
-            ReadIntent::Ranges(_)
-            | ReadIntent::RangesWithSize(_)
-            | ReadIntent::SizeOnly
-            | ReadIntent::Exists,
-        ) => Err(CodecError::Other(
-            "deferred range step has no byte source".to_string(),
-        )),
+        (None, ReadIntent::Ranges(_) | ReadIntent::RangesWithSize(_) | ReadIntent::Exists) => Err(
+            CodecError::Other("deferred range step has no byte source".to_string()),
+        ),
         (_, _) => Err(CodecError::Other("unsupported read intent".to_string())),
     }
 }
@@ -2057,8 +2042,8 @@ mod tests {
         drive(task, &no_meta, &resources).unwrap();
         assert_eq!(no_meta.size_calls.load(Ordering::Relaxed), 1);
 
-        // 3. SizeOnly on present and missing objects.
-        let task = Task::size(ByteSource::external(), |reads, _| {
+        // 3. Size queries without ranges on present and missing objects.
+        let task = Task::read_with_size(ByteSource::external(), Vec::new(), |reads, _| {
             let Reads::Present { slices, total_size } = reads else {
                 panic!("expected present");
             };
@@ -2069,7 +2054,7 @@ mod tests {
         drive(task, &handle, &resources).unwrap();
 
         let missing_handle = (store.clone(), StoreKey::new("missing").unwrap());
-        let task = Task::size(ByteSource::external(), |reads, _| {
+        let task = Task::read_with_size(ByteSource::external(), Vec::new(), |reads, _| {
             assert!(matches!(reads, Reads::Missing));
             Ok(Outcome::done())
         });

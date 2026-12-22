@@ -50,9 +50,9 @@ pub enum ReadIntent {
     Ranges(SmallVec<[ByteRange; 1]>),
     /// Fetch these byte ranges and report the source window's total byte length in
     /// [`Reads::Present::total_size`].
+    ///
+    /// Without ranges, this queries only whether the source exists and its total byte length.
     RangesWithSize(SmallVec<[ByteRange; 1]>),
-    /// Query only whether the source exists and its total byte length.
-    SizeOnly,
     /// Query only whether the source exists.
     ///
     /// Drivers supply [`Reads::Missing`], or [`Reads::Present`] with no slices and no total size.
@@ -65,7 +65,7 @@ pub enum Reads<'a> {
     /// Stored value does not exist, or the step had [`ReadIntent::None`].
     Missing,
     /// Stored value exists; `slices` is 1-to-1 with the requested [`ByteRange`]s (empty for
-    /// [`ReadIntent::SizeOnly`] and [`ReadIntent::Exists`]).
+    /// [`ReadIntent::Exists`]).
     Present {
         /// The fetched and validated byte slices.
         slices: SmallVec<[CowBytes<'a>; 1]>,
@@ -508,10 +508,9 @@ impl<'a> DeferredStep<'a> {
     pub fn needs_external_io(&self) -> bool {
         match &self.intent {
             ReadIntent::None => false,
-            ReadIntent::Ranges(_)
-            | ReadIntent::RangesWithSize(_)
-            | ReadIntent::SizeOnly
-            | ReadIntent::Exists => self.source.as_ref().is_some_and(ByteSource::is_external),
+            ReadIntent::Ranges(_) | ReadIntent::RangesWithSize(_) | ReadIntent::Exists => {
+                self.source.as_ref().is_some_and(ByteSource::is_external)
+            }
         }
     }
 
@@ -594,18 +593,9 @@ impl<'a> Task<'a> {
         )
     }
 
-    /// Construct a task that queries only whether `source` exists and its total logical byte
-    /// length, then runs `compute`.
-    pub fn size(
-        source: ByteSource<'a>,
-        compute: impl FnOnce(Reads<'a>, &ComputeCtx) -> Result<Outcome<'a>, CodecError> + MaybeSend + 'a,
-    ) -> Self {
-        Self::deferred(Some(source), ReadIntent::SizeOnly, compute)
-    }
-
     /// Construct a task that queries only whether `source` exists, then runs `compute`.
     ///
-    /// Prefer this over [`size`](Self::size) when the length is not needed, since not every
+    /// Prefer this over [`read_with_size`](Self::read_with_size) without ranges when the length is not needed, since not every
     /// storage handle can report it.
     pub fn exists(
         source: ByteSource<'a>,
