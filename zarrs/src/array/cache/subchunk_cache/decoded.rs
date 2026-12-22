@@ -33,8 +33,8 @@ use crate::array::{
     CodecOptions, DataType, FillValue, Indexer, Resources,
 };
 use zarrs_codec::{
-    ArrayBytesTarget, CodecError, RecommendedConcurrency, copy_fill_value_into,
-    decode_into_array_bytes_target,
+    ArrayBytesMask, ArrayBytesOffsets, ArrayBytesOffsetsSlice, ArrayBytesTarget, CodecError,
+    CowBytes, RecommendedConcurrency, copy_fill_value_into, decode_into_array_bytes_target,
 };
 use zarrs_storage::{MaybeSend, MaybeSync, StorageError};
 
@@ -88,6 +88,47 @@ trait AsyncOpenedPartialDecoder:
 impl<T> AsyncOpenedPartialDecoder for T where
     T: Future<Output = Result<Arc<dyn AsyncArrayPartialDecoderTraits>, ArrayError>> + MaybeSend
 {
+}
+
+/// Convert `bytes` to hold buffers of exactly their own size.
+///
+/// Decoded bytes can be slices of a larger buffer, such as an encoded shard, which a cached subchunk would keep alive.
+/// Element bytes and masks are copied only if they are shared, or reallocated if they are larger than their contents.
+/// Offsets are always copied.
+fn into_unshared(bytes: ArrayBytes<'static>) -> ArrayBytes<'static> {
+    fn unshared(bytes: CowBytes<'static>) -> CowBytes<'static> {
+        let mut bytes = bytes.into_vec();
+        bytes.shrink_to_fit();
+        bytes.into()
+    }
+
+    match bytes {
+        ArrayBytes::Fixed(bytes) => ArrayBytes::Fixed(unshared(bytes)),
+        ArrayBytes::Variable(bytes) => {
+            let (bytes, offsets) = bytes.into_parts();
+            // SAFETY: the offsets are copied from valid offsets.
+            let offsets = unsafe {
+                match offsets.as_slice() {
+                    ArrayBytesOffsetsSlice::U32(offsets) => {
+                        ArrayBytesOffsets::new_unchecked(offsets.to_vec())
+                    }
+                    ArrayBytesOffsetsSlice::U64(offsets) => {
+                        ArrayBytesOffsets::new_unchecked(offsets.to_vec())
+                    }
+                }
+            };
+            // SAFETY: the bytes have the same length, so the last offset remains within them.
+            unsafe { ArrayBytes::new_vlen_unchecked(unshared(bytes), offsets) }
+        }
+        ArrayBytes::Optional(bytes) => {
+            let (data, mask) = bytes.into_parts();
+            // SAFETY: the bytes are those of a valid mask.
+            let mask = unsafe { ArrayBytesMask::new_unchecked(unshared(mask.into_bytes())) };
+            into_unshared(*data).with_optional_mask(mask)
+        }
+        // `ArrayBytes` is non-exhaustive.
+        bytes => bytes,
+    }
 }
 
 /// The decoded subchunks of a chunk, located in the global subchunk grid of an array.
@@ -180,12 +221,17 @@ impl<'a> ChunkSubchunks<'a> {
 
     /// Return the cached value of a decoded subchunk, which is [`None`] if it is entirely the fill value.
     fn value(&self, bytes: ArrayBytes<'static>) -> ChunkCacheTypeDecoded {
-        (!bytes.is_fill_value(self.fill_value)).then(|| Arc::new(bytes))
+        (!bytes.is_fill_value(self.fill_value)).then(|| Arc::new(into_unshared(bytes)))
     }
 
     /// Return the cached value of an already-shared decoded subchunk, or [`None`] if it is entirely the fill value.
-    fn value_arc(&self, bytes: Arc<ArrayBytes<'static>>) -> ChunkCacheTypeDecoded {
-        (!bytes.is_fill_value(self.fill_value)).then_some(bytes)
+    fn value_arc(&self, mut bytes: Arc<ArrayBytes<'static>>) -> ChunkCacheTypeDecoded {
+        if bytes.is_fill_value(self.fill_value) {
+            return None;
+        }
+        let value = Arc::make_mut(&mut bytes);
+        *value = into_unshared(std::mem::replace(value, ArrayBytes::Fixed(CowBytes::new())));
+        Some(bytes)
     }
 
     /// Return `num_elements` elements of the fill value.
@@ -1024,5 +1070,49 @@ where
                     .await
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn into_unshared_retains_no_part_of_a_larger_buffer() {
+        fn assert_outside(encoded: &CowBytes<'_>, bytes: &[u8]) {
+            assert!(!encoded.as_ptr_range().contains(&bytes.as_ptr()));
+        }
+
+        // Offsets aligned for `u64`, a mask, and data
+        let mut elements = vec![0u64, 1, 3];
+        elements.extend([u64::from_ne_bytes([1, 0, b'a', b'b', b'c', 0, 0, 0]); 1]);
+        let encoded: CowBytes<'static> = bytes::Bytes::from_owner(
+            elements
+                .iter()
+                .flat_map(|element| element.to_ne_bytes())
+                .collect::<Vec<u8>>(),
+        )
+        .into();
+        let vlen = ArrayBytes::new_vlen(
+            encoded.slice(26..29),
+            ArrayBytesOffsets::from_ne_bytes::<u64>(encoded.slice(0..24)).unwrap(),
+        )
+        .unwrap();
+        let expected = vlen.with_optional_mask(ArrayBytesMask::new(encoded.slice(24..26)).unwrap());
+
+        let unshared = into_unshared(expected.clone());
+        assert_eq!(unshared, expected);
+        let ArrayBytes::Optional(optional) = unshared else {
+            panic!("expected optional bytes");
+        };
+        assert_outside(&encoded, optional.mask());
+        let ArrayBytes::Variable(variable) = optional.data() else {
+            panic!("expected variable length bytes");
+        };
+        assert_outside(&encoded, variable.bytes());
+        assert_outside(&encoded, variable.offsets().as_ne_bytes());
+
+        let fixed = into_unshared(ArrayBytes::Fixed(encoded.slice(8..16)));
+        assert_outside(&encoded, &fixed.into_fixed().unwrap());
     }
 }
