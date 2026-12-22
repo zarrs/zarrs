@@ -355,38 +355,41 @@ impl BytesCodecBound {
         if total_len != view_len {
             return Err(InvalidBytesLengthError::new(total_len, view_len).into());
         }
-        let mut slice_idx = 0usize;
-        let mut slice_offset = 0usize;
-        // SAFETY: `total_len == expected_len == view_len == view.num_elements() * data_type_size`
-        // was just verified, and every byte of every region is initialized from `slices` before
-        // reading or returning `Ok`.
+        let mut slices = slices.iter();
+        self.fill_view_from_slices(view, || {
+            Ok(slices
+                .next()
+                .ok_or("decoded byte slices exhausted before filling output view")?
+                .as_ref())
+        })
+    }
+
+    /// Fill `view` region-by-region with the concatenated slices yielded by `next`, decoding each region in place when needed.
+    fn fill_view_from_slices<'s>(
+        &self,
+        view: &mut ArrayBytesFixedDisjointView<'_>,
+        mut next: impl FnMut() -> Result<&'s [u8], CodecError>,
+    ) -> Result<(), CodecError> {
+        let mut current: &[u8] = &[];
+        let mut offset = 0usize;
+        // SAFETY: `Ok` is only returned after every byte of every region `dst` has been
+        // initialized by `write_copy_of_slice`; an error from `next` is returned before any
+        // uninitialized bytes are read.
         unsafe {
             view.for_each_region_mut(|dst| -> Result<(), CodecError> {
                 let mut written = 0usize;
                 while written < dst.len() {
-                    let src = loop {
-                        let slice = slices
-                            .get(slice_idx)
-                            .ok_or_else(|| {
-                                CodecError::Other(
-                                    "decoded byte slices exhausted before filling output view"
-                                        .to_string(),
-                                )
-                            })?
-                            .as_ref();
-                        if slice_offset < slice.len() {
-                            break slice;
-                        }
-                        slice_idx += 1;
-                        slice_offset = 0;
-                    };
-                    let take = (src.len() - slice_offset).min(dst.len() - written);
+                    while offset == current.len() {
+                        current = next()?;
+                        offset = 0;
+                    }
+                    let take = (current.len() - offset).min(dst.len() - written);
                     crate::write_copy_of_slice(
                         &mut dst[written..written + take],
-                        &src[slice_offset..slice_offset + take],
+                        &current[offset..offset + take],
                     );
                     written += take;
-                    slice_offset += take;
+                    offset += take;
                 }
                 if self.mode == DecodeMode::InPlace {
                     // SAFETY: every byte in `dst` was just initialized above.
@@ -412,41 +415,13 @@ impl BytesCodecBound {
                 InvalidBytesLengthError::new(self.data_type_size, view.data_type_size()).into(),
             );
         }
-        let mut current: &[u8] = &[];
-        let mut offset = 0usize;
-        // SAFETY: `for_each_region_mut` only returns `Ok` after every byte of every region `dst`
-        // has been initialized by `write_copy_of_slice`; running out of `ranges` or hitting an
-        // out-of-bounds range returns `Err` immediately before any uninitialized bytes are read.
-        unsafe {
-            view.for_each_region_mut(|dst| -> Result<(), CodecError> {
-                let mut written = 0usize;
-                while written < dst.len() {
-                    while offset == current.len() {
-                        let range = ranges.next().ok_or_else(|| {
-                            CodecError::Other(
-                                "bounding range extraction ran out of byte ranges".to_string(),
-                            )
-                        })?;
-                        current = Self::slice_relative_range(raw, min_start, range)
-                            .ok_or("bounding range out of bounds")?;
-                        offset = 0;
-                    }
-                    let take = (current.len() - offset).min(dst.len() - written);
-                    crate::write_copy_of_slice(
-                        &mut dst[written..written + take],
-                        &current[offset..offset + take],
-                    );
-                    written += take;
-                    offset += take;
-                }
-                if self.mode == DecodeMode::InPlace {
-                    // SAFETY: every byte in `dst` was just initialized above.
-                    let init = crate::slice_assume_init_mut(dst);
-                    self.decode_in_place(init)?;
-                }
-                Ok(())
-            })
-        }
+        self.fill_view_from_slices(view, || {
+            let range = ranges
+                .next()
+                .ok_or("bounding range extraction ran out of byte ranges")?;
+            Ok(Self::slice_relative_range(raw, min_start, range)
+                .ok_or("bounding range out of bounds")?)
+        })
     }
 
     /// Decode concatenated `bytes` either directly into `target` or as a `TaskValue::Array`.
