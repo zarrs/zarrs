@@ -89,5 +89,67 @@ fn array_blosc_read_all(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, array_blosc_write_all, array_blosc_read_all);
+/// Partial reads of one 1024 x 2048 `float32` chunk, of which each row spans less than one Blosc block.
+fn array_blosc_partial_read(c: &mut Criterion) {
+    use zarrs::array::{ArraySubset, CodecOptions};
+
+    let mut group = c.benchmark_group("array_blosc_partial_read");
+    let shape = vec![1024u64, 2048];
+    let array = zarrs::array::ArrayBuilder::new(
+        shape.clone(),
+        shape.clone(),
+        zarrs::array::data_type::float32(),
+        0.0f32,
+    )
+    .bytes_to_bytes_codecs(vec![Arc::new(
+        BloscCodec::new(
+            BloscCompressor::Zstd,
+            BloscCompressionLevel::try_from(5).unwrap(),
+            None,
+            BloscShuffleMode::Shuffle,
+            Some(4),
+        )
+        .unwrap(),
+    )])
+    .build(Arc::new(zarrs::storage::store::MemoryStore::new()), "/")
+    .unwrap();
+    let data: Vec<f32> = (0..1024 * 2048).map(|i| (i / 7) as f32).collect();
+    array
+        .store_chunk(&[0, 0], data, &zarrs::array::Resources::default())
+        .unwrap();
+    let resources = zarrs::array::Resources::default();
+    let decoder = array.partial_decoder(&[0, 0], &resources).unwrap();
+    for (region, subset) in [
+        ("element", ArraySubset::new_with_ranges(&[512..513, 7..8])),
+        ("column", ArraySubset::new_with_ranges(&[0..1024, 7..8])),
+        (
+            "square",
+            ArraySubset::new_with_ranges(&[400..500, 400..500]),
+        ),
+    ] {
+        group.bench_function(BenchmarkId::new("one_shot", region), |b| {
+            b.iter(|| {
+                let _: zarrs::array::ArrayBytes = array
+                    .retrieve_partial_chunk(&[0, 0], &subset, &resources)
+                    .unwrap();
+            });
+        });
+        group.bench_function(BenchmarkId::new("partial_decoder", region), |b| {
+            b.iter(|| {
+                decoder
+                    .partial_decode(&subset, &CodecOptions::default(), &resources)
+                    .unwrap()
+                    .into_owned()
+            });
+        });
+    }
+    group.finish();
+}
+
+criterion_group!(
+    benches,
+    array_blosc_write_all,
+    array_blosc_read_all,
+    array_blosc_partial_read
+);
 criterion_main!(benches);
