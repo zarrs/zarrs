@@ -62,8 +62,9 @@ pub trait ArrayMutOps: ArrayOps {
 
     /// Set the dimension names.
     ///
-    /// Zarr V2 metadata has no dimension names field, so for a Zarr V2 array these are only
-    /// written on store if the metadata options convert the metadata to Zarr V3.
+    /// Zarr V2 metadata has no dimension names, so names set on a Zarr V2 array are not persisted.
+    /// They are only useful when migrating the array to Zarr V3 (with [`Array::to_v3`] or [`MetadataConvertVersion::V3`](crate::config::MetadataConvertVersion::V3)).
+    /// See [`ArrayOps::dimension_names`] for conventions that store Zarr V2 dimension names in attributes.
     ///
     /// # Errors
     /// Returns an [`ArrayCreateError`](super::ArrayCreateError) if `dimension_names` is `Some` and
