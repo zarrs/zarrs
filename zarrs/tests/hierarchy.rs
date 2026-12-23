@@ -780,7 +780,7 @@ mod consolidated_open {
         use zarrs_storage::byte_range::{ByteRange, ByteRangeIterator};
         use zarrs_storage::{
             MaybeBytes, StorageError, StoreKeys, StoreKeysPrefixes, StorePrefix,
-            SyncListableStorageTraits, SyncMaybeBytesIterator, SyncReadableStorageTraits,
+            SyncListableStorageTraits, SyncMaybePartialValues, SyncReadableStorageTraits,
         };
 
         struct CountingStore {
@@ -816,7 +816,7 @@ mod consolidated_open {
                 &'a self,
                 key: &StoreKey,
                 byte_ranges: ByteRangeIterator<'a>,
-            ) -> Result<SyncMaybeBytesIterator<'a>, StorageError> {
+            ) -> Result<SyncMaybePartialValues<'a>, StorageError> {
                 self.gets.lock().unwrap().push(key.as_str().to_string());
                 self.inner.get_partial_many(key, byte_ranges)
             }

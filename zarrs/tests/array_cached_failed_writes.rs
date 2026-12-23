@@ -9,7 +9,7 @@ use zarrs::array::{ArrayBuilder, ArrayCached, Resources, data_type};
 use zarrs::storage::byte_range::ByteRangeIterator;
 use zarrs::storage::store::MemoryStore;
 use zarrs::storage::{
-    CowBytes, OffsetBytesIterator, StorageError, StoreKey, StorePrefix, SyncMaybeBytesIterator,
+    CowBytes, OffsetBytesIterator, StorageError, StoreKey, StorePrefix, SyncMaybePartialValues,
     SyncReadableStorageTraits, SyncWritableStorageTraits,
 };
 
@@ -41,7 +41,7 @@ impl SyncReadableStorageTraits for FailingStore {
         &'a self,
         key: &StoreKey,
         byte_ranges: ByteRangeIterator<'a>,
-    ) -> Result<SyncMaybeBytesIterator<'a>, StorageError> {
+    ) -> Result<SyncMaybePartialValues<'a>, StorageError> {
         self.store.get_partial_many(key, byte_ranges)
     }
 

@@ -22,9 +22,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - They are implemented for unsized types, matching `Send` and `Sync`
 - **Breaking**: Async storage traits are `?Send` only on single-threaded wasm targets, rather than on every `wasm32` target
   - Implement them with `#[maybe_send_sync::async_trait]`, from a direct `maybe_send_sync` dependency with the `async_trait` feature
-  - `AsyncMaybeBytesIterator` is a `LocalBoxStream` where `MaybeSend` does not require `Send`, so stores whose streams are not `Send` are supported there
+  - `AsyncBytesIterator` is a `LocalBoxStream` where `MaybeSend` does not require `Send`, so stores whose streams are not `Send` are supported there
 - **Breaking**: Prefix synchronous storage traits and type aliases with `Sync` to match their `Async`-prefixed counterparts
-  - Rename `{Readable,Writable,Listable,ReadableWritable,ReadableListable,ReadableWritableListable}Storage[Traits]` to `Sync*`, and `MaybeBytesIterator` to `SyncMaybeBytesIterator`
+  - Rename `{Readable,Writable,Listable,ReadableWritable,ReadableListable,ReadableWritableListable}Storage[Traits]` to `Sync*`
+- **Breaking**: `{Sync,Async}ReadableStorageTraits::get_partial_many` returns `PartialValues`, which can hold the size of the whole value if the store learns it from the read, so that callers need not request it separately
+  - Replace `[Async]MaybeBytesIterator` with `{Sync,Async}MaybePartialValues`, and make `{Sync,Async}BytesIterator` public
+  - Stores return `PartialValues::new(values)`, with `with_size` if the size is known without an extra request
+  - `MemoryStore` reports the size, and the storage adapters pass on the size reported by the store they wrap
 - **Breaking**: Unify `MemoryStore` and `AsyncMemoryStore`: `MemoryStore` now implements `Async{Readable,Writable,Listable}StorageTraits` behind the `async` feature, and `AsyncMemoryStore` is removed
 - **Breaking**: `{Sync,Async}WritableStorageTraits::{set,set_partial}` and `OffsetBytesIterator` take `CowBytes` instead of `Bytes`, so stores can write borrowed data
   - Add the `cowbytes` dependency, re-exported as `zarrs_storage::CowBytes`

@@ -8,12 +8,12 @@ use std::time::Duration;
 use zarrs::storage::byte_range::ByteRangeIterator;
 #[cfg(feature = "async")]
 use zarrs::storage::{
-    AsyncListableStorageTraits, AsyncMaybeBytesIterator, AsyncReadableStorageTraits,
+    AsyncListableStorageTraits, AsyncMaybePartialValues, AsyncReadableStorageTraits,
     AsyncWritableStorageTraits,
 };
 use zarrs::storage::{
     MaybeBytes, OffsetBytesIterator, StorageError, StoreKey, StoreKeys, StoreKeysPrefixes,
-    StorePrefix, SyncListableStorageTraits, SyncMaybeBytesIterator, SyncReadableStorageTraits,
+    StorePrefix, SyncListableStorageTraits, SyncMaybePartialValues, SyncReadableStorageTraits,
     SyncWritableStorageTraits,
 };
 use zarrs_storage::CowBytes;
@@ -107,7 +107,7 @@ impl<TStorage: ?Sized + SyncReadableStorageTraits> SyncReadableStorageTraits
         &'a self,
         key: &StoreKey,
         byte_ranges: ByteRangeIterator<'a>,
-    ) -> Result<SyncMaybeBytesIterator<'a>, StorageError> {
+    ) -> Result<SyncMaybePartialValues<'a>, StorageError> {
         let _guard = self.wait_sync();
         self.storage.get_partial_many(key, byte_ranges)
     }
@@ -191,7 +191,7 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits> AsyncReadableStorageTraits
         &'a self,
         key: &StoreKey,
         byte_ranges: ByteRangeIterator<'a>,
-    ) -> Result<AsyncMaybeBytesIterator<'a>, StorageError> {
+    ) -> Result<AsyncMaybePartialValues<'a>, StorageError> {
         let _guard = self.wait_async().await;
         self.storage.get_partial_many(key, byte_ranges).await
     }

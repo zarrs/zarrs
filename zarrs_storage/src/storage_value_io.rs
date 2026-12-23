@@ -111,7 +111,7 @@ mod tests {
             &'a self,
             _key: &StoreKey,
             _byte_ranges: crate::byte_range::ByteRangeIterator<'a>,
-        ) -> Result<crate::SyncMaybeBytesIterator<'a>, crate::StorageError> {
+        ) -> Result<crate::SyncMaybePartialValues<'a>, crate::StorageError> {
             unimplemented!()
         }
 

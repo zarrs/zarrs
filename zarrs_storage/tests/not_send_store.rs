@@ -19,9 +19,9 @@ maybe_send_sync::cfg_not_send! {
     use zarrs_storage::storage_adapter::performance_metrics::PerformanceMetricsStorageAdapter;
     use zarrs_storage::storage_adapter::usage_log::UsageLogStorageAdapter;
     use zarrs_storage::{
-        async_store_set_partial_many, AsyncMaybeBytesIterator, AsyncReadableStorageTraits,
+        async_store_set_partial_many, AsyncMaybePartialValues, AsyncReadableStorageTraits,
         AsyncReadableWritableStorageTraits, AsyncWritableStorageTraits, CowBytes, OffsetBytesIterator,
-        StorageError, StorageHandle, StoreKey, StorePrefix,
+        PartialValues, StorageError, StorageHandle, StoreKey, StorePrefix,
     };
 
     /// A store holding its values behind an [`Rc`], so neither it nor its futures and streams are `Send`.
@@ -34,10 +34,11 @@ maybe_send_sync::cfg_not_send! {
             &'a self,
             key: &StoreKey,
             byte_ranges: ByteRangeIterator<'a>,
-        ) -> Result<AsyncMaybeBytesIterator<'a>, StorageError> {
+        ) -> Result<AsyncMaybePartialValues<'a>, StorageError> {
             let Some(value) = self.0.borrow().get(key).cloned() else {
                 return Ok(None);
             };
+            let size = value.len() as u64;
             let value = Rc::new(value);
             let values = stream::iter(byte_ranges).map(move |byte_range| {
                 let range = byte_range
@@ -45,7 +46,7 @@ maybe_send_sync::cfg_not_send! {
                     .ok_or_else(|| StorageError::Other("invalid byte range".to_string()))?;
                 Ok(value.slice(range))
             });
-            Ok(Some(values.boxed_local()))
+            Ok(Some(PartialValues::new(values.boxed_local()).with_size(Some(size))))
         }
 
         async fn size_key(&self, key: &StoreKey) -> Result<Option<u64>, StorageError> {
@@ -116,6 +117,7 @@ maybe_send_sync::cfg_not_send! {
             .await
             .unwrap()
             .unwrap()
+            .values
             .map(Result::unwrap)
             .collect::<Vec<_>>()
             .await;

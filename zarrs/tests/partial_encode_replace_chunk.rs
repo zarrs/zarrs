@@ -16,7 +16,7 @@ use zarrs::storage::byte_range::ByteRangeIterator;
 use zarrs::storage::storage_adapter::performance_metrics::PerformanceMetricsStorageAdapter;
 use zarrs::storage::store::MemoryStore;
 use zarrs::storage::{
-    CowBytes, OffsetBytesIterator, StorageError, StoreKey, StorePrefix, SyncMaybeBytesIterator,
+    CowBytes, OffsetBytesIterator, StorageError, StoreKey, StorePrefix, SyncMaybePartialValues,
     SyncReadableStorageTraits, SyncWritableStorageTraits,
 };
 use zarrs_codec::{ArrayToBytesCodecTraits, CodecOptions, CodecSpecificOptions};
@@ -213,7 +213,7 @@ impl<T: SyncReadableStorageTraits> SyncReadableStorageTraits for FailingWritesSt
         &'a self,
         key: &StoreKey,
         byte_ranges: ByteRangeIterator<'a>,
-    ) -> Result<SyncMaybeBytesIterator<'a>, StorageError> {
+    ) -> Result<SyncMaybePartialValues<'a>, StorageError> {
         self.storage.get_partial_many(key, byte_ranges)
     }
 

@@ -60,8 +60,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use zarrs_storage::byte_range::ByteRangeIterator;
 use zarrs_storage::storage_adapter::usage_log::UsageLogStorageAdapter;
 use zarrs_storage::{
-    AsyncMaybeBytesIterator, AsyncReadableStorageTraits, Bytes, StorageError, StoreKey,
-    SyncMaybeBytesIterator, SyncReadableStorageTraits,
+    AsyncMaybePartialValues, AsyncReadableStorageTraits, Bytes, PartialValues, StorageError,
+    StoreKey, SyncMaybePartialValues, SyncReadableStorageTraits,
 };
 
 struct ErrorStore(AtomicUsize);
@@ -84,8 +84,9 @@ impl SyncReadableStorageTraits for ErrorStore {
         &'a self,
         key: &StoreKey,
         ranges: ByteRangeIterator<'a>,
-    ) -> Result<SyncMaybeBytesIterator<'a>, StorageError> {
-        Ok((key.as_str() != "missing").then(|| Box::new(self.values(ranges.count())) as _))
+    ) -> Result<SyncMaybePartialValues<'a>, StorageError> {
+        Ok((key.as_str() != "missing")
+            .then(|| PartialValues::new(Box::new(self.values(ranges.count())) as _)))
     }
 
     fn size_key(&self, _: &StoreKey) -> Result<Option<u64>, StorageError> {
@@ -103,15 +104,17 @@ impl AsyncReadableStorageTraits for ErrorStore {
         &'a self,
         key: &StoreKey,
         ranges: ByteRangeIterator<'a>,
-    ) -> Result<AsyncMaybeBytesIterator<'a>, StorageError> {
+    ) -> Result<AsyncMaybePartialValues<'a>, StorageError> {
         use futures::StreamExt;
         Ok((key.as_str() != "missing").then(|| {
-            futures::stream::iter(self.values(ranges.count()))
-                .then(|value| async {
-                    tokio::task::yield_now().await;
-                    value
-                })
-                .boxed()
+            PartialValues::new(
+                futures::stream::iter(self.values(ranges.count()))
+                    .then(|value| async {
+                        tokio::task::yield_now().await;
+                        value
+                    })
+                    .boxed(),
+            )
         }))
     }
 
@@ -133,7 +136,9 @@ fn adapter_collection_errors_empty_and_missing() {
     );
     let key = StoreKey::new("data").unwrap();
     let ranges = || Box::new((0u64..3).map(|i| (i..i + 1).into())) as ByteRangeIterator<'static>;
-    let mut results = adapter.get_partial_many(&key, ranges()).unwrap().unwrap();
+    let partial = adapter.get_partial_many(&key, ranges()).unwrap().unwrap();
+    assert_eq!(partial.size, None);
+    let mut results = partial.values;
     assert_eq!(results.next().unwrap().unwrap().as_ref(), b"0");
     assert_eq!(
         results.next().unwrap().unwrap_err().to_string(),
@@ -146,6 +151,7 @@ fn adapter_collection_errors_empty_and_missing() {
         .get_partial_many(&key, Box::new(std::iter::empty()))
         .unwrap()
         .unwrap()
+        .values
         .next()
         .is_none());
     assert!(adapter
@@ -279,4 +285,85 @@ fn adapters_forward_flush() {
     let a2s = AsyncToSyncStorageAdapter::new(inner.clone(), TokioBlockOn(rt));
     a2s.flush().unwrap();
     assert_eq!(inner.take(), 1);
+}
+
+#[test]
+fn adapters_report_size_on_partial_read() -> Result<(), Box<dyn Error>> {
+    use futures::TryStreamExt;
+    use std::sync::Mutex;
+    use zarrs_storage::byte_range::ByteRange;
+    use zarrs_storage::storage_adapter::deferred_write::DeferredWriteStorageAdapter;
+    use zarrs_storage::storage_adapter::performance_metrics::PerformanceMetricsStorageAdapter;
+    use zarrs_storage::{AsyncWritableStorageTraits, StorageHandle, SyncWritableStorageTraits};
+
+    let key = StoreKey::new("k")?;
+    let ranges = || Box::new([ByteRange::Suffix(2)].into_iter());
+    let store = Arc::new(MemoryStore::new());
+    SyncWritableStorageTraits::set(&store, &key, vec![10, 20, 30, 40].into())?;
+    let rt = tokio::runtime::Runtime::new()?;
+
+    let check_sync = |store: &dyn SyncReadableStorageTraits, size| {
+        let partial = store.get_partial_many(&key, ranges()).unwrap().unwrap();
+        assert_eq!(partial.size, Some(size));
+        let values = partial.values.collect::<Result<Vec<_>, _>>().unwrap();
+        assert_eq!(values, [vec![30, 40]]);
+    };
+    let check_async = |store: &dyn AsyncReadableStorageTraits, size| {
+        rt.block_on(async {
+            let partial = store
+                .get_partial_many(&key, ranges())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(partial.size, Some(size));
+            let values = partial.values.try_collect::<Vec<_>>().await.unwrap();
+            assert_eq!(values, [vec![30, 40]]);
+        });
+    };
+
+    check_sync(&store, 4);
+    check_async(&store, 4);
+
+    let handle = StorageHandle::new(store.clone());
+    check_sync(&handle, 4);
+    check_async(&handle, 4);
+
+    let metrics = PerformanceMetricsStorageAdapter::new(store.clone());
+    check_sync(&metrics, 4);
+    check_async(&metrics, 4);
+    assert_eq!(metrics.size_queries(), 0);
+
+    let log = Arc::new(Mutex::new(Vec::<u8>::new()));
+    let usage = UsageLogStorageAdapter::new(store.clone(), log, String::new);
+    check_sync(&usage, 4);
+    check_async(&usage, 4);
+
+    let sync_to_async = Arc::new(SyncToAsyncStorageAdapter::new(
+        store.clone(),
+        TokioSpawnBlocking,
+    ));
+    check_async(&sync_to_async, 4);
+    check_sync(
+        &AsyncToSyncStorageAdapter::new(
+            sync_to_async,
+            TokioBlockOn(tokio::runtime::Runtime::new()?),
+        ),
+        4,
+    );
+
+    // The size is that of the value in whichever store served the read
+    let deferred = DeferredWriteStorageAdapter::new(Arc::new(MemoryStore::new()), store.clone());
+    check_sync(&deferred, 4);
+    SyncWritableStorageTraits::set(&deferred, &key, vec![0, 10, 20, 30, 40].into())?;
+    check_sync(&deferred, 5);
+
+    let deferred = DeferredWriteStorageAdapter::new(Arc::new(MemoryStore::new()), store);
+    check_async(&deferred, 4);
+    rt.block_on(AsyncWritableStorageTraits::set(
+        &deferred,
+        &key,
+        vec![0, 10, 20, 30, 40].into(),
+    ))?;
+    check_async(&deferred, 5);
+    Ok(())
 }

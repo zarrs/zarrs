@@ -3,12 +3,12 @@ use std::sync::Arc;
 use super::byte_range::{ByteRange, ByteRangeIterator};
 #[cfg(feature = "async")]
 use super::{
-    AsyncListableStorageTraits, AsyncMaybeBytesIterator, AsyncReadableStorageTraits,
+    AsyncListableStorageTraits, AsyncMaybePartialValues, AsyncReadableStorageTraits,
     AsyncWritableStorageTraits,
 };
 use super::{
     MaybeBytes, StorageError, StoreKey, StorePrefix, SyncListableStorageTraits,
-    SyncMaybeBytesIterator, SyncReadableStorageTraits, SyncWritableStorageTraits,
+    SyncMaybePartialValues, SyncReadableStorageTraits, SyncWritableStorageTraits,
 };
 use crate::OffsetBytesIterator;
 
@@ -44,7 +44,7 @@ impl<TStorage: ?Sized + SyncReadableStorageTraits> SyncReadableStorageTraits
         &'a self,
         key: &StoreKey,
         byte_ranges: ByteRangeIterator<'a>,
-    ) -> Result<SyncMaybeBytesIterator<'a>, StorageError> {
+    ) -> Result<SyncMaybePartialValues<'a>, StorageError> {
         self.0.get_partial_many(key, byte_ranges)
     }
 
@@ -140,7 +140,7 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits> AsyncReadableStorageTraits
         &'a self,
         key: &StoreKey,
         byte_ranges: ByteRangeIterator<'a>,
-    ) -> Result<AsyncMaybeBytesIterator<'a>, StorageError> {
+    ) -> Result<AsyncMaybePartialValues<'a>, StorageError> {
         self.0.get_partial_many(key, byte_ranges).await
     }
 

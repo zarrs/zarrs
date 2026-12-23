@@ -12,9 +12,10 @@ use thiserror::Error;
 use walkdir::WalkDir;
 use zarrs_storage::byte_range::{ByteRange, ByteRangeIterator, InvalidByteRangeError};
 use zarrs_storage::{
-    Bytes, CowBytes, MaybeBytes, OffsetBytesIterator, StorageError, StoreKey, StoreKeyError,
-    StoreKeys, StoreKeysPrefixes, StorePrefix, StorePrefixes, SyncListableStorageTraits,
-    SyncMaybeBytesIterator, SyncReadableStorageTraits, SyncWritableStorageTraits,
+    Bytes, CowBytes, MaybeBytes, OffsetBytesIterator, PartialValues, StorageError, StoreKey,
+    StoreKeyError, StoreKeys, StoreKeysPrefixes, StorePrefix, StorePrefixes, SyncBytesIterator,
+    SyncListableStorageTraits, SyncMaybePartialValues, SyncReadableStorageTraits,
+    SyncWritableStorageTraits,
 };
 
 #[cfg(target_os = "linux")]
@@ -529,7 +530,7 @@ impl SyncFilesystemStore {
         &'a self,
         key: &StoreKey,
         byte_ranges: ByteRangeIterator<'a>,
-    ) -> Result<SyncMaybeBytesIterator<'a>, StorageError> {
+    ) -> Result<SyncMaybePartialValues<'a>, StorageError> {
         use std::collections::BTreeMap;
         use std::os::unix::fs::FileExt;
 
@@ -614,7 +615,8 @@ impl SyncFilesystemStore {
                 Ok(bytes.slice(offset..offset + length))
             })
             .collect::<Vec<_>>();
-        Ok(Some(Box::new(out.into_iter())))
+        let values: SyncBytesIterator<'a> = Box::new(out.into_iter());
+        Ok(Some(PartialValues::new(values).with_size(Some(file_size))))
     }
 }
 
@@ -654,7 +656,7 @@ impl SyncReadableStorageTraits for SyncFilesystemStore {
         if self.inner.options.direct_io {
             return self
                 .get_partial_many_direct_io(key, Box::new([byte_range].into_iter()))?
-                .map(|mut bytes| bytes.next().expect("one byte range"))
+                .map(|mut partial| partial.values.next().expect("one byte range"))
                 .transpose();
         }
         let Some(handle) = self.open_or_cached(key)? else {
@@ -667,7 +669,7 @@ impl SyncReadableStorageTraits for SyncFilesystemStore {
         &'a self,
         key: &StoreKey,
         byte_ranges: ByteRangeIterator<'a>,
-    ) -> Result<SyncMaybeBytesIterator<'a>, StorageError> {
+    ) -> Result<SyncMaybePartialValues<'a>, StorageError> {
         #[cfg(target_os = "linux")]
         if self.inner.options.direct_io {
             return self.get_partial_many_direct_io(key, byte_ranges);
@@ -683,8 +685,8 @@ impl SyncReadableStorageTraits for SyncFilesystemStore {
         let out = byte_ranges
             .map(|byte_range| read_range(file, file_size, byte_range))
             .collect::<Vec<_>>();
-
-        Ok(Some(Box::new(out.into_iter())))
+        let values: SyncBytesIterator<'a> = Box::new(out.into_iter());
+        Ok(Some(PartialValues::new(values).with_size(Some(file_size))))
     }
 
     fn size_key(&self, key: &StoreKey) -> Result<Option<u64>, StorageError> {

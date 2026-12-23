@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - *Behavioural change*: `SyncFilesystemStore` no longer serialises operations on the same key
   - A read of a key concurrent with a write of that key is now undefined, which is aligned with the `zarrs` store expectations
 - `SyncFilesystemStore` implements `get_partial` directly, rather than through `get_partial_many`
+- `SyncFilesystemStore::get_partial_many` reports the size of the file, which it already knows
 - Bump `itertools` to 0.15.0 and `lru` to 0.19.0
 
 ### Removed

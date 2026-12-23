@@ -10,7 +10,7 @@ use super::{
 };
 use crate::byte_range::ByteRange;
 use crate::storage_sync::apply_offset_values;
-use crate::{AsyncMaybeBytesIterator, CowBytes, MaybeBytes, OffsetBytesIterator};
+use crate::{AsyncMaybePartialValues, CowBytes, MaybeBytes, OffsetBytesIterator};
 
 /// Async readable storage traits.
 #[cfg_attr(feature = "async", maybe_send_sync::async_trait)]
@@ -39,12 +39,12 @@ pub trait AsyncReadableStorageTraits: MaybeSend + MaybeSync {
         key: &StoreKey,
         byte_range: ByteRange,
     ) -> Result<MaybeBytes, StorageError> {
-        let mut result = self
+        let partial = self
             .get_partial_many(key, Box::new([byte_range].into_iter()))
             .await?;
-        if let Some(result) = &mut result {
-            let bytes = result.next().await.expect("one byte range")?;
-            debug_assert!(result.next().await.is_none());
+        if let Some(mut partial) = partial {
+            let bytes = partial.values.next().await.expect("one byte range")?;
+            debug_assert!(partial.values.next().await.is_none());
             Ok(Some(bytes))
         } else {
             Ok(None)
@@ -55,6 +55,8 @@ pub trait AsyncReadableStorageTraits: MaybeSend + MaybeSync {
     ///
     /// Returns [`None`] if the key is not found.
     ///
+    /// Set [`PartialValues::size`](crate::PartialValues::size) if the size of the value is known without an extra request, so that callers need not call [`size_key`](Self::size_key).
+    ///
     /// # Errors
     ///
     /// Returns a [`StorageError`] if there is an underlying storage error.
@@ -62,7 +64,7 @@ pub trait AsyncReadableStorageTraits: MaybeSend + MaybeSync {
         &'a self,
         key: &StoreKey,
         byte_ranges: ByteRangeIterator<'a>,
-    ) -> Result<AsyncMaybeBytesIterator<'a>, StorageError>;
+    ) -> Result<AsyncMaybePartialValues<'a>, StorageError>;
 
     /// Return the size in bytes of the value at `key`.
     ///

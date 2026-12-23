@@ -10,12 +10,12 @@ use futures::stream;
 use crate::byte_range::{ByteRange, ByteRangeIterator, InvalidByteRangeError};
 #[cfg(feature = "async")]
 use crate::{
-    AsyncListableStorageTraits, AsyncMaybeBytesIterator, AsyncReadableStorageTraits,
+    AsyncListableStorageTraits, AsyncMaybePartialValues, AsyncReadableStorageTraits,
     AsyncWritableStorageTraits,
 };
 use crate::{
-    Bytes, CowBytes, MaybeBytes, OffsetBytesIterator, StorageError, StoreKey, StoreKeys,
-    StoreKeysPrefixes, StorePrefix, SyncListableStorageTraits, SyncMaybeBytesIterator,
+    Bytes, CowBytes, MaybeBytes, OffsetBytesIterator, PartialValues, StorageError, StoreKey,
+    StoreKeys, StoreKeysPrefixes, StorePrefix, SyncListableStorageTraits, SyncMaybePartialValues,
     SyncReadableStorageTraits, SyncWritableStorageTraits,
 };
 
@@ -46,16 +46,21 @@ impl MemoryStore {
         &self,
         key: &StoreKey,
         byte_ranges: ByteRangeIterator<'a>,
-    ) -> Result<Option<impl Iterator<Item = Result<Bytes, StorageError>> + 'a>, StorageError> {
+    ) -> Result<
+        Option<PartialValues<impl Iterator<Item = Result<Bytes, StorageError>> + 'a>>,
+        StorageError,
+    > {
         let Some(data) = SyncReadableStorageTraits::get(self, key)? else {
             return Ok(None);
         };
-        Ok(Some(byte_ranges.map(move |byte_range| {
+        let size = data.len() as u64;
+        let values = byte_ranges.map(move |byte_range| {
             let range = byte_range
                 .checked_range_usize(data.len())
                 .ok_or_else(|| InvalidByteRangeError::new(byte_range, data.len() as u64))?;
             Ok(data.slice(range))
-        })))
+        });
+        Ok(Some(PartialValues::new(values).with_size(Some(size))))
     }
 }
 
@@ -87,10 +92,13 @@ impl SyncReadableStorageTraits for MemoryStore {
         &'a self,
         key: &StoreKey,
         byte_ranges: ByteRangeIterator<'a>,
-    ) -> Result<SyncMaybeBytesIterator<'a>, StorageError> {
+    ) -> Result<SyncMaybePartialValues<'a>, StorageError> {
         Ok(self
             .get_partial_many_iter(key, byte_ranges)?
-            .map(|iter| Box::new(iter) as _))
+            .map(|PartialValues { values, size }| PartialValues {
+                values: Box::new(values) as _,
+                size,
+            }))
     }
 
     fn size_key(&self, key: &StoreKey) -> Result<Option<u64>, StorageError> {
@@ -245,12 +253,16 @@ impl AsyncReadableStorageTraits for MemoryStore {
         &'a self,
         key: &StoreKey,
         byte_ranges: ByteRangeIterator<'a>,
-    ) -> Result<AsyncMaybeBytesIterator<'a>, StorageError> {
-        let Some(iter) = self.get_partial_many_iter(key, byte_ranges)? else {
+    ) -> Result<AsyncMaybePartialValues<'a>, StorageError> {
+        let Some(PartialValues { values, size }) = self.get_partial_many_iter(key, byte_ranges)?
+        else {
             return Ok(None);
         };
-        let result: Vec<_> = iter.collect();
-        Ok(Some(Box::pin(stream::iter(result))))
+        let values: Vec<_> = values.collect();
+        Ok(Some(PartialValues {
+            values: Box::pin(stream::iter(values)),
+            size,
+        }))
     }
 
     async fn size_key(&self, key: &StoreKey) -> Result<Option<u64>, StorageError> {

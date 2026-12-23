@@ -403,7 +403,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking**: Bump MSRV to 1.92 (11 December, 2025)
 - **Breaking**: Bump `float8` to 0.7.0, `dlpark` to 0.11.1, and `jiff` to 1.0.0
 - **Breaking**: Relax `Send` and `Sync` only on single-threaded wasm targets (see the `auto` feature of [`maybe_send_sync`](https://docs.rs/maybe_send_sync/latest/maybe_send_sync/#features)), rather than on every `wasm32` target, so other targets such as `wasm32-wasip1` and `wasm32-wasip1-threads` require them
-  - This covers `MaybeSend`/`MaybeSync` bounds, async traits, `AsyncChunkCacheInit`, and `AsyncMaybeBytesIterator` (a `LocalBoxStream` where relaxed)
+  - This covers `MaybeSend`/`MaybeSync` bounds, async traits, `AsyncChunkCacheInit`, and `AsyncBytesIterator` (a `LocalBoxStream` where relaxed)
   - Implement async traits with `#[maybe_send_sync::async_trait]`, from a direct `maybe_send_sync` dependency with the `async_trait` feature
 - Add the `maybe_send_sync` dependency, replacing the direct `async-trait` dependency
 - Add the `cowbytes` dependency, whose types are part of the public API

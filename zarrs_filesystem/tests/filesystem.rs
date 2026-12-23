@@ -381,6 +381,25 @@ fn filesystem_handle_cache_reuse() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+#[test]
+#[cfg_attr(miri, ignore)]
+fn filesystem_partial_read_reports_size() -> Result<(), Box<dyn Error>> {
+    use zarrs_storage::byte_range::ByteRange;
+
+    for file_handle_cache_size in [0, 4] {
+        let (_path, store) = store_with(|o| o.file_handle_cache_size(file_handle_cache_size))?;
+        let key: StoreKey = "a/b".try_into()?;
+        for value in [&b"0123"[..], b"012345"] {
+            store.set(&key, value.into())?;
+            let partial = store
+                .get_partial_many(&key, Box::new([ByteRange::Suffix(1)].into_iter()))?
+                .unwrap();
+            assert_eq!(partial.size, Some(value.len() as u64));
+        }
+    }
+    Ok(())
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn direct_io_coalescing_test() -> Result<(), Box<dyn Error>> {
@@ -468,8 +487,9 @@ fn direct_io_coalescing_test() -> Result<(), Box<dyn Error>> {
             ),
         )
         .unwrap()
-        .unwrap()
-        .collect::<Result<Vec<_>, _>>()?;
+        .unwrap();
+    assert_eq!(result.size, Some((ps * 10 + 15) as u64));
+    let result = result.values.collect::<Result<Vec<_>, _>>()?;
     expected.into_iter().zip(result).for_each(|(e, r)| {
         assert_eq!(
             e,

@@ -8,13 +8,13 @@ use itertools::Itertools;
 use crate::byte_range::{ByteOffset, ByteRange, ByteRangeIterator};
 #[cfg(feature = "async")]
 use crate::{
-    AsyncListableStorageTraits, AsyncMaybeBytesIterator, AsyncReadableStorageTraits,
+    AsyncListableStorageTraits, AsyncMaybePartialValues, AsyncReadableStorageTraits,
     AsyncWritableStorageTraits,
 };
 use crate::{
-    Bytes, CowBytes, MaybeBytes, MaybeSend, MaybeSync, OffsetBytesIterator, StorageError, StoreKey,
-    StoreKeys, StoreKeysPrefixes, StorePrefix, SyncListableStorageTraits, SyncMaybeBytesIterator,
-    SyncReadableStorageTraits, SyncWritableStorageTraits,
+    Bytes, CowBytes, MaybeBytes, MaybeSend, MaybeSync, OffsetBytesIterator, PartialValues,
+    StorageError, StoreKey, StoreKeys, StoreKeysPrefixes, StorePrefix, SyncListableStorageTraits,
+    SyncMaybePartialValues, SyncReadableStorageTraits, SyncWritableStorageTraits,
 };
 
 /// This trait combines `Write`, `MaybeSend`, and `MaybeSync`
@@ -120,17 +120,21 @@ impl<TStorage: ?Sized + SyncReadableStorageTraits> SyncReadableStorageTraits
         &'a self,
         key: &StoreKey,
         byte_ranges: ByteRangeIterator<'a>,
-    ) -> Result<SyncMaybeBytesIterator<'a>, StorageError> {
+    ) -> Result<SyncMaybePartialValues<'a>, StorageError> {
         let byte_ranges = byte_ranges.collect::<Vec<ByteRange>>();
         let result = self
             .storage
             .get_partial_many(key, Box::new(byte_ranges.iter().copied()))?;
-        let result = if let Some(result) = result {
+        let result = if let Some(PartialValues {
+            values: result,
+            size,
+        }) = result
+        {
             let mut values = Vec::with_capacity(result.size_hint().0);
             for value in result {
                 values.push(value?);
             }
-            Some(values)
+            Some(PartialValues { values, size })
         } else {
             None
         };
@@ -141,10 +145,13 @@ impl<TStorage: ?Sized + SyncReadableStorageTraits> SyncReadableStorageTraits
             byte_ranges.iter().format(", "),
             result
                 .as_ref()
-                .map_or(vec![], |v| v.iter().map(Bytes::len).collect_vec())
+                .map_or(vec![], |v| v.values.iter().map(Bytes::len).collect_vec())
         )?;
-        if let Some(result) = result {
-            Ok(Some(Box::new(result.into_iter().map(Ok))))
+        if let Some(PartialValues { values, size }) = result {
+            Ok(Some(PartialValues {
+                values: Box::new(values.into_iter().map(Ok)),
+                size,
+            }))
         } else {
             Ok(None)
         }
@@ -334,7 +341,7 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits> AsyncReadableStorageTraits
         &'a self,
         key: &StoreKey,
         byte_ranges: ByteRangeIterator<'a>,
-    ) -> Result<AsyncMaybeBytesIterator<'a>, StorageError> {
+    ) -> Result<AsyncMaybePartialValues<'a>, StorageError> {
         use futures::{stream, StreamExt};
 
         let byte_ranges = byte_ranges.collect::<Vec<ByteRange>>();
@@ -342,12 +349,16 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits> AsyncReadableStorageTraits
             .storage
             .get_partial_many(key, Box::new(byte_ranges.iter().copied()))
             .await?;
-        let result = if let Some(mut result) = result {
+        let result = if let Some(PartialValues {
+            values: mut result,
+            size,
+        }) = result
+        {
             let mut values = Vec::with_capacity(result.size_hint().0);
             while let Some(value) = result.next().await {
                 values.push(value?);
             }
-            Some(values)
+            Some(PartialValues { values, size })
         } else {
             None
         };
@@ -358,10 +369,13 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits> AsyncReadableStorageTraits
             byte_ranges.iter().format(", "),
             result
                 .as_ref()
-                .map_or(vec![], |v| v.iter().map(Bytes::len).collect_vec())
+                .map_or(vec![], |v| v.values.iter().map(Bytes::len).collect_vec())
         )?;
-        if let Some(result) = result {
-            Ok(Some(Box::pin(stream::iter(result.into_iter().map(Ok)))))
+        if let Some(PartialValues { values, size }) = result {
+            Ok(Some(PartialValues {
+                values: Box::pin(stream::iter(values.into_iter().map(Ok))),
+                size,
+            }))
         } else {
             Ok(None)
         }

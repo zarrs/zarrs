@@ -8,10 +8,10 @@ use futures::stream;
 
 use crate::byte_range::ByteRangeIterator;
 use crate::{
-    AsyncListableStorageTraits, AsyncMaybeBytesIterator, AsyncReadableStorageTraits,
+    AsyncListableStorageTraits, AsyncMaybePartialValues, AsyncReadableStorageTraits,
     AsyncWritableStorageTraits, Bytes, CowBytes, MaybeSend, MaybeSync, OffsetBytesIterator,
-    StorageError, StoreKey, StoreKeys, StoreKeysPrefixes, StorePrefix, SyncListableStorageTraits,
-    SyncReadableStorageTraits, SyncWritableStorageTraits,
+    PartialValues, StorageError, StoreKey, StoreKeys, StoreKeysPrefixes, StorePrefix,
+    SyncListableStorageTraits, SyncReadableStorageTraits, SyncWritableStorageTraits,
 };
 
 /// Trait for spawning synchronous work onto an asynchronous runtime.
@@ -81,26 +81,32 @@ impl<
         &'a self,
         key: &StoreKey,
         byte_ranges: ByteRangeIterator<'a>,
-    ) -> Result<AsyncMaybeBytesIterator<'a>, StorageError> {
+    ) -> Result<AsyncMaybePartialValues<'a>, StorageError> {
         let key = key.clone();
         let byte_ranges: Vec<_> = byte_ranges.collect();
         let storage = self.storage.clone();
 
         let results = self
             .spawn_blocking(
-                move || -> Result<Option<Vec<Result<Bytes, StorageError>>>, StorageError> {
-                    let iterator =
+                move || -> Result<
+                    Option<PartialValues<Vec<Result<Bytes, StorageError>>>>,
+                    StorageError,
+                > {
+                    let partial =
                         storage.get_partial_many(&key, Box::new(byte_ranges.into_iter()))?;
-                    match iterator {
-                        Some(iterator) => Ok(Some(iterator.collect::<Vec<_>>())),
-                        None => Ok(None),
-                    }
+                    Ok(partial.map(|PartialValues { values, size }| PartialValues {
+                        values: values.collect(),
+                        size,
+                    }))
                 },
             )
             .await?;
 
-        if let Some(results) = results {
-            Ok(Some(Box::pin(stream::iter(results))))
+        if let Some(PartialValues { values, size }) = results {
+            Ok(Some(PartialValues {
+                values: Box::pin(stream::iter(values)),
+                size,
+            }))
         } else {
             Ok(None)
         }
