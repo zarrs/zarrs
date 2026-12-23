@@ -27,6 +27,11 @@
 //! - the MIT license [LICENSE-MIT](https://docs.rs/crate/zarrs_storage/latest/source/LICENCE-MIT) or <http://opensource.org/licenses/MIT>, at your option.
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
+#[cfg(feature = "async")]
+pub mod async_prelude;
+pub mod prelude;
+pub mod sync_prelude;
+
 mod node_name;
 mod node_path;
 pub mod storage_adapter;
