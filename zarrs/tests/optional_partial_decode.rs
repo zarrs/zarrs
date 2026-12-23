@@ -1,5 +1,6 @@
 #![allow(missing_docs)]
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 #[cfg(feature = "zstd")]
@@ -14,13 +15,15 @@ use zarrs::storage::{
     AsyncMaybePartialValues, AsyncReadableStorageTraits, AsyncWritableStorageTraits,
 };
 use zarrs::storage::{
-    CowBytes, OffsetBytesIterator, StorageError, StoreKey, StorePrefix, SyncMaybePartialValues,
-    SyncReadableStorageTraits, SyncWritableStorageTraits,
+    CowBytes, OffsetBytesIterator, PartialValues, StorageError, StoreKey, StorePrefix,
+    SyncMaybePartialValues, SyncReadableStorageTraits, SyncWritableStorageTraits,
 };
 
+/// Records partial reads, whose values it returns without the size of the chunk.
 struct RecordingStore {
     inner: Arc<MemoryStore>,
     reads: Mutex<Vec<Vec<ByteRange>>>,
+    size_queries: AtomicUsize,
 }
 
 impl RecordingStore {
@@ -28,14 +31,18 @@ impl RecordingStore {
         Self {
             inner: Arc::new(MemoryStore::new()),
             reads: Mutex::new(Vec::new()),
+            size_queries: AtomicUsize::new(0),
         }
     }
 
     fn clear_reads(&self) {
         self.reads.lock().unwrap().clear();
+        self.size_queries.store(0, Ordering::Relaxed);
     }
 
+    /// Take the recorded reads, which must not have requested the size of the chunk.
     fn take_reads(&self) -> Vec<Vec<ByteRange>> {
+        assert_eq!(self.size_queries.load(Ordering::Relaxed), 0);
         std::mem::take(&mut *self.reads.lock().unwrap())
     }
 
@@ -52,14 +59,16 @@ impl SyncReadableStorageTraits for RecordingStore {
     ) -> Result<SyncMaybePartialValues<'a>, StorageError> {
         let ranges: Vec<ByteRange> = byte_ranges.collect();
         self.record_ranges(&ranges);
-        SyncReadableStorageTraits::get_partial_many(
+        let partial = SyncReadableStorageTraits::get_partial_many(
             self.inner.as_ref(),
             key,
             Box::new(ranges.into_iter()),
-        )
+        )?;
+        Ok(partial.map(|partial| PartialValues::new(partial.values)))
     }
 
     fn size_key(&self, key: &StoreKey) -> Result<Option<u64>, StorageError> {
+        self.size_queries.fetch_add(1, Ordering::Relaxed);
         SyncReadableStorageTraits::size_key(self.inner.as_ref(), key)
     }
 
@@ -108,15 +117,17 @@ impl AsyncReadableStorageTraits for RecordingStore {
     ) -> Result<AsyncMaybePartialValues<'a>, StorageError> {
         let ranges: Vec<ByteRange> = byte_ranges.collect();
         self.record_ranges(&ranges);
-        AsyncReadableStorageTraits::get_partial_many(
+        let partial = AsyncReadableStorageTraits::get_partial_many(
             self.inner.as_ref(),
             key,
             Box::new(ranges.into_iter()),
         )
-        .await
+        .await?;
+        Ok(partial.map(|partial| PartialValues::new(partial.values)))
     }
 
     async fn size_key(&self, key: &StoreKey) -> Result<Option<u64>, StorageError> {
+        self.size_queries.fetch_add(1, Ordering::Relaxed);
         AsyncReadableStorageTraits::size_key(self.inner.as_ref(), key).await
     }
 

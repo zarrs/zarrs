@@ -487,6 +487,8 @@ impl PreparedDecoder for OptionalPreparedDecoder {
 impl OptionalCodecBound {
     /// Decode `encoded_mask` and derive the sparse data [`ByteSource`] interval if any elements are
     /// valid.
+    ///
+    /// The length of the data is checked against the data codecs if the length of `source_root` is unknown, since [`parse_header`] could not check it.
     #[allow(clippy::type_complexity)]
     fn decode_mask_and_data_source<'a>(
         &self,
@@ -503,11 +505,30 @@ impl OptionalCodecBound {
         let mask = ArrayBytesMask::new(decoded_mask.into_fixed()?)?;
         let valid_count = mask.num_present();
         let data_source = if valid_count > 0 {
+            if source_root.known_len().is_none() {
+                self.validate_data_len(valid_count, data_interval.1)?;
+            }
             Some(source_root.interval(data_interval.0, data_interval.1)?)
         } else {
             None
         };
         Ok((mask, valid_count, data_source))
+    }
+
+    /// Check the encoded length of the sparse data of `valid_count` elements against the data codecs.
+    ///
+    /// Returns an error if the data codecs have a fixed encoded size that differs from `data_len`.
+    fn validate_data_len(&self, valid_count: usize, data_len: u64) -> Result<(), CodecError> {
+        if let BytesRepresentation::FixedSize(fixed_size) = self
+            .data_codecs
+            .encoded_representation(&sparse_data_shape(valid_count)?)?
+            && fixed_size != data_len
+        {
+            return Err(CodecError::Other(format!(
+                "The optional codec header has {data_len} bytes of data, but the encoded size of {valid_count} valid elements is {fixed_size} bytes. The chunk may be corrupted."
+            )));
+        }
+        Ok(())
     }
 
     /// Two-stage header+mask read state machine shared by `plan_decode_optional` and
@@ -533,11 +554,11 @@ impl OptionalCodecBound {
         let initial_len = initial_header_read_len(fixed_mask_len, known_len);
         let source_for_step = source.clone();
         let on_header = move |reads: Reads<'a>, ctx: &zarrs_codec::plan::ComputeCtx| {
-            let Some((raw, read_total_size)) = reads.into_single_with_size()? else {
+            let Some(raw) = reads.into_single()? else {
                 return on_result(self, shape, None);
             };
-            let total_size = known_len.or(read_total_size);
-            let (mask_len, data_len) = parse_header(&raw, total_size)?;
+            // The size of an external chunk is not requested just to check the header
+            let (mask_len, data_len) = parse_header(&raw, known_len)?;
             let data_offset = HEADER_SIZE + mask_len;
 
             // Fast path: fixed-size mask was fetched together with the 16-byte header.
@@ -578,12 +599,11 @@ impl OptionalCodecBound {
             Ok(mask_task.into_outcome())
         };
 
-        let header_range = [ByteRange::FromStart(0, Some(initial_len))];
-        Ok(if known_len.is_some() {
-            Task::read(source, header_range, on_header)
-        } else {
-            Task::read_with_size(source, header_range, on_header)
-        })
+        Ok(Task::read(
+            source,
+            [ByteRange::FromStart(0, Some(initial_len))],
+            on_header,
+        ))
     }
 
     pub(super) fn plan_decode_optional<'a>(
