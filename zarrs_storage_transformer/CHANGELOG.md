@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Initial release
 - Split from the `zarrs::array::storage_transformer` module of `zarrs` 0.24.0-dev
 - Add the `sync` feature, gating `SyncStorageTransformerTraits`, `StorageTransformerTraits::into_sync` and the synchronous `StorageTransformerChain` methods
+- Add the `prelude`, `sync_prelude`, and `async_prelude` modules for implementing storage transformers
 
 ### Changed
 - Replace `StorageTransformerChain::create_metadatas` with `try_metadata`. It returns a `StorageTransformerCreateError` if a transformer has no Zarr V3 name.
