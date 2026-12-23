@@ -1,8 +1,7 @@
 //! The `uint4` data type.
 
-use zarrs_data_type::DataTypeFillValueMetadataError;
-
 use super::macros::register_data_type_plugin;
+use zarrs_data_type::prelude::*;
 
 /// The `uint4` data type.
 #[derive(Debug, Clone, Copy)]
@@ -10,15 +9,15 @@ pub struct UInt4DataType;
 register_data_type_plugin!(UInt4DataType);
 zarrs_plugin::impl_extension_aliases!(UInt4DataType, v3: "uint4");
 
-impl zarrs_data_type::FixedDataTypeTraits for UInt4DataType {
+impl FixedDataTypeTraits for UInt4DataType {
     fn size(&self) -> usize {
         1
     }
 }
 
-impl zarrs_data_type::DataTypeTraits for UInt4DataType {
-    fn into_data_type(self: std::sync::Arc<Self>) -> zarrs_data_type::DataType {
-        zarrs_data_type::DataType::Fixed(self)
+impl DataTypeTraits for UInt4DataType {
+    fn into_data_type(self: std::sync::Arc<Self>) -> DataType {
+        DataType::Fixed(self)
     }
 
     fn as_any(&self) -> &dyn std::any::Any {
@@ -33,7 +32,7 @@ impl zarrs_data_type::DataTypeTraits for UInt4DataType {
         &self,
         fill_value_metadata: &zarrs_metadata::FillValueMetadata,
         _version: zarrs_plugin::ZarrVersion,
-    ) -> Result<zarrs_data_type::FillValue, DataTypeFillValueMetadataError> {
+    ) -> Result<FillValue, DataTypeFillValueMetadataError> {
         let int = fill_value_metadata
             .as_u64()
             .ok_or(DataTypeFillValueMetadataError)?;
@@ -42,17 +41,17 @@ impl zarrs_data_type::DataTypeTraits for UInt4DataType {
             return Err(DataTypeFillValueMetadataError);
         }
         #[expect(clippy::cast_possible_truncation)]
-        Ok(zarrs_data_type::FillValue::from(int as u8))
+        Ok(FillValue::from(int as u8))
     }
 
     fn metadata_fill_value(
         &self,
-        fill_value: &zarrs_data_type::FillValue,
-    ) -> Result<zarrs_metadata::FillValueMetadata, zarrs_data_type::DataTypeFillValueError> {
+        fill_value: &FillValue,
+    ) -> Result<zarrs_metadata::FillValueMetadata, DataTypeFillValueError> {
         let bytes: [u8; 1] = fill_value
             .as_ne_bytes()
             .try_into()
-            .map_err(|_| zarrs_data_type::DataTypeFillValueError)?;
+            .map_err(|_| DataTypeFillValueError)?;
         let number = u8::from_ne_bytes(bytes);
         Ok(zarrs_metadata::FillValueMetadata::from(number))
     }

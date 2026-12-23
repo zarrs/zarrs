@@ -2,7 +2,7 @@
 
 use std::borrow::Cow;
 
-use zarrs_data_type::{DataType, DataTypeCreateError};
+use zarrs_data_type::prelude::*;
 use zarrs_metadata::v3::MetadataV3;
 use zarrs_plugin::{ExtensionAliases, Regex, ZarrVersion};
 
@@ -20,7 +20,7 @@ pub struct RawBitsDataType {
 use std::sync::{LazyLock, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use zarrs_plugin::{ExtensionAliasesConfig, ZarrVersion2, ZarrVersion3};
 
-impl zarrs_data_type::DataTypeTraitsV3 for RawBitsDataType {
+impl DataTypeTraitsV3 for RawBitsDataType {
     fn create(metadata: &MetadataV3) -> Result<DataType, DataTypeCreateError> {
         let name = metadata.name();
         // Parse size from name (e.g., "r8" -> 1 byte, "r16" -> 2 bytes)
@@ -46,7 +46,7 @@ impl zarrs_data_type::DataTypeTraitsV3 for RawBitsDataType {
     }
 }
 
-impl zarrs_data_type::DataTypeTraitsV2 for RawBitsDataType {
+impl DataTypeTraitsV2 for RawBitsDataType {
     fn create(
         metadata: &zarrs_metadata::v2::DataTypeMetadataV2,
     ) -> Result<DataType, DataTypeCreateError> {
@@ -73,12 +73,12 @@ impl zarrs_data_type::DataTypeTraitsV2 for RawBitsDataType {
 
 // Register V3 plugin.
 inventory::submit! {
-    zarrs_data_type::DataTypePluginV3::new::<RawBitsDataType>()
+    DataTypePluginV3::new::<RawBitsDataType>()
 }
 
 // Register V2 plugin.
 inventory::submit! {
-    zarrs_data_type::DataTypePluginV2::new::<RawBitsDataType>()
+    DataTypePluginV2::new::<RawBitsDataType>()
 }
 
 static RAWBITSDATATYPE_ALIASES_V3: LazyLock<RwLock<ExtensionAliasesConfig>> = LazyLock::new(|| {
@@ -147,15 +147,15 @@ impl RawBitsDataType {
     }
 }
 
-impl zarrs_data_type::FixedDataTypeTraits for RawBitsDataType {
+impl FixedDataTypeTraits for RawBitsDataType {
     fn size(&self) -> usize {
         self.size_bytes
     }
 }
 
-impl zarrs_data_type::DataTypeTraits for RawBitsDataType {
-    fn into_data_type(self: std::sync::Arc<Self>) -> zarrs_data_type::DataType {
-        zarrs_data_type::DataType::Fixed(self)
+impl DataTypeTraits for RawBitsDataType {
+    fn into_data_type(self: std::sync::Arc<Self>) -> DataType {
+        DataType::Fixed(self)
     }
 
     fn as_any(&self) -> &dyn std::any::Any {
@@ -170,7 +170,7 @@ impl zarrs_data_type::DataTypeTraits for RawBitsDataType {
         &self,
         fill_value_metadata: &zarrs_metadata::FillValueMetadata,
         _version: zarrs_plugin::ZarrVersion,
-    ) -> Result<zarrs_data_type::FillValue, zarrs_data_type::DataTypeFillValueMetadataError> {
+    ) -> Result<FillValue, DataTypeFillValueMetadataError> {
         use base64::Engine;
         use base64::prelude::BASE64_STANDARD;
         // The fill value is an array of bytes, or a base64-encoded string
@@ -178,14 +178,14 @@ impl zarrs_data_type::DataTypeTraits for RawBitsDataType {
         if let Some(s) = fill_value_metadata.as_str() {
             let bytes = BASE64_STANDARD
                 .decode(s)
-                .map_err(|_| zarrs_data_type::DataTypeFillValueMetadataError)?;
+                .map_err(|_| DataTypeFillValueMetadataError)?;
             if bytes.len() != self.size_bytes {
-                return Err(zarrs_data_type::DataTypeFillValueMetadataError);
+                return Err(DataTypeFillValueMetadataError);
             }
-            Ok(zarrs_data_type::FillValue::from(bytes))
+            Ok(FillValue::from(bytes))
         } else if let Some(arr) = fill_value_metadata.as_array() {
             if arr.len() != self.size_bytes {
-                return Err(zarrs_data_type::DataTypeFillValueMetadataError);
+                return Err(DataTypeFillValueMetadataError);
             }
             let mut bytes = Vec::with_capacity(arr.len());
             for value in arr {
@@ -193,23 +193,23 @@ impl zarrs_data_type::DataTypeTraits for RawBitsDataType {
                     value
                         .as_u64()
                         .and_then(|u| u8::try_from(u).ok())
-                        .ok_or(zarrs_data_type::DataTypeFillValueMetadataError)?,
+                        .ok_or(DataTypeFillValueMetadataError)?,
                 );
             }
-            Ok(zarrs_data_type::FillValue::from(bytes))
+            Ok(FillValue::from(bytes))
         } else {
-            Err(zarrs_data_type::DataTypeFillValueMetadataError)
+            Err(DataTypeFillValueMetadataError)
         }
     }
 
     fn metadata_fill_value(
         &self,
-        fill_value: &zarrs_data_type::FillValue,
-    ) -> Result<zarrs_metadata::FillValueMetadata, zarrs_data_type::DataTypeFillValueError> {
+        fill_value: &FillValue,
+    ) -> Result<zarrs_metadata::FillValueMetadata, DataTypeFillValueError> {
         // An array of bytes, as specified (not base64 encoded, as required by tensorstore)
         let bytes = fill_value.as_ne_bytes();
         if bytes.len() != self.size_bytes {
-            return Err(zarrs_data_type::DataTypeFillValueError);
+            return Err(DataTypeFillValueError);
         }
         let arr: Vec<zarrs_metadata::FillValueMetadata> = bytes
             .iter()
@@ -218,7 +218,7 @@ impl zarrs_data_type::DataTypeTraits for RawBitsDataType {
         Ok(zarrs_metadata::FillValueMetadata::Array(arr))
     }
 
-    fn eq(&self, other: &dyn zarrs_data_type::DataTypeTraits) -> bool {
+    fn eq(&self, other: &dyn DataTypeTraits) -> bool {
         other
             .as_any()
             .downcast_ref::<Self>()

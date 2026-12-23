@@ -2,7 +2,7 @@
 
 use std::num::NonZeroU32;
 
-use zarrs_data_type::{DataType, DataTypeCreateError};
+use zarrs_data_type::prelude::*;
 use zarrs_metadata::v3::MetadataV3;
 
 use zarrs_metadata_ext::data_type::NumpyTimeUnit;
@@ -19,7 +19,7 @@ pub struct NumpyDateTime64DataType {
 
 zarrs_plugin::impl_extension_aliases!(NumpyDateTime64DataType, v3: "numpy.datetime64");
 
-impl zarrs_data_type::DataTypeTraitsV3 for NumpyDateTime64DataType {
+impl DataTypeTraitsV3 for NumpyDateTime64DataType {
     fn create(metadata: &MetadataV3) -> Result<DataType, DataTypeCreateError> {
         let config: NumpyDateTime64DataTypeConfigurationV1 = metadata.to_typed_configuration()?;
         Ok(std::sync::Arc::new(NumpyDateTime64DataType::new(
@@ -32,7 +32,7 @@ impl zarrs_data_type::DataTypeTraitsV3 for NumpyDateTime64DataType {
 
 // Register as V3-only data type.
 inventory::submit! {
-    zarrs_data_type::DataTypePluginV3::new::<NumpyDateTime64DataType>()
+    DataTypePluginV3::new::<NumpyDateTime64DataType>()
 }
 
 impl NumpyDateTime64DataType {
@@ -43,15 +43,15 @@ impl NumpyDateTime64DataType {
     }
 }
 
-impl zarrs_data_type::FixedDataTypeTraits for NumpyDateTime64DataType {
+impl FixedDataTypeTraits for NumpyDateTime64DataType {
     fn size(&self) -> usize {
         8
     }
 }
 
-impl zarrs_data_type::DataTypeTraits for NumpyDateTime64DataType {
-    fn into_data_type(self: std::sync::Arc<Self>) -> zarrs_data_type::DataType {
-        zarrs_data_type::DataType::Fixed(self)
+impl DataTypeTraits for NumpyDateTime64DataType {
+    fn into_data_type(self: std::sync::Arc<Self>) -> DataType {
+        DataType::Fixed(self)
     }
 
     fn as_any(&self) -> &dyn std::any::Any {
@@ -69,26 +69,26 @@ impl zarrs_data_type::DataTypeTraits for NumpyDateTime64DataType {
         &self,
         fill_value_metadata: &zarrs_metadata::FillValueMetadata,
         _version: zarrs_plugin::ZarrVersion,
-    ) -> Result<zarrs_data_type::FillValue, zarrs_data_type::DataTypeFillValueMetadataError> {
+    ) -> Result<FillValue, DataTypeFillValueMetadataError> {
         // Handle "NaT" (Not a Time) as i64::MIN
         if let Some("NaT") = fill_value_metadata.as_str() {
-            return Ok(zarrs_data_type::FillValue::from(i64::MIN));
+            return Ok(FillValue::from(i64::MIN));
         }
         // Otherwise expect an integer
         let i = fill_value_metadata
             .as_i64()
-            .ok_or(zarrs_data_type::DataTypeFillValueMetadataError)?;
-        Ok(zarrs_data_type::FillValue::from(i))
+            .ok_or(DataTypeFillValueMetadataError)?;
+        Ok(FillValue::from(i))
     }
 
     fn metadata_fill_value(
         &self,
-        fill_value: &zarrs_data_type::FillValue,
-    ) -> Result<zarrs_metadata::FillValueMetadata, zarrs_data_type::DataTypeFillValueError> {
+        fill_value: &FillValue,
+    ) -> Result<zarrs_metadata::FillValueMetadata, DataTypeFillValueError> {
         let bytes: [u8; 8] = fill_value
             .as_ne_bytes()
             .try_into()
-            .map_err(|_| zarrs_data_type::DataTypeFillValueError)?;
+            .map_err(|_| DataTypeFillValueError)?;
         let i = i64::from_ne_bytes(bytes);
         if i == i64::MIN {
             Ok(zarrs_metadata::FillValueMetadata::from("NaT"))
