@@ -388,7 +388,6 @@ async fn test_transpose_async_partial_encoding() {
 }
 
 #[tokio::test]
-#[ignore = "partial encoding with reshape is not yet supported"] // FIXME
 async fn test_reshape_async_partial_encoding() {
     use zarrs::array::codec::ReshapeCodec;
     use zarrs::metadata_ext::codec::reshape::ReshapeShape;

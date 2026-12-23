@@ -348,7 +348,6 @@ fn test_transpose_sync_partial_encoding() {
 }
 
 #[test]
-#[ignore = "partial encoding with reshape is not yet supported"] // FIXME
 fn test_reshape_sync_partial_encoding() {
     use zarrs::array::codec::ReshapeCodec;
     use zarrs::metadata_ext::codec::reshape::ReshapeShape;
