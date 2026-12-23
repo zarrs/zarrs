@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Add `ChunkKeyEncodingError`
 - Add `ChunkKeyEncodingCreateError` for chunk key encoding creation failures
 - Add `ChunkKeyEncodingTraits::encode_into`, which appends a chunk key to a string so a store key can be built in one allocation
+- Add the `prelude` module for implementing chunk key encodings
 
 ### Changed
 - **Breaking change.** `ChunkKeyEncoding` is an `Arc<dyn ChunkKeyEncodingTraits>` alias. Pass an existing `Arc<ConcreteEncoding>` directly or import `ChunkKeyEncodingExt` to call `ChunkKeyEncoding::new(encoding)` and `ChunkKeyEncoding::from_metadata`.
