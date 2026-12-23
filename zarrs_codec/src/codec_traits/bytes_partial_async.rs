@@ -220,8 +220,8 @@ impl<TStorage: AsyncReadableStorageTraits + 'static> AsyncBytesPartialDecoderTra
         let bytes = self.0.get_partial_many(&self.1, decoded_regions).await?;
         Ok(if let Some(mut bytes) = bytes {
             use futures::StreamExt;
-            let mut outputs = Vec::with_capacity(bytes.size_hint().0);
-            while let Some(bytes) = bytes.next().await {
+            let mut outputs = Vec::with_capacity(bytes.values.size_hint().0);
+            while let Some(bytes) = bytes.values.next().await {
                 outputs.push(CowBytes::from(bytes?));
             }
             Some(outputs)

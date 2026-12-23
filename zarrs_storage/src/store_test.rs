@@ -63,14 +63,16 @@ pub fn store_read<T: SyncReadableStorageTraits>(store: &T) -> Result<(), Box<dyn
     assert_eq!(store.size_key(&"a/b".try_into()?)?, Some(4));
     assert_eq!(store.size_key(&"a/c".try_into()?)?, Some(1));
     assert_eq!(store.size_key(&"i/j/k".try_into()?)?, Some(2));
+    let partial = store
+        .get_partial_many(
+            &"a/b".try_into()?,
+            Box::new([ByteRange::FromStart(1, Some(1)), ByteRange::Suffix(1)].into_iter()),
+        )?
+        .unwrap();
+    // Stores need not report the size of the value
+    assert!(partial.size.is_none_or(|size| size == 4));
     assert_eq!(
-        store
-            .get_partial_many(
-                &"a/b".try_into()?,
-                Box::new([ByteRange::FromStart(1, Some(1)), ByteRange::Suffix(1)].into_iter())
-            )?
-            .unwrap()
-            .collect::<Result<Vec<_>, _>>()?,
+        partial.values.collect::<Result<Vec<_>, _>>()?,
         vec![vec![1], vec![3]]
     );
     assert_eq!(
@@ -252,16 +254,17 @@ pub async fn async_store_read<T: AsyncReadableStorageTraits>(
     assert_eq!(store.size_key(&"a/b".try_into()?).await?, Some(4));
     assert_eq!(store.size_key(&"a/c".try_into()?).await?, Some(1));
     assert_eq!(store.size_key(&"i/j/k".try_into()?).await?, Some(2));
+    let partial = store
+        .get_partial_many(
+            &"a/b".try_into()?,
+            Box::new([ByteRange::FromStart(1, Some(1)), ByteRange::Suffix(1)].into_iter()),
+        )
+        .await?
+        .unwrap();
+    // Stores need not report the size of the value
+    assert!(partial.size.is_none_or(|size| size == 4));
     assert_eq!(
-        store
-            .get_partial_many(
-                &"a/b".try_into()?,
-                Box::new([ByteRange::FromStart(1, Some(1)), ByteRange::Suffix(1)].into_iter())
-            )
-            .await?
-            .unwrap()
-            .try_collect::<Vec<_>>()
-            .await?,
+        partial.values.try_collect::<Vec<_>>().await?,
         vec![vec![1], vec![3]]
     );
     assert_eq!(

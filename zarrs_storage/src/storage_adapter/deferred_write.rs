@@ -13,13 +13,13 @@ use crate::byte_range::{ByteRange, ByteRangeIterator};
 use crate::storage_sync::apply_offset_values;
 #[cfg(feature = "async")]
 use crate::{
-    AsyncListableStorageTraits, AsyncMaybeBytesIterator, AsyncReadableStorageTraits,
+    AsyncListableStorageTraits, AsyncMaybePartialValues, AsyncReadableStorageTraits,
     AsyncWritableStorageTraits,
 };
 use crate::{
     CowBytes, MaybeBytes, OffsetBytesIterator, StorageError, StoreKey, StoreKeys,
     StoreKeysPrefixes, StorePrefix, StorePrefixes, SyncListableStorageTraits,
-    SyncMaybeBytesIterator, SyncReadableStorageTraits, SyncWritableStorageTraits,
+    SyncMaybePartialValues, SyncReadableStorageTraits, SyncWritableStorageTraits,
 };
 
 /// The default number of keys an asynchronous flush copies at once.
@@ -357,7 +357,7 @@ where
         &'a self,
         key: &StoreKey,
         byte_ranges: ByteRangeIterator<'a>,
-    ) -> Result<SyncMaybeBytesIterator<'a>, StorageError> {
+    ) -> Result<SyncMaybePartialValues<'a>, StorageError> {
         match self.route(key) {
             Route::Staging => {
                 let byte_ranges: Vec<ByteRange> = byte_ranges.collect();
@@ -542,7 +542,7 @@ where
         &'a self,
         key: &StoreKey,
         byte_ranges: ByteRangeIterator<'a>,
-    ) -> Result<AsyncMaybeBytesIterator<'a>, StorageError> {
+    ) -> Result<AsyncMaybePartialValues<'a>, StorageError> {
         match self.route(key) {
             Route::Staging => {
                 let byte_ranges: Vec<ByteRange> = byte_ranges.collect();
@@ -760,7 +760,7 @@ mod tests {
             &'a self,
             key: &StoreKey,
             byte_ranges: ByteRangeIterator<'a>,
-        ) -> Result<SyncMaybeBytesIterator<'a>, StorageError> {
+        ) -> Result<SyncMaybePartialValues<'a>, StorageError> {
             SyncReadableStorageTraits::get_partial_many(&self.inner, key, byte_ranges)
         }
         fn size_key(&self, key: &StoreKey) -> Result<Option<u64>, StorageError> {
@@ -828,7 +828,7 @@ mod tests {
             &'a self,
             key: &StoreKey,
             byte_ranges: ByteRangeIterator<'a>,
-        ) -> Result<AsyncMaybeBytesIterator<'a>, StorageError> {
+        ) -> Result<AsyncMaybePartialValues<'a>, StorageError> {
             AsyncReadableStorageTraits::get_partial_many(&self.inner, key, byte_ranges).await
         }
         async fn size_key(&self, key: &StoreKey) -> Result<Option<u64>, StorageError> {

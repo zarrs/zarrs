@@ -16,7 +16,7 @@ use zarrs::array::{Array, ArrayBuilder, ArrayBytes, CowBytes, data_type};
 use zarrs::storage::store::MemoryStore;
 use zarrs::storage::{
     MaybeBytes, OffsetBytesIterator, StorageError, StoreKey, StoreKeys, StoreKeysPrefixes,
-    StorePrefix, SyncListableStorageTraits, SyncMaybeBytesIterator, SyncReadableStorageTraits,
+    StorePrefix, SyncListableStorageTraits, SyncMaybePartialValues, SyncReadableStorageTraits,
     SyncWritableStorageTraits,
 };
 use zarrs_storage::byte_range::ByteRangeIterator;
@@ -80,7 +80,7 @@ impl SyncReadableStorageTraits for PtrRecordingStore {
         &'a self,
         key: &StoreKey,
         byte_ranges: ByteRangeIterator<'a>,
-    ) -> Result<SyncMaybeBytesIterator<'a>, StorageError> {
+    ) -> Result<SyncMaybePartialValues<'a>, StorageError> {
         self.inner.get_partial_many(key, byte_ranges)
     }
 

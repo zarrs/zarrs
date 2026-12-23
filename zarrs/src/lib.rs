@@ -219,7 +219,7 @@
 //!  - `Send` and `Sync` are relaxed automatically on wasm targets without threads (e.g. `wasm32-unknown-unknown` and `wasm32-wasip2` without the `atomics` target feature):
 //!    - [`MaybeSend`](storage::MaybeSend) and [`MaybeSync`](storage::MaybeSync) are no-op marker traits, so stores, codecs and data types need not be `Send` or `Sync`,
 //!    - async traits and their futures are `?Send`, and
-//!    - `AsyncMaybeBytesIterator` is a `LocalBoxStream`.
+//!    - `AsyncBytesIterator` is a `LocalBoxStream`.
 //!  - Other targets, including `wasm32-wasip1`, `wasm32-wasip1-threads` and builds with the `atomics` target feature, keep the `Send` and `Sync` requirements.
 //!    See the `auto` feature of [`maybe_send_sync`](https://docs.rs/maybe_send_sync/latest/maybe_send_sync/#features) for the relaxed targets.
 //!  - Forcing the relaxed bounds elsewhere with the `maybe_send_sync/not_send` feature is unsupported, as the parallel code paths require `Send` and `Sync`.

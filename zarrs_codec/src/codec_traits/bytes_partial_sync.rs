@@ -284,8 +284,8 @@ impl<TStorage: SyncReadableStorageTraits + 'static> SyncBytesPartialDecoderTrait
     ) -> Result<Option<Vec<CowBytes<'_>>>, CodecError> {
         let results = self.0.get_partial_many(&self.1, decoded_regions)?;
         if let Some(results) = results {
-            let mut outputs = Vec::with_capacity(results.size_hint().0);
-            for bytes in results {
+            let mut outputs = Vec::with_capacity(results.values.size_hint().0);
+            for bytes in results.values {
                 outputs.push(CowBytes::from(bytes?));
             }
             Ok(Some(outputs))

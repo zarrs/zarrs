@@ -11,8 +11,8 @@ use futures::StreamExt;
 use crate::byte_range::ByteRangeIterator;
 use crate::{
     AsyncListableStorageTraits, AsyncReadableStorageTraits, AsyncWritableStorageTraits, CowBytes,
-    MaybeSend, MaybeSync, OffsetBytesIterator, StorageError, StoreKey, StoreKeys,
-    StoreKeysPrefixes, StorePrefix, SyncListableStorageTraits, SyncMaybeBytesIterator,
+    MaybeSend, MaybeSync, OffsetBytesIterator, PartialValues, StorageError, StoreKey, StoreKeys,
+    StoreKeysPrefixes, StorePrefix, SyncListableStorageTraits, SyncMaybePartialValues,
     SyncReadableStorageTraits, SyncWritableStorageTraits,
 };
 
@@ -64,9 +64,13 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits, TBlockOn: AsyncToSyncBlockOn
         &'a self,
         key: &StoreKey,
         byte_ranges: ByteRangeIterator<'a>,
-    ) -> Result<SyncMaybeBytesIterator<'a>, StorageError> {
+    ) -> Result<SyncMaybePartialValues<'a>, StorageError> {
         let results = self.block_on(self.storage.get_partial_many(key, byte_ranges))?;
-        if let Some(mut results) = results {
+        if let Some(PartialValues {
+            values: mut results,
+            size,
+        }) = results
+        {
             let results = self.block_on(async {
                 let mut values = Vec::with_capacity(results.size_hint().0);
                 while let Some(value) = results.next().await {
@@ -74,7 +78,10 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits, TBlockOn: AsyncToSyncBlockOn
                 }
                 values
             });
-            Ok(Some(Box::new(results.into_iter())))
+            Ok(Some(PartialValues {
+                values: Box::new(results.into_iter()),
+                size,
+            }))
         } else {
             Ok(None)
         }

@@ -6,12 +6,12 @@ use std::sync::Arc;
 use crate::byte_range::ByteRangeIterator;
 #[cfg(feature = "async")]
 use crate::{
-    AsyncListableStorageTraits, AsyncMaybeBytesIterator, AsyncReadableStorageTraits,
+    AsyncListableStorageTraits, AsyncMaybePartialValues, AsyncReadableStorageTraits,
     AsyncWritableStorageTraits,
 };
 use crate::{
-    Bytes, CowBytes, MaybeBytes, OffsetBytesIterator, StorageError, StoreKey, StoreKeys,
-    StoreKeysPrefixes, StorePrefix, SyncListableStorageTraits, SyncMaybeBytesIterator,
+    Bytes, CowBytes, MaybeBytes, OffsetBytesIterator, PartialValues, StorageError, StoreKey,
+    StoreKeys, StoreKeysPrefixes, StorePrefix, SyncListableStorageTraits, SyncMaybePartialValues,
     SyncReadableStorageTraits, SyncWritableStorageTraits,
 };
 
@@ -122,10 +122,10 @@ impl<TStorage: ?Sized + SyncReadableStorageTraits> SyncReadableStorageTraits
         &'a self,
         key: &StoreKey,
         byte_ranges: ByteRangeIterator<'a>,
-    ) -> Result<SyncMaybeBytesIterator<'a>, StorageError> {
+    ) -> Result<SyncMaybePartialValues<'a>, StorageError> {
         let may_have_byte_ranges = byte_ranges.size_hint().1 != Some(0);
         let values = self.storage.get_partial_many(key, byte_ranges)?;
-        if let Some(values) = values {
+        if let Some(PartialValues { values, size }) = values {
             let values = values.collect::<Vec<_>>();
             let bytes_read = values
                 .iter()
@@ -133,7 +133,10 @@ impl<TStorage: ?Sized + SyncReadableStorageTraits> SyncReadableStorageTraits
                 .sum();
             self.bytes_read.fetch_add(bytes_read, Ordering::Relaxed);
             self.reads.fetch_add(values.len(), Ordering::Relaxed);
-            Ok(Some(Box::new(values.into_iter())))
+            Ok(Some(PartialValues {
+                values: Box::new(values.into_iter()),
+                size,
+            }))
         } else {
             if may_have_byte_ranges {
                 // If the key is found to be empty, consider that as a read
@@ -246,10 +249,10 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits> AsyncReadableStorageTraits
         &'a self,
         key: &StoreKey,
         byte_ranges: ByteRangeIterator<'a>,
-    ) -> Result<AsyncMaybeBytesIterator<'a>, StorageError> {
+    ) -> Result<AsyncMaybePartialValues<'a>, StorageError> {
         let may_have_byte_ranges = byte_ranges.size_hint().1 != Some(0);
         let values = self.storage.get_partial_many(key, byte_ranges).await?;
-        if let Some(values) = values {
+        if let Some(PartialValues { values, size }) = values {
             use futures::{stream, StreamExt};
             let values = values.collect::<Vec<_>>().await;
             let bytes_read = values
@@ -258,7 +261,10 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits> AsyncReadableStorageTraits
                 .sum();
             self.bytes_read.fetch_add(bytes_read, Ordering::Relaxed);
             self.reads.fetch_add(values.len(), Ordering::Relaxed);
-            Ok(Some(Box::pin(stream::iter(values))))
+            Ok(Some(PartialValues {
+                values: Box::pin(stream::iter(values)),
+                size,
+            }))
         } else {
             if may_have_byte_ranges {
                 // If the key is found to be empty, consider that as a read

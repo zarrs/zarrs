@@ -19,7 +19,7 @@
 //! maybe_send_sync = { version = "0.1.2", features = ["async_trait"] }
 //! ```
 //! The attribute applies `#[async_trait]`, or `#[async_trait(?Send)]` on wasm targets without threads where [`MaybeSend`] does not require [`Send`].
-//! Box the streams of `AsyncMaybeBytesIterator` with [`Box::pin`], which coerces to the `BoxStream` or `LocalBoxStream` it holds.
+//! Box the stream of an `AsyncBytesIterator` with [`Box::pin`], which coerces to the `BoxStream` or `LocalBoxStream` it holds.
 //!
 //! ## Licence
 //! `zarrs_storage` is licensed under either of
@@ -129,31 +129,61 @@ pub type Bytes = bytes::Bytes;
 pub type MaybeBytes = Option<Bytes>;
 
 /// An iterator of [`Bytes`].
-type SyncBytesIterator<'a> = Box<dyn Iterator<Item = Result<Bytes, StorageError>> + 'a>;
+pub type SyncBytesIterator<'a> = Box<dyn Iterator<Item = Result<Bytes, StorageError>> + 'a>;
 
-/// An iterator of [`Bytes`] which may be [`None`] indicating the bytes are not present.
-pub type SyncMaybeBytesIterator<'a> = Option<SyncBytesIterator<'a>>;
+/// Values read from byte ranges of a stored value.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub struct PartialValues<T> {
+    /// The value of each byte range, in order.
+    pub values: T,
+    /// The size in bytes of the whole stored value, if the store learned it from the read.
+    ///
+    /// Stores must not make an extra request to report it.
+    /// Use `size_key` if it is needed and this is [`None`].
+    pub size: Option<u64>,
+}
+
+impl<T> PartialValues<T> {
+    /// Create new [`PartialValues`] of a stored value with an unknown size.
+    #[must_use]
+    pub const fn new(values: T) -> Self {
+        Self { values, size: None }
+    }
+
+    /// Set the size in bytes of the whole stored value.
+    #[must_use]
+    pub fn with_size(mut self, size: Option<u64>) -> Self {
+        self.size = size;
+        self
+    }
+}
+
+/// [`PartialValues`] read synchronously, or [`None`] if the key is not found.
+pub type SyncMaybePartialValues<'a> = Option<PartialValues<SyncBytesIterator<'a>>>;
 
 #[cfg(feature = "async")]
 maybe_send_sync::cfg_send! {
     /// An asynchronous iterator of [`Bytes`].
-    type AsyncBytesIterator<'a> = futures::stream::BoxStream<'a, Result<Bytes, StorageError>>;
+    ///
+    /// Box streams with [`Box::pin`], which coerces to a [`BoxStream`](futures::stream::BoxStream),
+    /// or to a [`LocalBoxStream`](futures::stream::LocalBoxStream) where [`MaybeSend`] does not
+    /// require [`Send`].
+    pub type AsyncBytesIterator<'a> = futures::stream::BoxStream<'a, Result<Bytes, StorageError>>;
 }
 
 #[cfg(feature = "async")]
 maybe_send_sync::cfg_not_send! {
     /// An asynchronous iterator of [`Bytes`], which is not [`Send`] where
     /// [`MaybeSend`] does not require it.
-    type AsyncBytesIterator<'a> = futures::stream::LocalBoxStream<'a, Result<Bytes, StorageError>>;
+    ///
+    /// Box streams with [`Box::pin`].
+    pub type AsyncBytesIterator<'a> = futures::stream::LocalBoxStream<'a, Result<Bytes, StorageError>>;
 }
 
 #[cfg(feature = "async")]
-/// An asynchronous iterator of [`Bytes`] which may be [`None`] indicating the bytes are not present.
-///
-/// The stream is a [`BoxStream`](futures::stream::BoxStream), or a
-/// [`LocalBoxStream`](futures::stream::LocalBoxStream) where [`MaybeSend`] does not require [`Send`].
-/// Box streams with [`Box::pin`], which coerces to either.
-pub type AsyncMaybeBytesIterator<'a> = Option<AsyncBytesIterator<'a>>;
+/// [`PartialValues`] read asynchronously, or [`None`] if the key is not found.
+pub type AsyncMaybePartialValues<'a> = Option<PartialValues<AsyncBytesIterator<'a>>>;
 
 /// This trait combines [`Iterator<Item = (ByteOffset, T)>`] and [`MaybeSend`],
 /// as they cannot be combined together directly in function signatures.
