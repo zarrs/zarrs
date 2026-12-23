@@ -311,3 +311,72 @@ async fn async_partial_encode_rejects_corrupt_subchunk_encoded_size() {
         );
     }
 }
+
+#[test]
+#[ignore = "partial encoding accepts a subchunk that overlaps the shard index"] // FIXME
+fn partial_encode_rejects_straddling_subchunk_overlapping_trailing_index() {
+    let res = Resources::default();
+    let options = CodecOptions::default();
+    // DATA is 4 bytes (0..4) followed by the 64-byte trailing index (4..68).
+    // Subchunk [1, 1] at 2..6 has valid 4-byte encoded size, but overlaps the trailing index.
+    let shard = encoded_shard(ShardingIndexLocation::End, 2, 4);
+    let subset = ArraySubset::new_with_ranges(&[3..4, 3..4]);
+    let generic_indexer = vec![vec![3u64, 3]];
+
+    for use_subset in [true, false] {
+        let array = array(ShardingIndexLocation::End, Inner::Bytes, shard.clone());
+        let encoder = array.partial_encoder(&[0, 0], &res).unwrap();
+        let result = if use_subset {
+            encoder.partial_encode(
+                &subset,
+                &zarrs::array::ArrayBytes::from([99u8].as_slice()),
+                &options,
+                &res,
+            )
+        } else {
+            encoder.partial_encode(
+                &generic_indexer,
+                &zarrs::array::ArrayBytes::from([99u8].as_slice()),
+                &options,
+                &res,
+            )
+        };
+        assert!(result.is_err(), "use_subset={use_subset}");
+    }
+}
+
+#[cfg(feature = "async")]
+#[tokio::test]
+#[ignore = "partial encoding accepts a subchunk that overlaps the shard index"] // FIXME
+async fn async_partial_encode_rejects_straddling_subchunk_overlapping_trailing_index() {
+    let res = Resources::default();
+    let options = CodecOptions::default();
+    let shard = encoded_shard(ShardingIndexLocation::End, 2, 4);
+    let subset = ArraySubset::new_with_ranges(&[3..4, 3..4]);
+    let generic_indexer = vec![vec![3u64, 3]];
+
+    for use_subset in [true, false] {
+        let array = array(ShardingIndexLocation::End, Inner::Bytes, shard.clone());
+        let encoder = array.async_partial_encoder(&[0, 0], &res).await.unwrap();
+        let result = if use_subset {
+            encoder
+                .partial_encode(
+                    &subset,
+                    &zarrs::array::ArrayBytes::from([99u8].as_slice()),
+                    &options,
+                    &res,
+                )
+                .await
+        } else {
+            encoder
+                .partial_encode(
+                    &generic_indexer,
+                    &zarrs::array::ArrayBytes::from([99u8].as_slice()),
+                    &options,
+                    &res,
+                )
+                .await
+        };
+        assert!(result.is_err(), "use_subset={use_subset}");
+    }
+}
