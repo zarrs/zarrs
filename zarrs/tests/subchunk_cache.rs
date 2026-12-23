@@ -22,8 +22,8 @@ use zarrs::array::cache::{
 use zarrs::array::codec::array_to_bytes::sharding::ShardingCodecBuilder;
 use zarrs::array::{
     Array, ArrayBuilder, ArrayBytes, ArrayBytesFixedDisjointView, ArrayBytesTarget, ArrayCached,
-    ArrayError, ArraySubset, CodecOptions, DataType, ElementOrder, FillValue, Resources,
-    SyncArrayReadOps, data_type,
+    ArrayError, ArraySubset, CodecError, CodecOptions, CowBytes, DataType, ElementOrder, FillValue,
+    Resources, SyncArrayReadOps, data_type,
 };
 #[cfg(feature = "async")]
 use zarrs::storage::AsyncReadableWritableStorageTraits;
@@ -549,6 +549,61 @@ mod subchunk_cache {
             )
             .await?;
         assert_eq!(cached.cache().subchunks().len().await, 1 + 16);
+        Ok(())
+    }
+
+    #[ambisync::test]
+    async fn async_subchunk_cache_does_not_retain_encoded_chunks() -> TestResult {
+        // Uncompressed subchunks decode to slices of the encoded shard
+        for (data_type, nested) in [
+            (TestDataType::UInt16, false),
+            (TestDataType::UInt16, true),
+            (TestDataType::OptionalUInt16, false),
+        ] {
+            let array =
+                async_sharded_array(Arc::new(MemoryStore::default()), nested, data_type).await?;
+            // A single subchunk, and many subchunks
+            for subset in [[5..6, 5..6], [4..12, 4..12]] {
+                let cached = ArrayCached::new(
+                    array.clone(),
+                    SubchunkCache::new(
+                        0,
+                        AsyncChunkCacheDecoded::new_chunk_limit(64),
+                        AsyncChunkCacheEncoded::new_chunk_limit(4),
+                    ),
+                );
+                cached
+                    .async_retrieve_array_subset::<ArrayBytes>(
+                        &ArraySubset::new_with_ranges(&subset),
+                        &Resources::default(),
+                    )
+                    .await?;
+                let missing = || Err(ArrayError::from(CodecError::from("subchunk is not cached")));
+                let subchunk = cached
+                    .cache()
+                    .subchunks()
+                    .try_get_or_insert_with(
+                        [1, 1].as_slice().into(),
+                        ambisync::alt!(
+                            sync => &mut || missing(),
+                            async => std::pin::pin!(async { missing() })
+                        ),
+                    )
+                    .await?
+                    .expect("subchunk is not the fill value");
+                let data = match &*subchunk {
+                    ArrayBytes::Optional(optional) => optional.data(),
+                    bytes => bytes,
+                };
+                let ArrayBytes::Fixed(CowBytes::Shared(bytes)) = data else {
+                    panic!("expected shared fixed length bytes");
+                };
+                assert!(
+                    bytes.is_unique(),
+                    "{data_type:?} nested={nested} {subset:?}"
+                );
+            }
+        }
         Ok(())
     }
 
