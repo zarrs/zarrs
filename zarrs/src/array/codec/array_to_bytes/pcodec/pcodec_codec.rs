@@ -1,8 +1,6 @@
 use std::mem::MaybeUninit;
 use std::sync::Arc;
-use zarrs_codec::{
-    ArrayBytesTarget, BytesDecodeInput, InvalidBytesLengthError, decode_into_array_bytes_target,
-};
+use zarrs_codec::decode_into_array_bytes_target;
 
 use pco::standalone::guarantee::file_size;
 use pco::{ChunkConfig, DeltaSpec, ModeSpec, PagingSpec};
@@ -16,12 +14,7 @@ use crate::array::{
     ChunkShapeTraits, DataType, FillValue, convert_from_bytes_slice, transmute_to_bytes_vec,
 };
 use std::num::NonZeroU64;
-use zarrs_codec::{
-    ArrayBytes, ArrayCodecTraits, ArrayToBytesCodecTraits, BytesRepresentation, CodecCreateError,
-    CodecError, CodecMetadataOptions, CodecOptions, CodecSpecificOptions, CodecTraits,
-    ComputeResources, CowBytes, PartialDecoderCapability, PartialEncoderCapability,
-    RecommendedConcurrency, UnboundArrayToBytesCodecTraits,
-};
+use zarrs_codec::sync_prelude::array_to_bytes::*;
 use zarrs_metadata::Configuration;
 use zarrs_metadata_ext::codec::pcodec::{
     PcodecDeltaSpecConfiguration, PcodecModeSpecConfiguration, PcodecPagingSpecConfiguration,

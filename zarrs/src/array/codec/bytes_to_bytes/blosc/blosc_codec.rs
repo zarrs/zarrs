@@ -10,10 +10,7 @@ pub use blosc_codec_impl::BloscCodec;
 
 use std::mem::MaybeUninit;
 
-use zarrs_codec::{
-    BytesRepresentation, BytesToBytesCodecDirectDecodeTraits, CodecError, CodecOptions,
-    ComputeResources, CowBytes, InvalidBytesLengthError,
-};
+use zarrs_codec::sync_prelude::bytes_to_bytes::*;
 
 use super::blosc_impl::{blosc_decompress_bytes_into, blosc_validate};
 

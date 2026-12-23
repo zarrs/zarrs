@@ -10,13 +10,9 @@ use super::{
 use crate::array::{DataType, FillValue};
 use crate::convert::data_type_metadata_v2_to_v3;
 use std::num::NonZeroU64;
+use zarrs_codec::sync_prelude::array_to_array::*;
 use zarrs_codec::{
-    ArrayBytes, ArrayBytesFixedDisjointView, ArrayBytesTarget, ArrayCodecTraits,
-    ArrayToArrayCodecGeometryIdentityTraits, ArrayToArrayCodecTraits, CodecCreateError, CodecError,
-    CodecMetadataOptions, CodecOptions, CodecSpecificOptions, CodecTraits, ComputeResources,
-    ExpectedOptionalBytesError, InvalidBytesLengthError, PartialDecoderCapability,
-    PartialEncoderCapability, RecommendedConcurrency, UnboundArrayToArrayCodecTraits,
-    decode_into_array_bytes_target,
+    ArrayBytesFixedDisjointView, ExpectedOptionalBytesError, decode_into_array_bytes_target,
 };
 use zarrs_metadata::Configuration;
 use zarrs_metadata::v2::DataTypeMetadataV2;

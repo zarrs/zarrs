@@ -3,18 +3,10 @@ use std::sync::Arc;
 
 use super::{VlenCodecConfiguration, VlenCodecConfigurationV0_1, vlen_partial_decoder};
 use crate::array::codec::BytesCodec;
-use crate::array::{
-    ArrayBytes, BytesRepresentation, CodecChain, CodecChainBound, CowBytes, DataType, Endianness,
-    FillValue,
-};
-use zarrs_codec::{
-    ArrayCodecTraits, ArrayToBytesCodecTraits, CodecCreateError, CodecError, CodecMetadataOptions,
-    CodecOptions, CodecSpecificOptions, CodecTraits, ComputeResources, PartialDecoderCapability,
-    PartialEncoderCapability, RecommendedConcurrency, Resources, SyncArrayPartialDecoderTraits,
-    SyncBytesPartialDecoderTraits, UnboundArrayToBytesCodecTraits,
-};
+use crate::array::{CodecChain, CodecChainBound, DataType, Endianness, FillValue};
 #[cfg(feature = "async")]
-use zarrs_codec::{AsyncArrayPartialDecoderTraits, AsyncBytesPartialDecoderTraits};
+use zarrs_codec::async_prelude::array_to_bytes::*;
+use zarrs_codec::sync_prelude::array_to_bytes::*;
 use zarrs_metadata::Configuration;
 use zarrs_metadata_ext::codec::vlen::{VlenIndexDataType, VlenIndexLocation};
 use zarrs_plugin::{ExtensionAliasesV3, ZarrVersion};

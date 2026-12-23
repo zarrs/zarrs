@@ -2,16 +2,10 @@ use std::collections::HashMap;
 use std::num::NonZeroU64;
 use std::sync::Arc;
 
-use zarrs_codec::{
-    ArrayBytes, ArrayBytesTarget, ArrayCodecTraits, ArrayToArrayCodecGeometryIdentityTraits,
-    ArrayToArrayCodecTraits, CodecCreateError, CodecError, CodecMetadataOptions, CodecOptions,
-    CodecSpecificOptions, CodecTraits, ComputeResources, InvalidBytesLengthError,
-    PartialDecoderCapability, PartialEncoderCapability, RecommendedConcurrency, Resources,
-    SyncArrayPartialDecoderTraits, SyncArrayPartialEncoderTraits, UnboundArrayToArrayCodecTraits,
-    decode_into_array_bytes_target,
-};
 #[cfg(feature = "async")]
-use zarrs_codec::{AsyncArrayPartialDecoderTraits, AsyncArrayPartialEncoderTraits};
+use zarrs_codec::async_prelude::array_to_array::*;
+use zarrs_codec::decode_into_array_bytes_target;
+use zarrs_codec::sync_prelude::array_to_array::*;
 use zarrs_data_type::codec_traits::cast_value::{
     CastValueDataTypeExt, CastValueDataTypeTraits, CastValueDataTypeTraitsArc, CastValueKernel,
     CastValueOutOfRangeMode as DataTypeCastValueOutOfRangeMode,

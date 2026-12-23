@@ -14,16 +14,9 @@ use crate::array::chunk_grid::RegularBoundedChunkGrid;
 use crate::array::codec::array_to_bytes::sharding::{
     calculate_chunks_per_shard, compute_index_encoded_size, subchunk_grid,
 };
-use crate::array::{
-    ArrayBytes, ChunkShape, ChunkShapeTraits, CodecChainBound, CowBytes, DataType,
-    transmute_to_bytes,
-};
-use zarrs_codec::{
-    ArrayCodecTraits, ArrayToBytesCodecTraits, CodecError, CodecOptions, Resources,
-    SyncArrayPartialDecoderSubchunkingTraits, SyncArrayPartialDecoderTraits,
-    SyncArrayPartialEncoderTraits, SyncBytesPartialDecoderTraits, SyncBytesPartialEncoderTraits,
-    update_array_bytes,
-};
+use crate::array::{ChunkShape, ChunkShapeTraits, CodecChainBound, DataType, transmute_to_bytes};
+use zarrs_codec::sync_prelude::array_to_bytes::*;
+use zarrs_codec::update_array_bytes;
 use zarrs_storage::StorageError;
 use zarrs_storage::byte_range::ByteRange;
 

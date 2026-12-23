@@ -2,28 +2,19 @@
 
 use std::sync::Arc;
 
-use zarrs_codec::{
-    ArrayBytesTarget, ArrayCodecTraits, ArrayToBytesCodecTraits, BytesDecodeInput,
-    CodecCreateError, CodecError, CodecMetadataOptions, CodecOptions, CodecSpecificOptions,
-    CodecTraits, ComputeResources, InvalidBytesLengthError, PartialDecoderCapability,
-    PartialEncoderCapability, RecommendedConcurrency, Resources, SyncArrayPartialDecoderTraits,
-    SyncArrayPartialEncoderTraits, SyncBytesPartialDecoderTraits, SyncBytesPartialEncoderTraits,
-    UnboundArrayToBytesCodecTraits, decode_into_array_bytes_target,
-};
+#[cfg(feature = "async")]
+use zarrs_codec::async_prelude::array_to_bytes::*;
+use zarrs_codec::decode_into_array_bytes_target;
+use zarrs_codec::sync_prelude::array_to_bytes::*;
 use zarrs_plugin::{ExtensionAliasesV3, ZarrVersion};
 
 use super::{
     BytesCodecConfiguration, BytesCodecConfigurationV1, BytesDataTypeExt, BytesDataTypeTraitsArc,
     Endianness, bytes_codec_partial,
 };
-use crate::array::{ArrayBytes, BytesRepresentation, CowBytes, DataType, FillValue};
+use crate::array::{DataType, FillValue};
 use std::num::NonZeroU64;
 
-#[cfg(feature = "async")]
-use zarrs_codec::{
-    AsyncArrayPartialDecoderTraits, AsyncArrayPartialEncoderTraits, AsyncBytesPartialDecoderTraits,
-    AsyncBytesPartialEncoderTraits,
-};
 use zarrs_metadata::Configuration;
 
 /// A `bytes` codec implementation.
@@ -464,7 +455,6 @@ mod tests {
     use super::*;
     use crate::array::{ArrayBytesFixedDisjointView, ArraySubset, data_type};
     use unsafe_cell_slice::UnsafeCellSlice;
-    use zarrs_codec::ArrayToBytesCodecDecodeIntoExt as _;
     fn decode_into_view(
         codec: &Arc<dyn ArrayToBytesCodecTraits>,
         input: BytesDecodeInput<'_>,

@@ -57,7 +57,7 @@ use zarrs_metadata::v3::MetadataV3;
 pub use zstd_codec::ZstdCodec;
 pub use zstd_options::ZstdCodecOptions;
 
-use zarrs_codec::{Codec, CodecPluginV2, CodecPluginV3, CodecTraitsV2, CodecTraitsV3};
+use zarrs_codec::prelude::*;
 pub use zarrs_metadata_ext::codec::zstd::{
     ZstdCodecConfiguration, ZstdCodecConfigurationNumcodecs, ZstdCodecConfigurationV1,
     ZstdCompressionLevel,

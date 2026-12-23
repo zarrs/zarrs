@@ -3,16 +3,9 @@ use std::sync::Arc;
 use super::{get_squeezed_array_subset, get_squeezed_indexer};
 use crate::array::{ChunkGrid, DataType};
 use std::num::NonZeroU64;
-use zarrs_codec::{
-    ArrayBytes, ArrayToArrayCodecGeometryTraits, CodecError, CodecOptions, Resources,
-    SyncArrayPartialDecoderSubchunkingTraits, SyncArrayPartialDecoderTraits,
-    SyncArrayPartialEncoderTraits,
-};
 #[cfg(feature = "async")]
-use zarrs_codec::{
-    AsyncArrayPartialDecoderSubchunkingTraits, AsyncArrayPartialDecoderTraits,
-    AsyncArrayPartialEncoderTraits,
-};
+use zarrs_codec::async_prelude::array_to_array::*;
+use zarrs_codec::sync_prelude::array_to_array::*;
 use zarrs_storage::StorageError;
 
 use super::squeeze_codec::SqueezeCodecBound;

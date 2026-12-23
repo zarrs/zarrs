@@ -4,18 +4,11 @@ use super::{
     apply_permutation, get_transposed_array_subset, get_transposed_indexer, inverse_permutation,
     permute,
 };
-use crate::array::{ArrayBytes, ChunkGrid, ChunkShape, DataType};
+use crate::array::{ChunkGrid, ChunkShape, DataType};
 use std::num::NonZeroU64;
-use zarrs_codec::{
-    ArrayToArrayCodecGeometryTraits, CodecError, CodecOptions, Resources,
-    SyncArrayPartialDecoderSubchunkingTraits, SyncArrayPartialDecoderTraits,
-    SyncArrayPartialEncoderTraits,
-};
 #[cfg(feature = "async")]
-use zarrs_codec::{
-    AsyncArrayPartialDecoderSubchunkingTraits, AsyncArrayPartialDecoderTraits,
-    AsyncArrayPartialEncoderTraits,
-};
+use zarrs_codec::async_prelude::array_to_array::*;
+use zarrs_codec::sync_prelude::array_to_array::*;
 use zarrs_storage::StorageError;
 
 use super::transpose_codec::TransposeCodecBound;

@@ -8,15 +8,9 @@ use super::{
 };
 use crate::array::{DataType, FillValue};
 use std::num::NonZeroU64;
-use zarrs_codec::{
-    ArrayBytes, ArrayBytesTarget, ArrayCodecTraits, ArrayToArrayCodecGeometryIdentityTraits,
-    ArrayToArrayCodecTraits, CodecCreateError, CodecError, CodecMetadataOptions, CodecOptions,
-    CodecSpecificOptions, CodecTraits, ComputeResources, PartialDecoderCapability,
-    PartialEncoderCapability, RecommendedConcurrency, Resources, SyncArrayPartialDecoderTraits,
-    SyncArrayPartialEncoderTraits, UnboundArrayToArrayCodecTraits,
-};
 #[cfg(feature = "async")]
-use zarrs_codec::{AsyncArrayPartialDecoderTraits, AsyncArrayPartialEncoderTraits};
+use zarrs_codec::async_prelude::array_to_array::*;
+use zarrs_codec::sync_prelude::array_to_array::*;
 use zarrs_metadata::Configuration;
 
 /// A `bitround` codec implementation.

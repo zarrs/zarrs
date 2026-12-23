@@ -46,7 +46,7 @@ pub use pcodec_codec::PcodecCodec;
 use zarrs_metadata::v2::MetadataV2;
 use zarrs_metadata::v3::MetadataV3;
 
-use zarrs_codec::{Codec, CodecPluginV2, CodecPluginV3, CodecTraitsV2, CodecTraitsV3};
+use zarrs_codec::prelude::*;
 pub use zarrs_metadata_ext::codec::pcodec::{
     PcodecCodecConfiguration, PcodecCodecConfigurationLegacy, PcodecCodecConfigurationV1,
     PcodecCompressionLevel, PcodecDeltaEncodingOrder,

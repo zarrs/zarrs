@@ -3,10 +3,9 @@ use std::sync::Arc;
 use super::{
     blosc_decompress_bytes, blosc_decompress_bytes_partial, blosc_typesize, blosc_validate,
 };
-use crate::array::CowBytes;
 #[cfg(feature = "async")]
-use zarrs_codec::AsyncBytesPartialDecoderTraits;
-use zarrs_codec::{CodecError, CodecOptions, Resources, SyncBytesPartialDecoderTraits};
+use zarrs_codec::async_prelude::bytes_to_bytes::*;
+use zarrs_codec::sync_prelude::bytes_to_bytes::*;
 use zarrs_storage::StorageError;
 use zarrs_storage::byte_range::{ByteRangeIterator, InvalidByteRangeError};
 

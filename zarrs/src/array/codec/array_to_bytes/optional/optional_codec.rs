@@ -11,15 +11,9 @@ use zarrs_plugin::ZarrVersion;
 use super::{OptionalCodecConfiguration, OptionalCodecConfigurationV1};
 use crate::array::array_bytes_internal::offsets_from_usize;
 use crate::array::codec::{CodecChain, CodecChainBound};
-use crate::array::{
-    ArrayBytes, ArrayBytesOffsets, BytesRepresentation, ChunkShapeTraits, CowBytes, DataType,
-};
-use zarrs_codec::{
-    ArrayBytesMask, ArrayCodecTraits, ArrayToBytesCodecTraits, CodecCreateError, CodecError,
-    CodecMetadataOptions, CodecOptions, CodecSpecificOptions, CodecTraits, ComputeResources,
-    InvalidBytesLengthError, PartialDecoderCapability, PartialEncoderCapability,
-    RecommendedConcurrency, UnboundArrayToBytesCodecTraits,
-};
+use crate::array::{ArrayBytesOffsets, ChunkShapeTraits, DataType};
+use zarrs_codec::ArrayBytesMask;
+use zarrs_codec::sync_prelude::array_to_bytes::*;
 use zarrs_metadata::Configuration;
 
 /// An `optional` codec implementation.

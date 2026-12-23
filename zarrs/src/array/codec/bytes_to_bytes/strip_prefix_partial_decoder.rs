@@ -4,12 +4,11 @@ use bytes::Buf;
 
 use ambisync::ambisync;
 
-use crate::array::CowBytes;
-#[ambisync]
-use zarrs_codec::AsyncBytesPartialDecoderTraits;
-use zarrs_codec::{CodecError, CodecOptions, Resources, map_byte_ranges};
-use zarrs_storage::StorageError;
-use zarrs_storage::byte_range::{ByteRange, ByteRangeIterator};
+#[cfg(feature = "async")]
+use zarrs_codec::async_prelude::bytes_to_bytes::*;
+use zarrs_codec::map_byte_ranges;
+use zarrs_codec::sync_prelude::bytes_to_bytes::*;
+use zarrs_storage::prelude::*;
 
 /// Partial decoder for stripping a prefix (e.g. checksum).
 pub(crate) struct StripPrefixPartialDecoder<T: ?Sized> {

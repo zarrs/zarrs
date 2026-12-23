@@ -44,7 +44,7 @@ use zarrs_metadata::Endianness;
 use zarrs_metadata::v3::MetadataV3;
 
 use crate::array::DataType;
-use zarrs_codec::{Codec, CodecPluginV3, CodecTraitsV3};
+use zarrs_codec::prelude::*;
 pub use zarrs_metadata_ext::codec::packbits::{
     PackBitsCodecConfiguration, PackBitsCodecConfigurationV1,
 };

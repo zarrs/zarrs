@@ -104,7 +104,7 @@ use zfp_rs::{ZfpBitStream, ZfpConfig, ZfpHeaderMask, ZfpScalarType};
 use self::zfp_array::{ZfpArray, zfp_dims};
 use self::zfp_config::zfp_config;
 use crate::array::{ChunkShapeTraits, convert_from_bytes_slice};
-use zarrs_codec::{Codec, CodecError, CodecPluginV3, CodecTraitsV3};
+use zarrs_codec::prelude::*;
 pub use zarrs_metadata_ext::codec::zfp::{ZfpCodecConfiguration, ZfpCodecConfigurationV1, ZfpMode};
 
 zarrs_plugin::impl_extension_aliases!(ZfpCodec,

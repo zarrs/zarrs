@@ -1,6 +1,5 @@
 use std::num::NonZeroU64;
 use std::sync::Arc;
-use zarrs_codec::{Resources, SyncArrayPartialDecoderDecodeIntoExt as _};
 
 #[cfg(not(target_arch = "wasm32"))]
 use rayon::prelude::*;
@@ -14,15 +13,14 @@ use crate::IntoConcurrentLimitIterator;
 use crate::array::array_bytes_internal::{FixedDecodeBuffers, merge_chunks, optional_innermost};
 use crate::array::chunk_grid::RegularBoundedChunkGrid;
 use crate::array::{
-    ArrayBytes, ArrayIndices, ArraySubsetTraits, ChunkGrid, ChunkShape, CodecChainBound, CowBytes,
-    DataType, Indexer, ravel_indices,
+    ArrayIndices, ArraySubsetTraits, ChunkGrid, ChunkShape, CodecChainBound, DataType, Indexer,
+    ravel_indices,
 };
+use zarrs_codec::sync_prelude::array_to_bytes::*;
 use zarrs_codec::{
-    ArrayBytesTarget, ArrayCodecTraits, ArrayToBytesCodecDecodeIntoExt, ArrayToBytesCodecTraits,
-    ByteIntervalPartialDecoder, CodecError, CodecOptions, InvalidNumberOfElementsError,
-    SyncArrayPartialDecoderSubchunkingTraits, SyncArrayPartialDecoderTraits,
-    SyncBytesPartialDecoderTraits, copy_fill_value_into, copy_fill_value_into_elements,
-    decode_into_array_bytes_target, decode_into_array_bytes_target_elements,
+    ByteIntervalPartialDecoder, InvalidNumberOfElementsError, copy_fill_value_into,
+    copy_fill_value_into_elements, decode_into_array_bytes_target,
+    decode_into_array_bytes_target_elements,
 };
 use zarrs_storage::StorageError;
 use zarrs_storage::byte_range::{ByteLength, ByteOffset, ByteRange};

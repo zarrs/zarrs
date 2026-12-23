@@ -10,14 +10,9 @@ use crate::array::codec::bytes_to_bytes::checksum_partial_decoder::{
     ChecksumLocation, checksum_partial_decoder, checksum_partial_decoder_capability,
 };
 use crate::array::codec::bytes_to_bytes::into_owned_with_spare_capacity;
-use crate::array::{BytesRepresentation, CowBytes};
 #[cfg(feature = "async")]
-use zarrs_codec::AsyncBytesPartialDecoderTraits;
-use zarrs_codec::{
-    BytesToBytesCodecTraits, CodecCreateError, CodecError, CodecMetadataOptions, CodecOptions,
-    CodecTraits, ComputeResources, PartialDecoderCapability, PartialEncoderCapability,
-    RecommendedConcurrency, Resources, SyncBytesPartialDecoderTraits,
-};
+use zarrs_codec::async_prelude::bytes_to_bytes::*;
+use zarrs_codec::sync_prelude::bytes_to_bytes::*;
 use zarrs_metadata::Configuration;
 
 /// A `crc32c` codec implementation.

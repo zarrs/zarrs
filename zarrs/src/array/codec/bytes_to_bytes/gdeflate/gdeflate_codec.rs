@@ -1,19 +1,13 @@
 use super::gdeflate_decode_into;
 use std::sync::Arc;
 
-use zarrs_codec::CodecCreateError;
 use zarrs_plugin::ZarrVersion;
 
 use super::{
     GDEFLATE_STATIC_HEADER_LENGTH, GDeflateCodecConfiguration, GDeflateCodecConfigurationV0,
     GDeflateCompressionLevel, GDeflateCompressionLevelError, GDeflateCompressor, gdeflate_decode,
 };
-use crate::array::{BytesRepresentation, CowBytes, RecommendedConcurrency};
-use zarrs_codec::{
-    BytesToBytesCodecDirectDecodeTraits, BytesToBytesCodecTraits, CodecError, CodecMetadataOptions,
-    CodecOptions, CodecTraits, ComputeResources, PartialDecoderCapability,
-    PartialEncoderCapability,
-};
+use zarrs_codec::sync_prelude::bytes_to_bytes::*;
 use zarrs_metadata::Configuration;
 
 /// A `gdeflate` codec implementation.

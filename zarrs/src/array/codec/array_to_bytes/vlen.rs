@@ -105,14 +105,10 @@ use bytes::Bytes;
 
 use super::bytes::reverse_endianness;
 use crate::array::{
-    ArrayBytesOffsets, ChunkShape, ChunkShapeTraits, CodecChainBound, CowBytes, Endianness,
-    data_type,
+    ArrayBytesOffsets, ChunkShape, ChunkShapeTraits, CodecChainBound, Endianness, data_type,
 };
 pub use vlen_codec::VlenCodec;
-use zarrs_codec::{
-    ArrayCodecTraits, ArrayToBytesCodecTraits, Codec, CodecError, CodecOptions, CodecPluginV3,
-    CodecTraitsV3, ComputeResources, InvalidBytesLengthError,
-};
+use zarrs_codec::sync_prelude::array_to_bytes::*;
 use zarrs_metadata::v3::MetadataV3;
 use zarrs_metadata_ext::codec::vlen::VlenIndexLocation;
 pub use zarrs_metadata_ext::codec::vlen::{

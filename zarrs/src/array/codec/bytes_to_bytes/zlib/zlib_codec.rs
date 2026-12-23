@@ -2,16 +2,10 @@ use crate::array::codec::bytes_to_bytes::{DecompressProgress, decompress_stream_
 use std::io::{Cursor, Read};
 use std::sync::Arc;
 
-use zarrs_codec::CodecCreateError;
 use zarrs_plugin::ZarrVersion;
 
 use super::{ZlibCodecConfiguration, ZlibCodecConfigurationV1, ZlibCompressionLevel};
-use crate::array::{BytesRepresentation, CowBytes};
-use zarrs_codec::{
-    BytesToBytesCodecDirectDecodeTraits, BytesToBytesCodecTraits, CodecError, CodecMetadataOptions,
-    CodecOptions, CodecTraits, ComputeResources, PartialDecoderCapability,
-    PartialEncoderCapability, RecommendedConcurrency,
-};
+use zarrs_codec::sync_prelude::bytes_to_bytes::*;
 use zarrs_metadata::Configuration;
 
 /// A `zlib` codec implementation.

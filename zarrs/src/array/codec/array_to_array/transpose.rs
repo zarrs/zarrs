@@ -72,13 +72,9 @@ pub use transpose_codec::TransposeCodec;
 use zarrs_metadata::v3::MetadataV3;
 
 use crate::array::array_bytes_internal::offsets_from_usize;
-use crate::array::{
-    ArrayBytes, ArrayIndices, ArraySubset, ArraySubsetTraits, CowBytes, DataType, Indexer,
-    IndexerError,
-};
-use zarrs_codec::{
-    ArrayBytesMask, ArrayBytesOffsets, Codec, CodecError, CodecPluginV3, CodecTraitsV3,
-};
+use crate::array::{ArrayIndices, ArraySubset, ArraySubsetTraits, DataType, Indexer, IndexerError};
+use zarrs_codec::sync_prelude::array_to_array::*;
+use zarrs_codec::{ArrayBytesMask, ArrayBytesOffsets};
 pub use zarrs_metadata_ext::codec::transpose::{
     TransposeCodecConfiguration, TransposeCodecConfigurationV1, TransposeOrder, TransposeOrderError,
 };

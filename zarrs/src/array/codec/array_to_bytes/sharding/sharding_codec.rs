@@ -27,23 +27,13 @@ use crate::array::chunk_grid::{
 };
 use crate::array::concurrency::split_compute_resources;
 use crate::array::{
-    ArrayBytes, ArraySubset, BytesRepresentation, ChunkGrid, ChunkShape, ChunkShapeTraits,
-    CodecChainBound, CowBytes, DataType, FillValue, transmute_to_bytes_vec, unravel_index,
-};
-use zarrs_codec::{
-    ArrayBytesTarget, ArrayCodecTraits, ArrayToBytesCodecDecodeIntoExt as _,
-    ArrayToBytesCodecSubchunkingTraits, ArrayToBytesCodecTraits, BytesDecodeInput,
-    ChunkGridDecoded, ChunkGridDecodedRef, CodecCreateError, CodecError, CodecMetadataOptions,
-    CodecOptions, CodecSpecificOptions, CodecTraits, ComputeResources, PartialDecoderCapability,
-    PartialEncoderCapability, RecommendedConcurrency, Resources, SyncArrayPartialDecoderTraits,
-    SyncArrayPartialEncoderTraits, SyncBytesPartialDecoderTraits, SyncBytesPartialEncoderTraits,
-    UnboundArrayToBytesCodecTraits, copy_fill_value_into, decode_into_array_bytes_target,
+    ArraySubset, ChunkGrid, ChunkShape, ChunkShapeTraits, CodecChainBound, DataType, FillValue,
+    transmute_to_bytes_vec, unravel_index,
 };
 #[cfg(feature = "async")]
-use zarrs_codec::{
-    AsyncArrayPartialDecoderTraits, AsyncArrayPartialEncoderTraits, AsyncBytesPartialDecoderTraits,
-    AsyncBytesPartialEncoderTraits,
-};
+use zarrs_codec::async_prelude::array_to_bytes::*;
+use zarrs_codec::sync_prelude::array_to_bytes::*;
+use zarrs_codec::{copy_fill_value_into, decode_into_array_bytes_target};
 use zarrs_metadata::Configuration;
 use zarrs_plugin::{ExtensionAliasesV3, ZarrVersion};
 
