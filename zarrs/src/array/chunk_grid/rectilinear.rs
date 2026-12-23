@@ -67,17 +67,14 @@ use std::num::NonZeroU64;
 use std::sync::Arc;
 use thiserror::Error;
 
-use zarrs_chunk_grid::{ChunkGrid, ChunkGridCreateError, ChunkGridPlugin, ChunkGridTraits};
+use zarrs_chunk_grid::prelude::*;
 use zarrs_metadata::Configuration;
 use zarrs_metadata::v3::MetadataV3;
 pub use zarrs_metadata_ext::chunk_grid::rectilinear::{
     ChunkEdgeLengths, RectilinearChunkGridConfiguration, RunLengthElement,
 };
 
-use crate::array::{
-    ArrayIndices, ArrayShape, ChunkShape, IncompatibleDimensionError,
-    IncompatibleDimensionalityError,
-};
+use crate::array::IncompatibleDimensionError;
 
 zarrs_plugin::impl_extension_aliases!(RectilinearChunkGrid, v3: "rectilinear");
 

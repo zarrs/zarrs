@@ -37,7 +37,7 @@ use std::sync::Arc;
 pub use bytes_codec::BytesCodec;
 use zarrs_metadata::v3::MetadataV3;
 
-use zarrs_codec::{Codec, CodecPluginV3, CodecTraitsV3};
+use zarrs_codec::prelude::*;
 pub use zarrs_metadata_ext::codec::bytes::{BytesCodecConfiguration, BytesCodecConfigurationV1};
 
 // Re-export extension trait and macro from zarrs_data_type

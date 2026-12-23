@@ -1,6 +1,5 @@
 use std::sync::Arc;
 
-use zarrs_codec::CodecCreateError;
 use zarrs_plugin::ZarrVersion;
 
 use super::{Adler32CodecConfiguration, Adler32CodecConfigurationV1, CHECKSUM_SIZE};
@@ -10,14 +9,9 @@ use crate::array::codec::bytes_to_bytes::checksum_partial_decoder::{
     ChecksumLocation, checksum_partial_decoder, checksum_partial_decoder_capability,
 };
 use crate::array::codec::bytes_to_bytes::into_owned_with_spare_capacity;
-use crate::array::{BytesRepresentation, CowBytes};
 #[cfg(feature = "async")]
-use zarrs_codec::AsyncBytesPartialDecoderTraits;
-use zarrs_codec::{
-    BytesToBytesCodecTraits, CodecError, CodecMetadataOptions, CodecOptions, CodecTraits,
-    ComputeResources, PartialDecoderCapability, PartialEncoderCapability, RecommendedConcurrency,
-    Resources, SyncBytesPartialDecoderTraits,
-};
+use zarrs_codec::async_prelude::bytes_to_bytes::*;
+use zarrs_codec::sync_prelude::bytes_to_bytes::*;
 use zarrs_metadata::Configuration;
 use zarrs_metadata_ext::codec::adler32::Adler32CodecConfigurationChecksumLocation;
 

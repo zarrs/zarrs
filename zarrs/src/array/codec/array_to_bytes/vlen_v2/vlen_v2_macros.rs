@@ -48,19 +48,10 @@ macro_rules! vlen_v2_codec {
         use std::sync::Arc;
         use std::sync::{LazyLock, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
+        use zarrs_codec::sync_prelude::array_to_bytes::*;
         #[cfg(feature = "async")]
-        use zarrs_codec::{AsyncArrayPartialDecoderTraits, AsyncBytesPartialDecoderTraits};
-        use zarrs_codec::{
-            ArrayCodecTraits, SyncArrayPartialDecoderTraits, SyncArrayPartialEncoderTraits,
-            ArrayToBytesCodecTraits, SyncBytesPartialDecoderTraits, SyncBytesPartialEncoderTraits,
-            CodecCreateError, CodecError, CodecMetadataOptions, CodecOptions, CodecTraits,
-            ComputeResources, PartialDecoderCapability, PartialEncoderCapability,
-            RecommendedConcurrency, Resources, UnboundArrayToBytesCodecTraits,
-        };
-        use crate::array::{
-            codec::VlenV2Codec,
-            ArrayBytes, CowBytes, BytesRepresentation,
-        };
+        use zarrs_codec::async_prelude::array_to_bytes::*;
+        use crate::array::codec::VlenV2Codec;
         use zarrs_metadata::Configuration;
         use zarrs_plugin::{
             ExtensionAliasesConfig, ExtensionAliases,

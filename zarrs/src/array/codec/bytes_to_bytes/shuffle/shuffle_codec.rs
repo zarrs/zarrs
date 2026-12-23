@@ -1,16 +1,10 @@
 use std::mem::MaybeUninit;
 use std::sync::Arc;
 
-use zarrs_codec::CodecCreateError;
 use zarrs_plugin::ZarrVersion;
 
 use super::{ShuffleCodecConfiguration, ShuffleCodecConfigurationV1};
-use crate::array::{BytesRepresentation, CowBytes};
-use zarrs_codec::{
-    BytesToBytesCodecDirectDecodeTraits, BytesToBytesCodecTraits, CodecError, CodecMetadataOptions,
-    CodecOptions, CodecTraits, ComputeResources, InvalidBytesLengthError, PartialDecoderCapability,
-    PartialEncoderCapability, RecommendedConcurrency,
-};
+use zarrs_codec::sync_prelude::bytes_to_bytes::*;
 use zarrs_metadata::Configuration;
 
 /// A `shuffle` codec implementation.

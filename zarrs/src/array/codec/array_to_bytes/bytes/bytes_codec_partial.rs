@@ -1,20 +1,12 @@
 use std::num::NonZeroU64;
 use std::sync::Arc;
-use zarrs_codec::CowBytes;
 
 use super::bytes_codec::decoded_len;
 use super::{BytesDataTypeTraitsArc, Endianness};
-use crate::array::{ArrayBytes, DataType, FillValue, IndexerError, update_array_bytes};
-use zarrs_codec::{
-    ArrayPartialDecoderNoSubchunkingTraits, CodecError, CodecOptions, Resources,
-    SyncArrayPartialDecoderTraits, SyncArrayPartialEncoderTraits, SyncBytesPartialDecoderTraits,
-    SyncBytesPartialEncoderTraits,
-};
+use crate::array::{DataType, FillValue, IndexerError, update_array_bytes};
 #[cfg(feature = "async")]
-use zarrs_codec::{
-    AsyncArrayPartialDecoderTraits, AsyncArrayPartialEncoderTraits, AsyncBytesPartialDecoderTraits,
-    AsyncBytesPartialEncoderTraits,
-};
+use zarrs_codec::async_prelude::array_to_bytes::*;
+use zarrs_codec::sync_prelude::array_to_bytes::*;
 use zarrs_storage::StorageError;
 use zarrs_storage::byte_range::ByteRange;
 

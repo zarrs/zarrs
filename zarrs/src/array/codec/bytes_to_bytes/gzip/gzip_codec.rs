@@ -8,12 +8,7 @@ use super::{
     GzipCodecConfiguration, GzipCodecConfigurationV1, GzipCompressionLevel,
     GzipCompressionLevelError,
 };
-use crate::array::{BytesRepresentation, CowBytes};
-use zarrs_codec::{
-    BytesToBytesCodecDirectDecodeTraits, BytesToBytesCodecTraits, CodecCreateError, CodecError,
-    CodecMetadataOptions, CodecOptions, CodecTraits, ComputeResources, PartialDecoderCapability,
-    PartialEncoderCapability, RecommendedConcurrency,
-};
+use zarrs_codec::sync_prelude::bytes_to_bytes::*;
 use zarrs_metadata::Configuration;
 use zarrs_plugin::ZarrVersion;
 

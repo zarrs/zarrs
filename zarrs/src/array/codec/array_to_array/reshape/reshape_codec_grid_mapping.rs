@@ -58,9 +58,7 @@ use std::num::NonZeroU64;
 use std::sync::Arc;
 
 use zarrs_chunk_grid::{ChunkGrid, ChunkGridCreateError};
-use zarrs_codec::{
-    ChunkGridDecoded, ChunkGridDecodedRef, ChunkGridEncoded, ChunkGridEncodedRef, CodecError,
-};
+use zarrs_codec::sync_prelude::array_to_array::*;
 use zarrs_metadata::ChunkShape;
 use zarrs_metadata_ext::chunk_grid::rectilinear::ChunkEdgeLengths;
 use zarrs_metadata_ext::codec::reshape::{ReshapeDim, ReshapeShape};

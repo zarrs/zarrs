@@ -95,25 +95,21 @@ use std::num::NonZeroU64;
 use std::ops::Range;
 use std::sync::Arc;
 use zarrs_chunk_grid::{ChunkGridTraits, IndexerIterator};
-use zarrs_codec::{ArrayBytesMask, ComputeResources, CowBytes};
+use zarrs_codec::ArrayBytesMask;
 
 use crate::array::array_bytes_internal::split_optional;
 use crate::array::chunk_grid::RegularBoundedChunkGrid;
 use crate::array::concurrency::{split_compute_resources, split_resources};
 use crate::array::{
-    ArrayBytes, ArrayIndices, BytesRepresentation, ChunkGrid, ChunkShape, CodecChain,
-    CodecChainBound, DataType, FillValue, Indexer, IndexerError, RecommendedConcurrency,
-    ravel_indices,
+    ArrayIndices, ChunkGrid, ChunkShape, CodecChain, CodecChainBound, DataType, FillValue, Indexer,
+    IndexerError, ravel_indices,
 };
 pub use sharding_codec::{ShardingCodec, ShardingCodecBound};
 pub use sharding_codec_builder::ShardingCodecBuilder;
 pub(crate) use sharding_options::RequireDivisibleSubchunks;
 pub use sharding_options::{ShardingCodecOptions, SubchunkWriteOrder};
-use zarrs_codec::{
-    ArrayCodecTraits, ArrayToBytesCodecTraits, ChunkGridDecoded, Codec, CodecError, CodecOptions,
-    CodecPluginV3, CodecTraitsV3, InvalidNumberOfElementsError, Resources,
-    SyncBytesPartialDecoderTraits,
-};
+use zarrs_codec::InvalidNumberOfElementsError;
+use zarrs_codec::sync_prelude::array_to_bytes::*;
 use zarrs_metadata::v3::MetadataV3;
 pub use zarrs_metadata_ext::codec::sharding::{
     ShardingCodecConfiguration, ShardingCodecConfigurationV1, ShardingIndexLocation,
@@ -861,8 +857,6 @@ async fn decode_shard_index_async_partial_decoder(
 #[allow(clippy::cast_possible_truncation)]
 mod tests {
     use std::sync::{Arc, Mutex};
-
-    use zarrs_codec::ArrayToBytesCodecDecodeIntoExt as _;
 
     use super::*;
     use crate::array::codec::bytes_to_bytes::test_unbounded::TestUnboundedCodec;

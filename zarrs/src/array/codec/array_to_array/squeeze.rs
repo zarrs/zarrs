@@ -38,7 +38,7 @@ pub use squeeze_codec::SqueezeCodec;
 use zarrs_metadata::v3::MetadataV3;
 
 use crate::array::{ArrayIndices, ArraySubset, ArraySubsetTraits, Indexer};
-use zarrs_codec::{Codec, CodecError, CodecPluginV3, CodecTraitsV3};
+use zarrs_codec::prelude::*;
 pub use zarrs_metadata_ext::codec::squeeze::{
     SqueezeCodecConfiguration, SqueezeCodecConfigurationV0,
 };

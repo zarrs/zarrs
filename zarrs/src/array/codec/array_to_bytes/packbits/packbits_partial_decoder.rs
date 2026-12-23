@@ -1,5 +1,4 @@
 use std::sync::Arc;
-use zarrs_codec::Resources;
 
 #[cfg(feature = "async")]
 use async_generic::async_generic;
@@ -8,13 +7,10 @@ use std::ops::Range;
 
 use super::packbits_codec::PackBitsCodecBound;
 use super::unpack;
-use crate::array::{ArrayBytes, ChunkShape, CowBytes, DataType};
-use zarrs_codec::{
-    ArrayPartialDecoderNoSubchunkingTraits, CodecError, CodecOptions, InvalidBytesLengthError,
-    SyncArrayPartialDecoderTraits, SyncBytesPartialDecoderTraits,
-};
+use crate::array::{ChunkShape, DataType};
 #[cfg(feature = "async")]
-use zarrs_codec::{AsyncArrayPartialDecoderTraits, AsyncBytesPartialDecoderTraits};
+use zarrs_codec::async_prelude::array_to_bytes::*;
+use zarrs_codec::sync_prelude::array_to_bytes::*;
 use zarrs_storage::StorageError;
 use zarrs_storage::byte_range::ByteRange;
 

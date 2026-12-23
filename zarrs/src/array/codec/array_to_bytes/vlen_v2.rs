@@ -37,9 +37,9 @@ pub use vlen_v2::{VlenV2CodecConfiguration, VlenV2CodecConfigurationV0};
 pub use vlen_v2_codec::VlenV2Codec;
 use zarrs_metadata::v3::MetadataV3;
 
+use crate::array::ArrayBytesOffsets;
 use crate::array::array_bytes_internal::offsets_from_usize;
-use crate::array::{ArrayBytesOffsets, CowBytes};
-use zarrs_codec::{Codec, CodecError, CodecPluginV3, CodecTraitsV3, InvalidBytesLengthError};
+use zarrs_codec::prelude::*;
 use zarrs_metadata_ext::codec::vlen_v2::{self};
 
 /// An internal option rejecting data types incompatible with the `vlen-bytes` and `vlen-utf8` codecs.

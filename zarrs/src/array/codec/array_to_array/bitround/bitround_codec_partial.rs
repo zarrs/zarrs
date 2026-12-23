@@ -3,15 +3,9 @@ use std::sync::Arc;
 
 use super::BitroundDataTypeTraitsArc;
 use crate::array::{ChunkShape, DataType, FillValue};
-use zarrs_codec::{
-    ArrayBytes, CodecError, CodecOptions, Resources, SyncArrayPartialDecoderSubchunkingTraits,
-    SyncArrayPartialDecoderTraits, SyncArrayPartialEncoderTraits,
-};
 #[cfg(feature = "async")]
-use zarrs_codec::{
-    AsyncArrayPartialDecoderSubchunkingTraits, AsyncArrayPartialDecoderTraits,
-    AsyncArrayPartialEncoderTraits,
-};
+use zarrs_codec::async_prelude::array_to_array::*;
+use zarrs_codec::sync_prelude::array_to_array::*;
 use zarrs_storage::StorageError;
 
 /// Generic partial codec for the bitround codec.

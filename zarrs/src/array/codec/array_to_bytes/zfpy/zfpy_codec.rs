@@ -4,22 +4,15 @@ use std::sync::Arc;
 use zarrs_plugin::ZarrVersion;
 
 use super::super::zfp::ZfpCodec;
-use crate::array::{BytesRepresentation, DataType, FillValue};
-use zarrs_codec::{
-    ArrayBytes, ArrayCodecTraits, ArrayToBytesCodecTraits, CodecCreateError, CodecError,
-    CodecMetadataOptions, CodecOptions, CodecSpecificOptions, CodecTraits, ComputeResources,
-    CowBytes, PartialDecoderCapability, PartialEncoderCapability, RecommendedConcurrency,
-    Resources, UnboundArrayToBytesCodecTraits,
-};
+use crate::array::{DataType, FillValue};
+#[cfg(feature = "async")]
+use zarrs_codec::async_prelude::array_to_bytes::*;
+use zarrs_codec::sync_prelude::array_to_bytes::*;
 use zarrs_metadata::Configuration;
 use zarrs_metadata_ext::codec::zfp::ZfpMode;
 use zarrs_metadata_ext::codec::zfpy::{
     ZfpyCodecConfiguration, ZfpyCodecConfigurationMode, ZfpyCodecConfigurationNumcodecs,
 };
-
-#[cfg(feature = "async")]
-use zarrs_codec::{AsyncArrayPartialDecoderTraits, AsyncBytesPartialDecoderTraits};
-use zarrs_codec::{SyncArrayPartialDecoderTraits, SyncBytesPartialDecoderTraits};
 
 /// A `zfpy` codec implementation.
 ///

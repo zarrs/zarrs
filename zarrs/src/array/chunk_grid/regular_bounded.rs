@@ -34,11 +34,8 @@ use itertools::izip;
 /// Configuration parameters for a `regular_bounded` chunk grid.
 pub type RegularBoundedChunkGridConfiguration = super::RegularChunkGridConfiguration; // TODO: move to zarrs_metadata_ex on stabilisation
 
-use crate::array::{
-    ArrayIndices, ArrayShape, ArraySubset, ChunkShape, IncompatibleDimensionError,
-    IncompatibleDimensionalityError,
-};
-use zarrs_chunk_grid::{ChunkGrid, ChunkGridCreateError, ChunkGridPlugin, ChunkGridTraits};
+use crate::array::IncompatibleDimensionError;
+use zarrs_chunk_grid::prelude::*;
 use zarrs_metadata::Configuration;
 use zarrs_metadata::v3::MetadataV3;
 

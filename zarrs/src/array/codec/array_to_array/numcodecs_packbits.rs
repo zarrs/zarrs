@@ -28,21 +28,12 @@ mod numcodecs_packbits_partial;
 
 use std::num::NonZeroU64;
 use std::sync::Arc;
-use zarrs_chunk_grid::{ArrayIndices, ArraySubset, ChunkGrid};
+use zarrs_chunk_grid::prelude::*;
 
-use zarrs_chunk_grid::ChunkGridCreateError;
-use zarrs_codec::{
-    ArrayBytes, ArrayBytesTarget, ArrayCodecTraits, ArrayToArrayCodecGeometryTraits,
-    ArrayToArrayCodecTraits, ArrayToBytesCodecDecodeIntoExt as _, ArrayToBytesCodecTraits,
-    BytesDecodeInput, ChunkGridDecoded, ChunkGridDecodedRef, ChunkGridEncoded, ChunkGridEncodedRef,
-    Codec, CodecCreateError, CodecError, CodecMetadataOptions, CodecOptions, CodecPluginV2,
-    CodecPluginV3, CodecSpecificOptions, CodecTraits, CodecTraitsV2, CodecTraitsV3,
-    ComputeResources, PartialDecoderCapability, PartialEncoderCapability, RecommendedConcurrency,
-    Resources, SyncArrayPartialDecoderTraits, SyncArrayPartialEncoderTraits,
-    UnboundArrayToArrayCodecTraits,
-};
 #[cfg(feature = "async")]
-use zarrs_codec::{AsyncArrayPartialDecoderTraits, AsyncArrayPartialEncoderTraits};
+use zarrs_codec::async_prelude::array_to_array::*;
+use zarrs_codec::sync_prelude::array_to_array::*;
+use zarrs_codec::{ArrayToBytesCodecDecodeIntoExt, ArrayToBytesCodecTraits, BytesDecodeInput};
 use zarrs_metadata::Configuration;
 use zarrs_metadata::v2::MetadataV2;
 use zarrs_metadata::v3::MetadataV3;
@@ -54,7 +45,7 @@ use crate::array::codec::array_to_bytes::packbits::{
     PackBitsBitOrder, PackBitsCodec, PackBitsCodecBound,
 };
 use crate::array::data_type::{self, BoolDataType};
-use crate::array::{ChunkShape, DataType, FillValue};
+use crate::array::{DataType, FillValue};
 use zarrs_metadata_ext::codec::packbits::PackBitsPaddingEncoding;
 
 /// A `numcodecs.packbits` codec implementation.

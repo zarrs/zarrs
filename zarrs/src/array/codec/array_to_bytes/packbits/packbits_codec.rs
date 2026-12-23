@@ -7,19 +7,13 @@ use super::{
     PackBitsBitOrder, PackBitsCodecConfiguration, PackBitsCodecConfigurationV1, PackBitsLayout,
     pack, pack_bits_components, unpack, unpack_to_vec,
 };
-use crate::array::{ArrayBytes, BytesRepresentation, CowBytes, DataType, FillValue};
+use crate::array::{DataType, FillValue};
 use std::num::NonZeroU64;
 use std::ops::Range;
-use zarrs_codec::{
-    ArrayBytesTarget, ArrayCodecTraits, ArrayToBytesCodecTraits, BytesDecodeInput,
-    CodecCreateError, CodecError, CodecMetadataOptions, CodecOptions, CodecSpecificOptions,
-    CodecTraits, ComputeResources, InvalidBytesLengthError, InvalidNumberOfElementsError,
-    PartialDecoderCapability, PartialEncoderCapability, RecommendedConcurrency, Resources,
-    SyncArrayPartialDecoderTraits, SyncBytesPartialDecoderTraits, UnboundArrayToBytesCodecTraits,
-    decode_into_array_bytes_target,
-};
 #[cfg(feature = "async")]
-use zarrs_codec::{AsyncArrayPartialDecoderTraits, AsyncBytesPartialDecoderTraits};
+use zarrs_codec::async_prelude::array_to_bytes::*;
+use zarrs_codec::sync_prelude::array_to_bytes::*;
+use zarrs_codec::{InvalidNumberOfElementsError, decode_into_array_bytes_target};
 use zarrs_metadata::Configuration;
 use zarrs_metadata_ext::codec::packbits::PackBitsPaddingEncoding;
 

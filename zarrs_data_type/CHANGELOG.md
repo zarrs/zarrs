@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Add `BytesDataTypeTraits::is_decode_passthrough()`
 - Add `FillValue::equals_all_bytes`, which checks bytes against a borrowed fill value byte pattern
 - Add `DataTypeCreateError` for data type creation failures
+- Add the `prelude` module for implementing data types
 
 ### Changed
 - **Breaking**: Make `DataType` a non-exhaustive enum with `Fixed`, `Variable`, and `Optional` variants backed by `FixedDataTypeTraits`, `VariableDataTypeTraits`, and `OptionalDataTypeTraits`, all extending `DataTypeTraits`

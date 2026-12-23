@@ -4,13 +4,10 @@ use std::num::NonZeroU64;
 use std::sync::Arc;
 
 use crate::array::array_bytes_internal::extract_decoded_regions_vlen;
-use crate::array::{ArrayBytes, CodecChainBound, CowBytes, DataType, FillValue};
-use zarrs_codec::{
-    ArrayPartialDecoderNoSubchunkingTraits, CodecError, CodecOptions, Resources,
-    SyncArrayPartialDecoderTraits, SyncBytesPartialDecoderTraits,
-};
+use crate::array::{CodecChainBound, DataType, FillValue};
 #[cfg(feature = "async")]
-use zarrs_codec::{AsyncArrayPartialDecoderTraits, AsyncBytesPartialDecoderTraits};
+use zarrs_codec::async_prelude::array_to_bytes::*;
+use zarrs_codec::sync_prelude::array_to_bytes::*;
 use zarrs_metadata_ext::codec::vlen::VlenIndexLocation;
 use zarrs_storage::StorageError;
 

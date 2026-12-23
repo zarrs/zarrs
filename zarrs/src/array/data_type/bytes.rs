@@ -1,5 +1,6 @@
 //! The `bytes` data type.
 
+use zarrs_data_type::prelude::*;
 use zarrs_metadata::FillValueMetadata;
 
 use super::macros::register_data_type_plugin;
@@ -18,11 +19,11 @@ zarrs_plugin::impl_extension_aliases!(BytesDataType,
     v2: "|VX", ["|VX"]
 );
 
-impl zarrs_data_type::VariableDataTypeTraits for BytesDataType {}
+impl VariableDataTypeTraits for BytesDataType {}
 
-impl zarrs_data_type::DataTypeTraits for BytesDataType {
-    fn into_data_type(self: std::sync::Arc<Self>) -> zarrs_data_type::DataType {
-        zarrs_data_type::DataType::Variable(self)
+impl DataTypeTraits for BytesDataType {
+    fn into_data_type(self: std::sync::Arc<Self>) -> DataType {
+        DataType::Variable(self)
     }
 
     fn as_any(&self) -> &dyn std::any::Any {
@@ -37,15 +38,15 @@ impl zarrs_data_type::DataTypeTraits for BytesDataType {
         &self,
         fill_value_metadata: &FillValueMetadata,
         version: zarrs_plugin::ZarrVersion,
-    ) -> Result<zarrs_data_type::FillValue, zarrs_data_type::DataTypeFillValueMetadataError> {
+    ) -> Result<FillValue, DataTypeFillValueMetadataError> {
         use base64::Engine;
         use base64::prelude::BASE64_STANDARD;
         // Bytes fill value can be base64-encoded string or array of bytes
         if let Some(s) = fill_value_metadata.as_str() {
             let bytes = BASE64_STANDARD
                 .decode(s)
-                .map_err(|_| zarrs_data_type::DataTypeFillValueMetadataError)?;
-            Ok(zarrs_data_type::FillValue::from(bytes))
+                .map_err(|_| DataTypeFillValueMetadataError)?;
+            Ok(FillValue::from(bytes))
         } else if let Some(arr) = fill_value_metadata.as_array() {
             let mut bytes = Vec::with_capacity(arr.len());
             for value in arr {
@@ -53,23 +54,23 @@ impl zarrs_data_type::DataTypeTraits for BytesDataType {
                     value
                         .as_u64()
                         .and_then(|u| u8::try_from(u).ok())
-                        .ok_or(zarrs_data_type::DataTypeFillValueMetadataError)?,
+                        .ok_or(DataTypeFillValueMetadataError)?,
                 );
             }
-            Ok(zarrs_data_type::FillValue::from(bytes))
+            Ok(FillValue::from(bytes))
         } else if matches!(version, zarrs_plugin::ZarrVersion::V2) && fill_value_metadata.is_null()
         {
             // V2: null -> empty bytes
-            Ok(zarrs_data_type::FillValue::from(Vec::<u8>::new()))
+            Ok(FillValue::from(Vec::<u8>::new()))
         } else {
-            Err(zarrs_data_type::DataTypeFillValueMetadataError)
+            Err(DataTypeFillValueMetadataError)
         }
     }
 
     fn metadata_fill_value(
         &self,
-        fill_value: &zarrs_data_type::FillValue,
-    ) -> Result<FillValueMetadata, zarrs_data_type::DataTypeFillValueError> {
+        fill_value: &FillValue,
+    ) -> Result<FillValueMetadata, DataTypeFillValueError> {
         use base64::Engine;
         use base64::prelude::BASE64_STANDARD;
         // A base64-encoded string rather than an array of bytes (both are conformant), for compatibility

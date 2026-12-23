@@ -2,17 +2,14 @@ use std::sync::Arc;
 
 use ambisync::ambisync;
 
-#[ambisync]
-use zarrs_codec::AsyncBytesPartialDecoderTraits;
-use zarrs_codec::{
-    ByteIntervalPartialDecoder, BytesRepresentation, BytesToBytesCodecTraits, CodecError,
-    CodecOptions, CodecPartialDefault, CowBytes, PartialDecoderCapability, Resources,
-};
+#[cfg(feature = "async")]
+use zarrs_codec::async_prelude::bytes_to_bytes::*;
+use zarrs_codec::sync_prelude::bytes_to_bytes::*;
+use zarrs_codec::{ByteIntervalPartialDecoder, CodecPartialDefault};
 
 use super::strip_prefix_partial_decoder::StripPrefixPartialDecoder;
 use super::strip_suffix_partial_decoder::StripSuffixPartialDecoder;
-use zarrs_storage::StorageError;
-use zarrs_storage::byte_range::{ByteRange, ByteRangeIterator};
+use zarrs_storage::prelude::*;
 
 /// Return the partial decoder capability of a checksum codec.
 ///

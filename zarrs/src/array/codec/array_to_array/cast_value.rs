@@ -14,7 +14,7 @@ mod cast_value_codec_partial;
 use std::sync::Arc;
 
 pub use cast_value_codec::CastValueCodec;
-use zarrs_codec::{Codec, CodecPluginV3, CodecTraitsV3};
+use zarrs_codec::prelude::*;
 use zarrs_metadata::v3::MetadataV3;
 pub use zarrs_metadata_ext::codec::cast_value::{
     CastValueCodecConfiguration, CastValueCodecConfigurationV1, CastValueOutOfRangeMode,

@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use std::num::NonZeroU64;
 
-use zarrs_data_type::{DataType, DataTypeCreateError};
+use zarrs_data_type::prelude::*;
 use zarrs_metadata::v3::MetadataV3;
 use zarrs_metadata::{Configuration, FillValueMetadata};
 use zarrs_plugin::{Regex, ZarrVersion};
@@ -28,14 +28,14 @@ pub struct FixedLengthUTF32DataType {
 // FixedLengthUTF32DataType uses instance-specific names based on length_bytes.
 // We use a V3-only approach with configuration-based matching.
 
-impl zarrs_data_type::DataTypeTraitsV3 for FixedLengthUTF32DataType {
+impl DataTypeTraitsV3 for FixedLengthUTF32DataType {
     fn create(metadata: &MetadataV3) -> Result<DataType, DataTypeCreateError> {
         let config: FixedLengthUTF32DataTypeConfigurationV1 = metadata.to_typed_configuration()?;
         Ok(Arc::new(FixedLengthUTF32DataType::new(config.length_bytes)?).into())
     }
 }
 
-impl zarrs_data_type::DataTypeTraitsV2 for FixedLengthUTF32DataType {
+impl DataTypeTraitsV2 for FixedLengthUTF32DataType {
     fn create(
         metadata: &zarrs_metadata::v2::DataTypeMetadataV2,
     ) -> Result<DataType, DataTypeCreateError> {
@@ -94,12 +94,12 @@ impl zarrs_data_type::DataTypeTraitsV2 for FixedLengthUTF32DataType {
 
 // Register V3 plugin.
 inventory::submit! {
-    zarrs_data_type::DataTypePluginV3::new::<FixedLengthUTF32DataType>()
+    DataTypePluginV3::new::<FixedLengthUTF32DataType>()
 }
 
 // Register V2 plugin.
 inventory::submit! {
-    zarrs_data_type::DataTypePluginV2::new::<FixedLengthUTF32DataType>()
+    DataTypePluginV2::new::<FixedLengthUTF32DataType>()
 }
 
 impl zarrs_plugin::ExtensionAliases<zarrs_plugin::ZarrVersion3> for FixedLengthUTF32DataType {
@@ -198,15 +198,15 @@ impl FixedLengthUTF32DataType {
     }
 }
 
-impl zarrs_data_type::FixedDataTypeTraits for FixedLengthUTF32DataType {
+impl FixedDataTypeTraits for FixedLengthUTF32DataType {
     fn size(&self) -> usize {
         self.length_bytes_usize()
     }
 }
 
-impl zarrs_data_type::DataTypeTraits for FixedLengthUTF32DataType {
-    fn into_data_type(self: std::sync::Arc<Self>) -> zarrs_data_type::DataType {
-        zarrs_data_type::DataType::Fixed(self)
+impl DataTypeTraits for FixedLengthUTF32DataType {
+    fn into_data_type(self: std::sync::Arc<Self>) -> DataType {
+        DataType::Fixed(self)
     }
 
     fn as_any(&self) -> &dyn std::any::Any {
@@ -223,10 +223,10 @@ impl zarrs_data_type::DataTypeTraits for FixedLengthUTF32DataType {
         &self,
         fill_value_metadata: &FillValueMetadata,
         _version: ZarrVersion,
-    ) -> Result<zarrs_data_type::FillValue, zarrs_data_type::DataTypeFillValueMetadataError> {
+    ) -> Result<FillValue, DataTypeFillValueMetadataError> {
         // Fill value is a JSON string
         let Some(s) = fill_value_metadata.as_str() else {
-            return Err(zarrs_data_type::DataTypeFillValueMetadataError);
+            return Err(DataTypeFillValueMetadataError);
         };
 
         let chars: Vec<char> = s.chars().collect();
@@ -234,7 +234,7 @@ impl zarrs_data_type::DataTypeTraits for FixedLengthUTF32DataType {
 
         // Check that the string fits
         if chars.len() > capacity {
-            return Err(zarrs_data_type::DataTypeFillValueMetadataError);
+            return Err(DataTypeFillValueMetadataError);
         }
 
         // Encode as native-endian UTF-32, padded with U+0000
@@ -247,16 +247,16 @@ impl zarrs_data_type::DataTypeTraits for FixedLengthUTF32DataType {
             bytes.extend_from_slice(&0u32.to_ne_bytes());
         }
 
-        Ok(zarrs_data_type::FillValue::new(bytes))
+        Ok(FillValue::new(bytes))
     }
 
     fn metadata_fill_value(
         &self,
-        fill_value: &zarrs_data_type::FillValue,
-    ) -> Result<FillValueMetadata, zarrs_data_type::DataTypeFillValueError> {
+        fill_value: &FillValue,
+    ) -> Result<FillValueMetadata, DataTypeFillValueError> {
         let bytes = fill_value.as_ne_bytes();
         if bytes.len() != self.length_bytes_usize() {
-            return Err(zarrs_data_type::DataTypeFillValueError);
+            return Err(DataTypeFillValueError);
         }
 
         // Decode all UTF-32 code units (native-endian)
@@ -272,7 +272,7 @@ impl zarrs_data_type::DataTypeTraits for FixedLengthUTF32DataType {
             // U+0000 is a valid Unicode scalar value
             match char::from_u32(code_unit) {
                 Some(ch) => chars.push(ch),
-                None => return Err(zarrs_data_type::DataTypeFillValueError),
+                None => return Err(DataTypeFillValueError),
             }
         }
 
