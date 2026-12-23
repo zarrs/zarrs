@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Add `ContiguousLinearisedIndices::new_strided` for the contiguous runs of a strided grid of elements (e.g. a transposed or column-major layout), returning `StridedIndicesError` on element-count or index overflow
 - Implement `Clone` for `ContiguousIndices[Into]Iterator`, `LinearisedIndices[Into]Iterator` and `ContiguousLinearisedIndices[Into]Iterator`
 - Implement `Debug`, `PartialEq`, and `Eq` for `LinearisedIndices` and `ContiguousLinearisedIndices`
+- Add the `prelude` module for implementing chunk grids
 
 ### Changed
 - **Breaking change.** `ChunkGrid` is an `Arc<dyn ChunkGridTraits>` alias. Pass an existing `Arc<ConcreteGrid>` directly or import `ChunkGridExt` to call `ChunkGrid::new(grid)` and `ChunkGrid::from_metadata`.
