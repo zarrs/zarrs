@@ -47,6 +47,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Implement `{Sync,Async}BytesPartial{Encoder,Decoder}Traits` for `(TStorage: *StorageTraits, StoreKey)`
 - Implement `From<CowBytes>` for `ArrayBytes`
 - Add `map_byte_ranges`, which maps and validates the byte ranges a partial decoder passes to its input, without allocating a `Vec` for a few ranges
+- Add the `prelude`, `sync_prelude`, and `async_prelude` modules for implementing codecs
+  - `prelude` has the items common to all codecs, and `sync_prelude` and `async_prelude` have `array_to_array`, `array_to_bytes`, and `bytes_to_bytes` submodules for each codec variant
 
 ### Changed
 - Borrow the chunk shape during encoding when the codec chain has no array-to-array stages
