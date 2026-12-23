@@ -14,6 +14,7 @@ use zarrs_codec::plan::{
     PreparedDecoder, ReadIntent, Reads, ResolvedRange, Task, TaskStep, TaskValue, WriteOp,
 };
 use zarrs_codec::{CodecError, CowBytes, RecommendedConcurrency};
+use zarrs_storage::PartialValues;
 use zarrs_storage::byte_range::ByteRange;
 
 #[cfg(feature = "async")]
@@ -215,14 +216,17 @@ fn attach_total_size<'a>(
     }
 }
 
-/// Infer the root object's total size if any requested external range read the entire object.
-fn inferred_full_read_size(
+/// The root object's total size, if reported by the read or if any requested external range read the entire object.
+fn known_root_size(
     ranges: impl IntoIterator<Item = ByteRange>,
-    raw: &[CowBytes<'_>],
+    partial: Option<&PartialValues<Vec<CowBytes<'_>>>>,
 ) -> Option<u64> {
-    std::iter::zip(ranges, raw)
-        .find(|(range, _)| *range == ByteRange::FromStart(0, None))
-        .map(|(_, bytes)| bytes.len() as u64)
+    let partial = partial?;
+    partial.size.or_else(|| {
+        std::iter::zip(ranges, &partial.values)
+            .find(|(range, _)| *range == ByteRange::FromStart(0, None))
+            .map(|(_, bytes)| bytes.len() as u64)
+    })
 }
 
 /// Apply ordered [`WriteOp`]s synchronously against `handle`.
@@ -322,7 +326,7 @@ fn apply_join<'a>(
 
 /// Execute a [`PreparedFetch`] synchronously against `input`.
 ///
-/// The size of the root object is queried only if `size_source` is set and no range reads the whole object.
+/// The size of the root object is queried only if `size_source` is set, the read does not report it, and no range reads the whole object.
 fn sync_fetch<'a, H: SyncBytesPartialDecoderTraits + ?Sized>(
     prepared: PreparedFetch<'a, '_>,
     input: &H,
@@ -336,30 +340,35 @@ fn sync_fetch<'a, H: SyncBytesPartialDecoderTraits + ?Sized>(
             return Ok(size_only_reads(source, input.size()?)?);
         }
         ExternalFetch::Exists => return Ok(exists_reads(input.exists()?)),
+        ExternalFetch::Single(resolved) if size_source.is_none() => {
+            let raw = input.partial_decode(resolved.external_range())?;
+            (finish_single(resolved, raw)?, None)
+        }
         ExternalFetch::Single(resolved) => {
             let range = resolved.external_range();
-            let raw = input.partial_decode(range)?;
-            let root_size =
-                size_source.and_then(|_| inferred_full_read_size([range], raw.as_slice()));
-            (finish_single(resolved, raw)?, root_size)
+            let partial = input.partial_decode_many(Box::new([range].into_iter()))?;
+            let root_size = known_root_size([range], partial.as_ref());
+            let raw = partial.map(|partial| partial.values);
+            (finish_many(&[resolved], raw)?, root_size)
         }
         ExternalFetch::ManyPlain(ranges) => {
-            let raw = input.partial_decode_many(Box::new(ranges.iter().copied()))?;
-            let root_size = size_source.and_then(|_| {
-                inferred_full_read_size(ranges.iter().copied(), raw.as_deref().unwrap_or_default())
-            });
+            let partial = input.partial_decode_many(Box::new(ranges.iter().copied()))?;
+            let root_size =
+                size_source.and_then(|_| known_root_size(ranges.iter().copied(), partial.as_ref()));
+            let raw = partial.map(|partial| partial.values);
             (finish_many_plain(ranges, raw)?, root_size)
         }
         ExternalFetch::Many(resolved) => {
-            let raw = input.partial_decode_many(Box::new(
+            let partial = input.partial_decode_many(Box::new(
                 resolved.iter().map(ResolvedRange::external_range),
             ))?;
             let root_size = size_source.and_then(|_| {
-                inferred_full_read_size(
+                known_root_size(
                     resolved.iter().map(ResolvedRange::external_range),
-                    raw.as_deref().unwrap_or_default(),
+                    partial.as_ref(),
                 )
             });
+            let raw = partial.map(|partial| partial.values);
             (finish_many(&resolved, raw)?, root_size)
         }
     };
@@ -643,9 +652,10 @@ fn drive_fork_sync<'a, H: SyncBytesPartialDecoderTraits + ?Sized>(
                     batched,
                 } = step_child_group(indexed_ref, group, num_groups, len)?;
                 if let Some(batched) = batched {
-                    let raw = input.partial_decode_many(Box::new(
+                    let partial = input.partial_decode_many(Box::new(
                         batched.resolved.iter().map(ResolvedRange::external_range),
                     ))?;
+                    let raw = partial.map(|partial| partial.values);
                     distribute_batched_reads(&mut children, &batched, raw)?;
                 }
                 let mut values = Vec::with_capacity(if wants_values { children.len() } else { 0 });
@@ -851,7 +861,7 @@ async fn async_attach_total_size<'a, H: AsyncBytesPartialDecoderTraits + ?Sized>
 
 /// Execute an external [`ExternalFetch`] asynchronously against `input`.
 ///
-/// The size of the root object is queried only if `size_source` is set and no range reads the whole object.
+/// The size of the root object is queried only if `size_source` is set, the read does not report it, and no range reads the whole object.
 #[cfg(feature = "async")]
 async fn async_fetch<'a, H: AsyncBytesPartialDecoderTraits + ?Sized>(
     fetch: ExternalFetch<'a, '_>,
@@ -863,32 +873,39 @@ async fn async_fetch<'a, H: AsyncBytesPartialDecoderTraits + ?Sized>(
             return Ok(size_only_reads(source, input.size().await?)?);
         }
         ExternalFetch::Exists => return Ok(exists_reads(input.exists().await?)),
+        ExternalFetch::Single(resolved) if size_source.is_none() => {
+            let raw = input.partial_decode(resolved.external_range()).await?;
+            (finish_single(resolved, raw)?, None)
+        }
         ExternalFetch::Single(resolved) => {
             let range = resolved.external_range();
-            let raw = input.partial_decode(range).await?;
-            let root_size =
-                size_source.and_then(|_| inferred_full_read_size([range], raw.as_slice()));
-            (finish_single(resolved, raw)?, root_size)
+            let partial = input
+                .partial_decode_many(Box::new([range].into_iter()))
+                .await?;
+            let root_size = known_root_size([range], partial.as_ref());
+            let raw = partial.map(|partial| partial.values);
+            (finish_many(&[resolved], raw)?, root_size)
         }
         ExternalFetch::ManyPlain(ranges) => {
-            let raw = input
+            let partial = input
                 .partial_decode_many(Box::new(ranges.iter().copied()))
                 .await?;
-            let root_size = size_source.and_then(|_| {
-                inferred_full_read_size(ranges.iter().copied(), raw.as_deref().unwrap_or_default())
-            });
+            let root_size =
+                size_source.and_then(|_| known_root_size(ranges.iter().copied(), partial.as_ref()));
+            let raw = partial.map(|partial| partial.values);
             (finish_many_plain(ranges, raw)?, root_size)
         }
         ExternalFetch::Many(resolved) => {
-            let raw = input
+            let partial = input
                 .partial_decode_many(Box::new(resolved.iter().map(ResolvedRange::external_range)))
                 .await?;
             let root_size = size_source.and_then(|_| {
-                inferred_full_read_size(
+                known_root_size(
                     resolved.iter().map(ResolvedRange::external_range),
-                    raw.as_deref().unwrap_or_default(),
+                    partial.as_ref(),
                 )
             });
+            let raw = partial.map(|partial| partial.values);
             (finish_many(&resolved, raw)?, root_size)
         }
     };
@@ -1021,11 +1038,12 @@ async fn drive_fork_async<'a, H: AsyncBytesPartialDecoderTraits + ?Sized>(
                         batched,
                     } = step_child_group(indexed_ref, group, num_groups, len)?;
                     if let Some(batched) = batched {
-                        let raw = input
+                        let partial = input
                             .partial_decode_many(Box::new(
                                 batched.resolved.iter().map(ResolvedRange::external_range),
                             ))
                             .await?;
+                        let raw = partial.map(|partial| partial.values);
                         distribute_batched_reads(&mut children, &batched, raw)?;
                     }
                     let mut values =
@@ -1250,7 +1268,7 @@ mod tests {
     };
     use zarrs_storage::byte_range::ByteRange;
     use zarrs_storage::store::MemoryStore;
-    use zarrs_storage::{StoreKey, SyncWritableStorageTraits};
+    use zarrs_storage::{PartialValues, StoreKey, SyncWritableStorageTraits};
 
     use super::{CodecIoError, drive, drive_prepare_task, drive_write};
     #[cfg(feature = "async")]
@@ -1952,7 +1970,7 @@ mod tests {
         use zarrs_storage::byte_range::ByteRangeIterator;
         use zarrs_storage::{StorageError, SyncReadableStorageTraits};
 
-        /// Handle that counts `size()` calls to exercise the single `size()` fallback.
+        /// Handle that counts `size()` calls and does not report the size on reads, to exercise the single `size()` fallback.
         struct NoMetaSizeHandle {
             data: Option<Vec<u8>>,
             size_calls: AtomicUsize,
@@ -1975,16 +1993,16 @@ mod tests {
             fn partial_decode_many(
                 &self,
                 decoded_regions: ByteRangeIterator,
-            ) -> Result<Option<Vec<CowBytes<'_>>>, StorageError> {
+            ) -> Result<Option<PartialValues<Vec<CowBytes<'_>>>>, StorageError> {
                 let Some(data) = &self.data else {
                     return Ok(None);
                 };
-                Ok(Some(
+                Ok(Some(PartialValues::new(
                     zarrs_storage::byte_range::extract_byte_ranges(data, decoded_regions)?
                         .into_iter()
                         .map(CowBytes::from)
                         .collect(),
-                ))
+                )))
             }
 
             fn supports_partial_decode(&self) -> bool {
@@ -1993,7 +2011,7 @@ mod tests {
         }
         let resources = Resources::default();
 
-        // 1. A suffix read with a size intent issues a single size_key call.
+        // 1. A suffix read with a size intent uses the size reported by the store.
         let store = Arc::new(
             zarrs_storage::storage_adapter::performance_metrics::PerformanceMetricsStorageAdapter::new(
                 Arc::new(MemoryStore::new()),
@@ -2020,9 +2038,9 @@ mod tests {
         );
         drive(task, &handle, &resources).unwrap();
         assert_eq!(store.reads(), 1);
-        assert_eq!(store.size_queries(), 1);
+        assert_eq!(store.size_queries(), 0);
 
-        // 2. A custom handle also gets a single size() call.
+        // 2. A handle that does not report the size gets a single size() call.
         let no_meta = NoMetaSizeHandle {
             data: Some((0u8..12).collect()),
             size_calls: AtomicUsize::new(0),
@@ -2154,7 +2172,7 @@ mod tests {
         let handle = (store.clone(), key.clone());
         store.reset();
 
-        // RangesWithSize on a suffix read issues a single size query.
+        // RangesWithSize on a suffix read uses the size reported by the store.
         let task = Task::read_with_size(
             ByteSource::external(),
             [ByteRange::Suffix(2)],
@@ -2169,7 +2187,7 @@ mod tests {
         );
         async_drive(task, &handle, &resources).await.unwrap();
         assert_eq!(store.reads(), 1);
-        assert_eq!(store.size_queries(), 1);
+        assert_eq!(store.size_queries(), 0);
 
         // Exists on present and missing objects issues one existence query per external child.
         let missing_handle = (store.clone(), StoreKey::new("missing").unwrap());
@@ -2353,19 +2371,19 @@ mod tests {
         fn read(
             &self,
             ranges: zarrs_storage::byte_range::ByteRangeIterator,
-        ) -> Result<Option<Vec<CowBytes<'_>>>, zarrs_storage::StorageError> {
+        ) -> Result<Option<PartialValues<Vec<CowBytes<'_>>>>, zarrs_storage::StorageError> {
             self.calls.fetch_add(1, Ordering::Relaxed);
             let ranges: Vec<ByteRange> = ranges.collect();
             self.ranges.fetch_add(ranges.len(), Ordering::Relaxed);
             let Some(data) = &self.data else {
                 return Ok(None);
             };
-            Ok(Some(
+            Ok(Some(PartialValues::new(
                 zarrs_storage::byte_range::extract_byte_ranges(data, ranges.into_iter())?
                     .into_iter()
                     .map(CowBytes::from)
                     .collect(),
-            ))
+            )))
         }
     }
 
@@ -2385,7 +2403,7 @@ mod tests {
         fn partial_decode_many(
             &self,
             decoded_regions: zarrs_storage::byte_range::ByteRangeIterator,
-        ) -> Result<Option<Vec<CowBytes<'_>>>, zarrs_storage::StorageError> {
+        ) -> Result<Option<PartialValues<Vec<CowBytes<'_>>>>, zarrs_storage::StorageError> {
             self.read(decoded_regions)
         }
 
@@ -2412,7 +2430,7 @@ mod tests {
         async fn partial_decode_many<'a>(
             &'a self,
             decoded_regions: zarrs_storage::byte_range::ByteRangeIterator<'_>,
-        ) -> Result<Option<Vec<CowBytes<'a>>>, zarrs_storage::StorageError> {
+        ) -> Result<Option<PartialValues<Vec<CowBytes<'a>>>>, zarrs_storage::StorageError> {
             self.read(decoded_regions)
         }
 

@@ -18,8 +18,8 @@ use zarrs::array::{
     ArraySubset, FillValue, PlannedArrayPartialDecoder, Resources, SyncArrayPartialDecoderTraits,
     data_type,
 };
-use zarrs::storage::StorageError;
 use zarrs::storage::byte_range::{ByteRange, ByteRangeIterator, extract_byte_ranges};
+use zarrs::storage::{PartialValues, StorageError};
 use zarrs_codec::{
     ArrayBytes, ArrayBytesMask, ArrayToBytesCodecTraits, BytesRepresentation, CodecError,
     CodecOptions, ComputeResources, CowBytes,
@@ -72,17 +72,17 @@ impl SyncBytesPartialDecoderTraits for CountingHandle {
     fn partial_decode_many(
         &self,
         decoded_regions: ByteRangeIterator,
-    ) -> Result<Option<Vec<CowBytes<'_>>>, StorageError> {
+    ) -> Result<Option<PartialValues<Vec<CowBytes<'_>>>>, StorageError> {
         self.reads.fetch_add(1, Ordering::Relaxed);
         let Some(data) = self.data.as_ref() else {
             return Ok(None);
         };
-        Ok(Some(
+        Ok(Some(PartialValues::new(
             extract_byte_ranges(data, decoded_regions)?
                 .into_iter()
                 .map(CowBytes::from)
                 .collect(),
-        ))
+        )))
     }
 
     fn supports_partial_decode(&self) -> bool {

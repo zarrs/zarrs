@@ -12,7 +12,7 @@ use zarrs::array::codec::{
 };
 use zarrs::array::{ArraySubset, FillValue, Resources, SyncArrayPartialEncoderTraits, data_type};
 use zarrs::storage::byte_range::{ByteRangeIterator, extract_byte_ranges};
-use zarrs::storage::{OffsetBytesIterator, StorageError};
+use zarrs::storage::{OffsetBytesIterator, PartialValues, StorageError};
 use zarrs_codec::{ArrayBytes, ArrayToBytesCodecTraits, CodecOptions, CowBytes};
 
 const SHAPE: [u64; 2] = [2, 4];
@@ -36,17 +36,17 @@ impl ExistsHandle {
     fn read(
         &self,
         decoded_regions: ByteRangeIterator,
-    ) -> Result<Option<Vec<CowBytes<'static>>>, StorageError> {
+    ) -> Result<Option<PartialValues<Vec<CowBytes<'static>>>>, StorageError> {
         let data = self.data.lock().unwrap();
         let Some(data) = data.as_ref() else {
             return Ok(None);
         };
-        Ok(Some(
+        Ok(Some(PartialValues::new(
             extract_byte_ranges(data, decoded_regions)?
                 .into_iter()
                 .map(CowBytes::from)
                 .collect(),
-        ))
+        )))
     }
 
     fn write_partial(&self, offset_values: OffsetBytesIterator<CowBytes<'_>>) {
@@ -91,7 +91,7 @@ impl SyncBytesPartialDecoderTraits for ExistsHandle {
     fn partial_decode_many(
         &self,
         decoded_regions: ByteRangeIterator,
-    ) -> Result<Option<Vec<CowBytes<'_>>>, StorageError> {
+    ) -> Result<Option<PartialValues<Vec<CowBytes<'_>>>>, StorageError> {
         self.read(decoded_regions)
     }
 
@@ -138,7 +138,7 @@ impl zarrs::array::codec::AsyncBytesPartialDecoderTraits for ExistsHandle {
     async fn partial_decode_many<'a>(
         &'a self,
         decoded_regions: ByteRangeIterator<'_>,
-    ) -> Result<Option<Vec<CowBytes<'a>>>, StorageError> {
+    ) -> Result<Option<PartialValues<Vec<CowBytes<'a>>>>, StorageError> {
         self.read(decoded_regions)
     }
 

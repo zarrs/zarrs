@@ -1049,7 +1049,8 @@ mod tests {
             async fn partial_decode_many<'a>(
                 &'a self,
                 decoded_regions: ByteRangeIterator<'_>,
-            ) -> Result<Option<Vec<CowBytes<'a>>>, StorageError> {
+            ) -> Result<Option<zarrs_storage::PartialValues<Vec<CowBytes<'a>>>>, StorageError>
+            {
                 self.inner.partial_decode_many(decoded_regions).await
             }
 

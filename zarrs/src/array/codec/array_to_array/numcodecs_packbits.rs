@@ -664,7 +664,10 @@ mod tests {
         fn partial_decode_many(
             &self,
             decoded_regions: zarrs_storage::byte_range::ByteRangeIterator,
-        ) -> Result<Option<Vec<CowBytes<'_>>>, zarrs_storage::StorageError> {
+        ) -> Result<
+            Option<zarrs_storage::PartialValues<Vec<CowBytes<'_>>>>,
+            zarrs_storage::StorageError,
+        > {
             self.1.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             self.0.partial_decode_many(decoded_regions)
         }

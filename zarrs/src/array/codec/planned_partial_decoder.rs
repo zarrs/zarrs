@@ -14,7 +14,7 @@ use zarrs_codec::{
 };
 use zarrs_data_type::DataType;
 use zarrs_storage::byte_range::ByteRangeIterator;
-use zarrs_storage::{Bytes, StorageError};
+use zarrs_storage::{Bytes, PartialValues, StorageError};
 
 #[cfg(feature = "async")]
 use super::array_partial_async::async_partial_decode_into_by_value;
@@ -53,7 +53,7 @@ impl SyncBytesPartialDecoderTraits for NoExternalHandle {
     fn partial_decode_many(
         &self,
         _decoded_regions: ByteRangeIterator,
-    ) -> Result<Option<Vec<CowBytes<'_>>>, StorageError> {
+    ) -> Result<Option<PartialValues<Vec<CowBytes<'_>>>>, StorageError> {
         Err(no_external_io_err())
     }
 
@@ -80,7 +80,7 @@ impl AsyncBytesPartialDecoderTraits for NoExternalHandle {
     async fn partial_decode_many<'a>(
         &'a self,
         _decoded_regions: ByteRangeIterator<'_>,
-    ) -> Result<Option<Vec<CowBytes<'a>>>, StorageError> {
+    ) -> Result<Option<PartialValues<Vec<CowBytes<'a>>>>, StorageError> {
         Err(no_external_io_err())
     }
 

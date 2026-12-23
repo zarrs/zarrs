@@ -11,7 +11,9 @@ use zarrs::array::codec::{
 use zarrs::array::{ArrayError, CodecError, CowBytes, Resources};
 use zarrs::storage::byte_range::{ByteRange, ByteRangeIterator};
 use zarrs::storage::store::MemoryStore;
-use zarrs::storage::{OffsetBytesIterator, StorageError, StoreKey, SyncWritableStorageTraits};
+use zarrs::storage::{
+    OffsetBytesIterator, PartialValues, StorageError, StoreKey, SyncWritableStorageTraits,
+};
 
 struct FailingHandle;
 
@@ -27,7 +29,7 @@ impl SyncBytesPartialDecoderTraits for FailingHandle {
     fn partial_decode_many(
         &self,
         _decoded_regions: ByteRangeIterator,
-    ) -> Result<Option<Vec<CowBytes<'_>>>, StorageError> {
+    ) -> Result<Option<PartialValues<Vec<CowBytes<'_>>>>, StorageError> {
         Err(StorageError::Other("read failed".into()))
     }
 

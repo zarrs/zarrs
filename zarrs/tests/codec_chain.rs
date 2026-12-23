@@ -667,8 +667,8 @@ fn codec_chain_out_of_tree_partial_decode_fallback() {
 fn codec_chain_prepare_decode_caches_whole_chunk_a2a_over_streaming_a2b() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use zarrs::array::SyncBytesPartialDecoderTraits;
-    use zarrs::storage::StorageError;
     use zarrs::storage::byte_range::ByteRangeIterator;
+    use zarrs::storage::{PartialValues, StorageError};
 
     struct CountingBytesDecoder {
         bytes: Vec<u8>,
@@ -687,7 +687,7 @@ fn codec_chain_prepare_decode_caches_whole_chunk_a2a_over_streaming_a2b() {
         fn partial_decode_many(
             &self,
             decoded_regions: ByteRangeIterator,
-        ) -> Result<Option<Vec<CowBytes<'_>>>, StorageError> {
+        ) -> Result<Option<PartialValues<Vec<CowBytes<'_>>>>, StorageError> {
             self.reads.fetch_add(1, Ordering::SeqCst);
             self.bytes.partial_decode_many(decoded_regions)
         }

@@ -831,8 +831,8 @@ fn collection_async_partial_decode() {
             .unwrap()
             .unwrap()
         });
-        assert_eq!(output.len(), count);
-        assert!(output.iter().all(|bytes| bytes.as_ref() == [42]));
+        assert_eq!(output.values.len(), count);
+        assert!(output.values.iter().all(|bytes| bytes.as_ref() == [42]));
         assert!(stats.allocations <= 7, "{stats:?}");
     }
 }

@@ -22,7 +22,8 @@ fn partial_decode_collections() {
             let values = decoder
                 .partial_decode_many(Box::new(ranges))
                 .unwrap()
-                .unwrap();
+                .unwrap()
+                .values;
             assert_eq!(values.len(), usize::try_from(count).unwrap());
             for (i, value) in values.iter().enumerate() {
                 assert_eq!(value.as_ref(), &[if i % 2 == 0 { 42 } else { 43 }]);
@@ -71,7 +72,8 @@ fn async_partial_decode_collections() {
                 AsyncBytesPartialDecoderTraits::partial_decode_many(&decoder, Box::new(ranges))
                     .await
                     .unwrap()
-                    .unwrap();
+                    .unwrap()
+                    .values;
             assert_eq!(values.len(), usize::try_from(count).unwrap());
             for (i, value) in values.iter().enumerate() {
                 assert_eq!(value.as_ref(), &[if i % 2 == 0 { 42 } else { 43 }]);

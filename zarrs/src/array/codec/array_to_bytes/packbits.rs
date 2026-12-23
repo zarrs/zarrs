@@ -1352,12 +1352,18 @@ mod tests {
         fn partial_decode_many(
             &self,
             decoded_regions: zarrs_storage::byte_range::ByteRangeIterator,
-        ) -> Result<Option<Vec<CowBytes<'_>>>, zarrs_storage::StorageError> {
-            Ok(self.0.partial_decode_many(decoded_regions)?.map(|bytes| {
-                bytes
-                    .into_iter()
-                    .map(|bytes| bytes.slice(..bytes.len().saturating_sub(1)))
-                    .collect()
+        ) -> Result<
+            Option<zarrs_storage::PartialValues<Vec<CowBytes<'_>>>>,
+            zarrs_storage::StorageError,
+        > {
+            Ok(self.0.partial_decode_many(decoded_regions)?.map(|partial| {
+                zarrs_storage::PartialValues::new(
+                    partial
+                        .values
+                        .into_iter()
+                        .map(|bytes| bytes.slice(..bytes.len().saturating_sub(1)))
+                        .collect(),
+                )
             }))
         }
 

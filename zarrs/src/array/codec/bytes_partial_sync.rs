@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 use zarrs_plugin::{MaybeSend, MaybeSync};
 use zarrs_storage::byte_range::{ByteRange, ByteRangeIterator, extract_byte_ranges};
 use zarrs_storage::{
-    OffsetBytesIterator, StorageError, StoreKey, SyncReadableStorageTraits,
+    OffsetBytesIterator, PartialValues, StorageError, StoreKey, SyncReadableStorageTraits,
     SyncReadableWritableStorageTraits,
 };
 
@@ -62,19 +62,21 @@ pub trait SyncBytesPartialDecoderTraits: Any + MaybeSend + MaybeSync {
     ) -> Result<Option<CowBytes<'_>>, StorageError> {
         Ok(self
             .partial_decode_many(Box::new([decoded_region].into_iter()))?
-            .map(|mut v| v.pop().expect("single byte range")))
+            .map(|mut partial| partial.values.pop().expect("single byte range")))
     }
 
     /// Partially decode byte ranges.
     ///
     /// Returns [`None`] if partial decoding of the input handle returns [`None`].
     ///
+    /// Set [`PartialValues::size`] if the size of the chunk is known without an extra request, so that callers need not call [`size`](Self::size).
+    ///
     /// # Errors
     /// Returns [`StorageError`] if a storage operation fails or a byte range is invalid.
     fn partial_decode_many(
         &self,
         decoded_regions: ByteRangeIterator,
-    ) -> Result<Option<Vec<CowBytes<'_>>>, StorageError>;
+    ) -> Result<Option<PartialValues<Vec<CowBytes<'_>>>>, StorageError>;
 
     /// Returns whether this decoder supports partial decoding.
     ///
@@ -128,6 +130,18 @@ pub trait SyncBytesPartialEncoderTraits:
     fn supports_partial_encode(&self) -> bool;
 }
 
+/// Extract byte ranges from the `bytes` of a whole chunk held in memory.
+pub(super) fn extract_partial_values<'a>(
+    bytes: &[u8],
+    byte_ranges: ByteRangeIterator,
+) -> Result<PartialValues<Vec<CowBytes<'a>>>, StorageError> {
+    let values = extract_byte_ranges(bytes, byte_ranges)?
+        .into_iter()
+        .map(CowBytes::from)
+        .collect();
+    Ok(PartialValues::new(values).with_size(Some(bytes.len() as u64)))
+}
+
 impl SyncBytesPartialDecoderTraits for CowBytes<'static> {
     fn exists(&self) -> Result<bool, StorageError> {
         Ok(true)
@@ -144,13 +158,8 @@ impl SyncBytesPartialDecoderTraits for CowBytes<'static> {
     fn partial_decode_many(
         &self,
         decoded_regions: ByteRangeIterator,
-    ) -> Result<Option<Vec<CowBytes<'_>>>, StorageError> {
-        Ok(Some(
-            extract_byte_ranges(self, decoded_regions)?
-                .into_iter()
-                .map(CowBytes::from)
-                .collect(),
-        ))
+    ) -> Result<Option<PartialValues<Vec<CowBytes<'_>>>>, StorageError> {
+        Ok(Some(extract_partial_values(self, decoded_regions)?))
     }
 
     fn supports_partial_decode(&self) -> bool {
@@ -174,13 +183,8 @@ impl SyncBytesPartialDecoderTraits for Vec<u8> {
     fn partial_decode_many(
         &self,
         decoded_regions: ByteRangeIterator,
-    ) -> Result<Option<Vec<CowBytes<'_>>>, StorageError> {
-        Ok(Some(
-            extract_byte_ranges(self, decoded_regions)?
-                .into_iter()
-                .map(CowBytes::from)
-                .collect(),
-        ))
+    ) -> Result<Option<PartialValues<Vec<CowBytes<'_>>>>, StorageError> {
+        Ok(Some(extract_partial_values(self, decoded_regions)?))
     }
 
     fn supports_partial_decode(&self) -> bool {
@@ -204,14 +208,9 @@ impl SyncBytesPartialDecoderTraits for Mutex<Option<Vec<u8>>> {
     fn partial_decode_many(
         &self,
         decoded_regions: ByteRangeIterator,
-    ) -> Result<Option<Vec<CowBytes<'_>>>, StorageError> {
+    ) -> Result<Option<PartialValues<Vec<CowBytes<'_>>>>, StorageError> {
         if let Some(input) = self.lock().unwrap().as_ref() {
-            Ok(Some(
-                extract_byte_ranges(input, decoded_regions)?
-                    .into_iter()
-                    .map(CowBytes::from)
-                    .collect(),
-            ))
+            Ok(Some(extract_partial_values(input, decoded_regions)?))
         } else {
             Ok(None)
         }
@@ -278,14 +277,14 @@ impl<TStorage: SyncReadableStorageTraits + 'static> SyncBytesPartialDecoderTrait
     fn partial_decode_many(
         &self,
         decoded_regions: ByteRangeIterator,
-    ) -> Result<Option<Vec<CowBytes<'_>>>, StorageError> {
-        let results = self.0.get_partial_many(&self.1, decoded_regions)?;
-        if let Some(results) = results {
-            let mut outputs = Vec::with_capacity(results.values.size_hint().0);
-            for bytes in results.values {
+    ) -> Result<Option<PartialValues<Vec<CowBytes<'_>>>>, StorageError> {
+        let partial = self.0.get_partial_many(&self.1, decoded_regions)?;
+        if let Some(partial) = partial {
+            let mut outputs = Vec::with_capacity(partial.values.size_hint().0);
+            for bytes in partial.values {
                 outputs.push(CowBytes::from(bytes?));
             }
-            Ok(Some(outputs))
+            Ok(Some(PartialValues::new(outputs).with_size(partial.size)))
         } else {
             Ok(None)
         }
