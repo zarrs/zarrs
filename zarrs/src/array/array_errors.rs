@@ -5,7 +5,7 @@ use zarrs_codec::{CodecCreateError, CodecError};
 use zarrs_data_type::{DataTypeCreateError, FillValue};
 use zarrs_metadata::FillValueMetadata;
 
-use super::{ArrayBytesFixedDisjointViewCreateError, ArrayShape};
+use super::{ArrayBytesFixedDisjointViewCreateError, ArrayIndices, ArrayShape};
 use crate::array::{ArraySubset, ArraySubsetError, IncompatibleDimensionalityError};
 use crate::node::NodePathError;
 use zarrs_chunk_key_encoding::{ChunkKeyEncodingCreateError, ChunkKeyEncodingError};
@@ -99,6 +99,9 @@ pub enum ArrayError {
     /// A codec error.
     #[error(transparent)]
     CodecError(#[from] CodecError),
+    /// A codec failed while reading a subset spanning multiple chunks.
+    #[error(transparent)]
+    ChunkDecodeError(Box<ChunkDecodeError>),
     // /// Invalid array indices.
     // #[error(transparent)]
     // InvalidArrayIndicesError(#[from] InvalidArrayIndicesError),
@@ -147,6 +150,30 @@ pub enum ArrayError {
     /// Any other error.
     #[error("{_0}")]
     Other(String),
+}
+
+/// A codec error with the grid indices of the chunk that failed.
+#[derive(Clone, Debug, Error)]
+#[error("failed to decode chunk {chunk_indices:?}: {source}")]
+pub struct ChunkDecodeError {
+    /// Grid indices of the chunk that failed.
+    pub chunk_indices: ArrayIndices,
+    /// The original codec error.
+    #[source]
+    pub source: CodecError,
+}
+
+impl ArrayError {
+    pub(super) fn with_chunk_indices(self, chunk_indices: ArrayIndices) -> Self {
+        if let Self::CodecError(source) = self {
+            Self::ChunkDecodeError(Box::new(ChunkDecodeError {
+                chunk_indices,
+                source,
+            }))
+        } else {
+            self
+        }
+    }
 }
 
 impl From<zarrs_codec::ExpectedFixedLengthBytesError> for ArrayError {
