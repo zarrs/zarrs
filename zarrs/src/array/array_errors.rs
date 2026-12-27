@@ -228,6 +228,15 @@ impl AdditionalFieldUnsupportedError {
 mod tests {
     use super::*;
 
+    #[test]
+    fn chunk_indices_leave_storage_errors_alone() {
+        let error = ArrayError::StorageError(StorageError::Other("store offline".into()));
+        assert!(matches!(
+            error.with_chunk_indices(ArrayIndices::from([1, 2].as_slice())),
+            ArrayError::StorageError(StorageError::Other(message)) if message == "store offline"
+        ));
+    }
+
     /// Errors are returned on every array operation, so keep them small.
     #[test]
     #[cfg(target_pointer_width = "64")]

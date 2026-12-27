@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use zarrs::array::cache::SyncChunkCacheDecoded;
 use zarrs::array::{
-    Array, ArrayBuilder, ArrayBytes, ArrayCached, ArrayError, Resources, data_type,
+    Array, ArrayBuilder, ArrayBytes, ArrayCached, ArrayError, ElementOrder, Resources, data_type,
 };
 use zarrs::storage::SyncWritableStorageTraits;
 use zarrs::storage::store::MemoryStore;
@@ -23,8 +23,8 @@ fn check_error(error: &ArrayError) {
     assert!(error.source().unwrap().is::<CodecError>());
 }
 
-fn corrupt_arrays() -> [Array<MemoryStore>; 2] {
-    [
+fn corrupt_arrays() -> [Array<MemoryStore>; 3] {
+    let [fixed, variable] = [
         ArrayBuilder::new(vec![6, 8], vec![2, 2], data_type::uint16(), 0u16),
         ArrayBuilder::new(vec![6, 8], vec![2, 2], data_type::string(), ""),
     ]
@@ -35,7 +35,9 @@ fn corrupt_arrays() -> [Array<MemoryStore>; 2] {
             .set(&array.chunk_key(&[1, 2]).unwrap(), vec![1].into())
             .unwrap();
         array
-    })
+    });
+    // Fixed-width F-order reads decode directly into the output buffer.
+    [fixed.with_element_order(ElementOrder::F), fixed, variable]
 }
 
 #[test]
