@@ -418,6 +418,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn array_subset_contains() {
+        let subset = ArraySubset::new_with_ranges(&[1..3, 2..5]);
+        assert!(subset.contains(&[1, 2]));
+        assert!(!subset.contains(&[1, 5]));
+        assert!(!subset.contains(&[1]));
+        assert!(!subset.contains(&[1, 2, 3]));
+
+        let scalar = ArraySubset::new_with_shape([]);
+        assert!(scalar.contains(&[]));
+        assert!(!scalar.contains(&[0]));
+    }
+
+    #[test]
+    fn array_subset_contains_last_index() {
+        let subset = ArraySubset::new_with_start_shape([u64::MAX - 1], [2]).unwrap();
+        assert!(subset.contains(&[u64::MAX]));
+        assert!(!subset.contains(&[0]));
+    }
+
+    #[test]
     fn array_subset() {
         assert!(ArraySubset::new_with_start_shape(vec![0, 0], vec![10, 10]).is_ok());
         assert!(ArraySubset::new_with_start_shape(vec![0, 0], vec![10]).is_err());

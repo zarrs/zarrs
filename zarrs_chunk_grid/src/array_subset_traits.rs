@@ -78,9 +78,12 @@ pub trait ArraySubsetTraits: Indexer + private::Sealed {
 
     /// Returns true if the region contains the given indices.
     fn contains(&self, indices: &[u64]) -> bool {
+        if indices.len() != self.dimensionality() {
+            return false;
+        }
         let start = self.start();
         let shape = self.shape();
-        izip!(indices, start.iter(), shape.iter()).all(|(&i, &o, &s)| i >= o && i < o + s)
+        izip!(indices, start.iter(), shape.iter()).all(|(&i, &o, &s)| i >= o && i - o < s)
     }
 
     /// Returns true if the region is all of an array with `array_shape`: it starts at the origin and has `array_shape`.
