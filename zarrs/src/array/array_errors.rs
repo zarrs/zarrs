@@ -101,7 +101,7 @@ pub enum ArrayError {
     CodecError(#[from] CodecError),
     /// A codec failed while reading a subset spanning multiple chunks.
     #[error(transparent)]
-    ChunkDecodeError(Box<ChunkDecodeError>),
+    ChunkRetrieveError(Box<ChunkRetrieveError>),
     // /// Invalid array indices.
     // #[error(transparent)]
     // InvalidArrayIndicesError(#[from] InvalidArrayIndicesError),
@@ -154,8 +154,8 @@ pub enum ArrayError {
 
 /// A codec error with the grid indices of the chunk that failed.
 #[derive(Clone, Debug, Error)]
-#[error("failed to decode chunk {chunk_indices:?}: {source}")]
-pub struct ChunkDecodeError {
+#[error("failed to retrieve chunk {chunk_indices:?}: {source}")]
+pub struct ChunkRetrieveError {
     /// Grid indices of the chunk that failed.
     pub chunk_indices: ArrayIndices,
     /// The original codec error.
@@ -166,7 +166,7 @@ pub struct ChunkDecodeError {
 impl ArrayError {
     pub(super) fn with_chunk_indices(self, chunk_indices: ArrayIndices) -> Self {
         if let Self::CodecError(source) = self {
-            Self::ChunkDecodeError(Box::new(ChunkDecodeError {
+            Self::ChunkRetrieveError(Box::new(ChunkRetrieveError {
                 chunk_indices,
                 source,
             }))

@@ -12,13 +12,13 @@ use zarrs::storage::store::MemoryStore;
 use zarrs_codec::CodecError;
 
 fn check_error(error: &ArrayError) {
-    let ArrayError::ChunkDecodeError(failure) = error else {
+    let ArrayError::ChunkRetrieveError(failure) = error else {
         panic!("expected the chunk indices in {error}");
     };
     assert_eq!(failure.chunk_indices.as_slice(), [1, 2]);
     assert_eq!(
         error.to_string(),
-        format!("failed to decode chunk [1, 2]: {}", failure.source)
+        format!("failed to retrieve chunk [1, 2]: {}", failure.source)
     );
     assert!(error.source().unwrap().is::<CodecError>());
 }
