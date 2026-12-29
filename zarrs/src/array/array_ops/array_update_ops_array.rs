@@ -18,7 +18,7 @@ use super::{
     AsyncWritableStorageTraits,
 };
 use crate::array::array_bytes_internal::extract_array_subset_in_order;
-use crate::array::{ArrayIndices, ArraySubsetTraits, ElementOrder, update_array_bytes};
+use crate::array::{ArrayIndices, ArrayShape, ArraySubsetTraits, ElementOrder, update_array_bytes};
 
 #[ambisync(sync(drop_bounds(MaybeSend)))]
 #[inherent]
@@ -33,12 +33,12 @@ impl<TStorage: ?Sized + AsyncReadableWritableStorageTraits + 'static> AsyncArray
         indexer_data: T,
         resources: &Resources,
     ) -> Result<(), ArrayError> {
-        self.async_store_partial_chunk_with_options(
+        self.async_store_partial_chunk_with_shape(
             chunk_indices,
+            self.partial_chunk_shape(chunk_indices)?,
             indexer,
             indexer_data,
             self.element_order(),
-            self.codec_options(),
             resources,
         )
         .await
@@ -87,12 +87,12 @@ impl<TStorage: ?Sized + AsyncReadableWritableStorageTraits + 'static> AsyncArray
                 .await?;
             } else {
                 // Store the chunk subset
-                self.async_store_partial_chunk_with_options(
+                self.async_store_partial_chunk_with_shape(
                     chunk_indices,
+                    self.partial_chunk_shape(chunk_indices)?,
                     &array_subset.relative_to(chunk_subset.start())?,
                     subset_data,
                     order,
-                    options,
                     resources,
                 )
                 .await?;
@@ -138,12 +138,12 @@ impl<TStorage: ?Sized + AsyncReadableWritableStorageTraits + 'static> AsyncArray
                 let chunk = extract_chunk(chunk_indices);
                 async move {
                     let (chunk_indices, chunk_subset_in_chunk, chunk_subset_bytes) = chunk?;
-                    self.async_store_partial_chunk_with_options(
+                    self.async_store_partial_chunk_with_shape(
                         &chunk_indices,
+                        self.partial_chunk_shape(&chunk_indices)?,
                         &chunk_subset_in_chunk,
                         chunk_subset_bytes,
                         ElementOrder::C,
-                        options,
                         resources,
                     )
                     .await
@@ -207,24 +207,28 @@ impl<TStorage: ?Sized + AsyncReadableWritableStorageTraits + 'static> AsyncArray
     }
 }
 
+impl<TStorage: ?Sized> Array<TStorage> {
+    /// Return the shape of the chunk at `chunk_indices` that a partial chunk is stored in.
+    fn partial_chunk_shape(&self, chunk_indices: &[u64]) -> Result<ArrayShape, ArrayError> {
+        self.chunk_grid()
+            .chunk_shape_u64(chunk_indices)?
+            .ok_or_else(|| ArrayError::InvalidChunkGridIndicesError(chunk_indices.to_vec()))
+    }
+}
+
 #[ambisync(sync(drop_bounds(MaybeSend)))]
 impl<TStorage: ?Sized + AsyncReadableWritableStorageTraits + 'static> Array<TStorage> {
-    pub(in crate::array) async fn async_store_partial_chunk_with_options<
-        'a,
-        T: IntoArrayBytes<'a> + MaybeSend,
-    >(
+    /// Store `indexer_data`, with elements in `order`, in the elements of `indexer` in the chunk at `chunk_indices` with `chunk_shape`.
+    async fn async_store_partial_chunk_with_shape<'a, T: IntoArrayBytes<'a> + MaybeSend>(
         &self,
         chunk_indices: &[u64],
+        chunk_shape: ArrayShape,
         indexer: &dyn Indexer,
         indexer_data: T,
         order: ElementOrder,
-        options: &CodecOptions,
         resources: &Resources,
     ) -> Result<(), ArrayError> {
-        let chunk_shape = self
-            .chunk_grid()
-            .chunk_shape_u64(chunk_indices)?
-            .ok_or_else(|| ArrayError::InvalidChunkGridIndicesError(chunk_indices.to_vec()))?;
+        let options = self.codec_options();
         if let Some(chunk_subset) = indexer.as_array_subset() {
             if !chunk_subset.inbounds_shape(&chunk_shape) {
                 return Err(ArrayError::InvalidChunkSubset(
