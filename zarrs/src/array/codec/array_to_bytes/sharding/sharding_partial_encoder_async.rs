@@ -451,7 +451,7 @@ impl AsyncArrayPartialEncoderTraits for AsyncShardingPartialEncoder {
                     &update.bytes,
                     data_type,
                 )?;
-                if subchunk_updated.is_fill_value(fill_value) {
+                if !options.store_empty_chunks() && subchunk_updated.is_fill_value(fill_value) {
                     Ok((update.subchunk_index, None))
                 } else {
                     let subchunk_encoded = self
