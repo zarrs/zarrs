@@ -12,6 +12,7 @@ use crate::array::{
 use zarrs_codec::{
     ArrayBytesTarget, CodecError, InvalidNumberOfElementsError, copy_fill_value_into,
 };
+#[cfg(feature = "async")]
 use zarrs_storage::StorageError;
 
 mod decoded;
@@ -21,8 +22,7 @@ mod partial_decoder;
 mod partial_decoder_async;
 
 pub(super) fn cache_error(error: Arc<ArrayError>) -> ArrayError {
-    Arc::try_unwrap(error)
-        .unwrap_or_else(|error| ArrayError::StorageError(StorageError::from(error.to_string())))
+    Arc::unwrap_or_clone(error)
 }
 
 /// Validate that `chunk_indices` are within the chunk grid of `array`.
