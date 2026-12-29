@@ -15,7 +15,9 @@ use itertools::izip;
 use crate::iterators::{
     ContiguousIndices, ContiguousLinearisedIndices, Indices, LinearisedIndices,
 };
-use crate::{ArrayIndices, ArraySubset, ArraySubsetError, Indexer, IndexerError};
+use crate::{
+    ArrayIndices, ArraySubset, ArraySubsetError, Indexer, IndexerError, ResolveArraySubset,
+};
 
 mod private {
     pub trait Sealed {}
@@ -30,7 +32,7 @@ impl private::Sealed for Vec<Range<u64>> {}
 ///
 /// This trait enables ergonomic APIs that accept various region representations,
 /// including `ArraySubset`, arrays of ranges like `[0..5, 0..10]`, and slices of ranges.
-pub trait ArraySubsetTraits: Indexer + private::Sealed {
+pub trait ArraySubsetTraits: Indexer + ResolveArraySubset + private::Sealed {
     /// Returns the start indices of the subset.
     fn start(&self) -> Cow<'_, [u64]>;
 

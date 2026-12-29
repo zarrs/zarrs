@@ -18,6 +18,12 @@ pub use array_subset::{ArraySubset, ArraySubsetError};
 mod indexer;
 pub use indexer::{Indexer, IndexerError, IndexerIterator};
 
+mod dimension_range;
+pub use dimension_range::DimensionRange;
+
+mod resolve;
+pub use resolve::{ResolveArraySubset, ResolveIndexer, ResolvedIndexer};
+
 mod chunk_shape_traits;
 pub use chunk_shape_traits::ChunkShapeTraits;
 

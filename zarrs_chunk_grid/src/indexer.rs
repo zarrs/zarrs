@@ -6,7 +6,7 @@ use thiserror::Error;
 use crate::array_subset_traits::inbounds_start_shape;
 use crate::{
     ArrayIndices, ArrayShape, ArraySubsetTraits, IncompatibleDimensionalityError, MaybeSend,
-    MaybeSync, ravel_indices,
+    MaybeSync, ResolveIndexer, ravel_indices,
 };
 
 /// An incompatible indexer and array shape error.
@@ -128,7 +128,9 @@ pub trait IndexerIterator: Iterator + MaybeSend + MaybeSync {}
 impl<T: Iterator + MaybeSend + MaybeSync> IndexerIterator for T {}
 
 /// A trait for a generic indexer.
-pub trait Indexer: MaybeSend + MaybeSync {
+///
+/// [`ResolveIndexer`] is implemented for every [`Indexer`], so implementations do not need to implement it.
+pub trait Indexer: ResolveIndexer + MaybeSend + MaybeSync {
     /// Return the dimensionality of the indexer.
     #[must_use]
     fn dimensionality(&self) -> usize;
