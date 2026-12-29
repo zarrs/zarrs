@@ -113,7 +113,8 @@ impl AsyncBytesPartialDecoderTraits for BytesPartialDecoderCache {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use zarrs_storage::{StoreKey, store::MemoryStore};
+    use zarrs_storage::StoreKey;
+    use zarrs_storage::store::MemoryStore;
 
     #[ambisync::test]
     async fn async_cached_byte_ranges() {
