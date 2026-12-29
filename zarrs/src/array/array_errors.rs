@@ -99,7 +99,7 @@ pub enum ArrayError {
     /// A codec error.
     #[error(transparent)]
     CodecError(#[from] CodecError),
-    /// A codec failed while reading a subset spanning multiple chunks.
+    /// A codec or the store failed while retrieving a chunk of a subset spanning multiple chunks.
     #[error(transparent)]
     ChunkRetrieveError(Box<ChunkRetrieveError>),
     // /// Invalid array indices.
@@ -152,27 +152,33 @@ pub enum ArrayError {
     Other(String),
 }
 
-/// A codec error with the grid indices of the chunk that failed.
+/// An error retrieving a chunk, with the grid indices of the chunk.
 #[derive(Clone, Debug, Error)]
 #[error("failed to retrieve chunk {chunk_indices:?}: {source}")]
 pub struct ChunkRetrieveError {
     /// Grid indices of the chunk that failed.
     pub chunk_indices: ArrayIndices,
-    /// The original codec error.
+    /// The original error.
+    ///
+    /// A store error is always a [`CodecError::StorageError`].
     #[source]
     pub source: CodecError,
 }
 
 impl ArrayError {
+    /// Add `chunk_indices` to a codec or store error, and return any other error unchanged.
+    #[allow(clippy::wildcard_enum_match_arm)]
     pub(super) fn with_chunk_indices(self, chunk_indices: ArrayIndices) -> Self {
-        if let Self::CodecError(source) = self {
-            Self::ChunkRetrieveError(Box::new(ChunkRetrieveError {
-                chunk_indices,
-                source,
-            }))
-        } else {
-            self
-        }
+        let source = match self {
+            Self::CodecError(source) => source,
+            // Partial decoders return store errors as codec errors, so use that form for both.
+            Self::StorageError(source) => CodecError::StorageError(source),
+            error => return error,
+        };
+        Self::ChunkRetrieveError(Box::new(ChunkRetrieveError {
+            chunk_indices,
+            source,
+        }))
     }
 }
 
@@ -229,11 +235,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn chunk_indices_leave_storage_errors_alone() {
-        let error = ArrayError::StorageError(StorageError::Other("store offline".into()));
+    fn chunk_indices_leave_other_errors_alone() {
         assert!(matches!(
-            error.with_chunk_indices(ArrayIndices::from([1, 2].as_slice())),
-            ArrayError::StorageError(StorageError::Other(message)) if message == "store offline"
+            ArrayError::MissingSubchunkGrid
+                .with_chunk_indices(ArrayIndices::from([1, 2].as_slice())),
+            ArrayError::MissingSubchunkGrid
         ));
     }
 
