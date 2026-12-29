@@ -1,5 +1,6 @@
 //! Internal utilities for handling array bytes.
 
+use std::mem::MaybeUninit;
 use std::num::NonZeroU64;
 use std::sync::Arc;
 
@@ -69,9 +70,10 @@ pub(crate) fn validate_target_num_elements(
 }
 
 /// Output buffers for decoding fixed length data (including optional data with fixed length inner data) into views.
+#[derive(Clone)]
 pub(crate) struct FixedDecodeBuffers {
-    data: Vec<u8>,
-    masks: Vec<Vec<u8>>,
+    data: Box<[MaybeUninit<u8>]>,
+    masks: Vec<Box<[MaybeUninit<u8>]>>,
     data_type_size: usize,
     shape: Vec<u64>,
 }
@@ -102,9 +104,9 @@ impl FixedDecodeBuffers {
     ) -> Self {
         let num_elements = usize::try_from(shape.iter().product::<u64>()).unwrap();
         Self {
-            data: Vec::with_capacity(num_elements * data_type_size),
+            data: Box::new_uninit_slice(num_elements * data_type_size),
             masks: (0..optional_depth)
-                .map(|_| Vec::with_capacity(num_elements))
+                .map(|_| Box::new_uninit_slice(num_elements))
                 .collect(),
             data_type_size,
             shape: shape.to_vec(),
@@ -131,7 +133,7 @@ impl FixedDecodeBuffers {
         let data_view = unsafe {
             // SAFETY: the view is the only view of the data, and distinct indices of a compact layout address distinct elements
             ArrayBytesFixedDisjointView::new_strided(
-                UnsafeCellSlice::new(self.data.spare_capacity_mut()),
+                UnsafeCellSlice::new(&mut self.data),
                 self.data_type_size,
                 0,
                 &self.shape,
@@ -144,7 +146,7 @@ impl FixedDecodeBuffers {
             .map(|mask| unsafe {
                 // SAFETY: the view is the only view of the mask, with the same layout as the data
                 ArrayBytesFixedDisjointView::new_strided(
-                    UnsafeCellSlice::new(mask.spare_capacity_mut()),
+                    UnsafeCellSlice::new(mask),
                     1,
                     0,
                     &self.shape,
@@ -160,17 +162,14 @@ impl FixedDecodeBuffers {
     /// # Safety
     /// Every element of the target returned by [`target`](Self::target) or [`target_in_order`](Self::target_in_order) must have been written,
     /// following the [output requirements](ArrayBytesTarget#output-requirements).
-    pub(crate) unsafe fn into_array_bytes(mut self) -> ArrayBytes<'static> {
-        let num_elements = usize::try_from(self.shape.iter().product::<u64>()).unwrap();
-        unsafe { self.data.set_len(num_elements * self.data_type_size) };
-        let masks = self.masks.into_iter().map(|mut mask| {
-            // SAFETY: the caller guarantees initialized masks satisfying the target's output requirements
-            unsafe {
-                mask.set_len(num_elements);
-                ArrayBytesMask::new_unchecked(mask)
-            }
+    pub(crate) unsafe fn into_array_bytes(self) -> ArrayBytes<'static> {
+        // SAFETY: the caller guarantees that every element, and so all of the data, is initialised
+        let data = unsafe { self.data.assume_init() };
+        let masks = self.masks.into_iter().map(|mask| {
+            // SAFETY: the caller guarantees initialised masks satisfying the target's output requirements
+            unsafe { ArrayBytesMask::new_unchecked(mask.assume_init().into_vec()) }
         });
-        ArrayBytes::new_flen(self.data).with_optional_masks(masks)
+        ArrayBytes::new_flen(data.into_vec()).with_optional_masks(masks)
     }
 }
 
@@ -953,9 +952,9 @@ mod tests {
                     [(false, false), (true, false), (false, true), (true, true)]
                 {
                     let mut buffers = FixedDecodeBuffers::new(&data_type, &[3, 5]).unwrap();
-                    buffers.data.resize(15 * buffers.data_type_size, 0xa5);
+                    buffers.data.fill(MaybeUninit::new(0xa5));
                     for mask in &mut buffers.masks {
-                        mask.resize(15, 0xa5);
+                        mask.fill(MaybeUninit::new(0xa5));
                     }
                     {
                         let shape = [3, 5];
@@ -1024,7 +1023,11 @@ mod tests {
                         }
                     }
                     // Compare raw data too, including placeholder bytes beneath null masks.
-                    outputs.push((buffers.data, buffers.masks));
+                    // SAFETY: the buffers were initialised above.
+                    let assume_init =
+                        |bytes: Box<[MaybeUninit<u8>]>| unsafe { bytes.assume_init() };
+                    let masks: Vec<_> = buffers.masks.into_iter().map(assume_init).collect();
+                    outputs.push((assume_init(buffers.data), masks));
                 }
                 for output in &outputs[1..] {
                     assert_eq!(&outputs[0], output, "{data_type:?} {fill_value} {subset:?}");
