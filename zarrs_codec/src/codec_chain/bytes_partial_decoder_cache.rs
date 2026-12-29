@@ -3,13 +3,13 @@
 #[cfg(feature = "async")]
 use crate::AsyncBytesPartialDecoderTraits;
 use crate::{CodecError, CodecOptions, CowBytes, Resources, SyncBytesPartialDecoderTraits};
-use zarrs_byte_range::{ByteRange, extract_byte_ranges};
+use zarrs_byte_range::{ByteRange, InvalidByteRangeError};
 use zarrs_storage::StorageError;
 use zarrs_storage::byte_range::ByteRangeIterator;
 
 /// A cache for a [`SyncBytesPartialDecoderTraits`] partial decoder.
 pub(crate) struct BytesPartialDecoderCache {
-    cache: Option<Vec<u8>>,
+    cache: Option<CowBytes<'static>>,
 }
 
 impl BytesPartialDecoderCache {
@@ -24,7 +24,7 @@ impl BytesPartialDecoderCache {
     ) -> Result<Self, CodecError> {
         let cache = input_handle
             .partial_decode(ByteRange::FromStart(0, None), options, resources)?
-            .map(CowBytes::into_vec);
+            .map(CowBytes::into_static);
         Ok(Self { cache })
     }
 
@@ -41,7 +41,7 @@ impl BytesPartialDecoderCache {
         let cache = input_handle
             .partial_decode(ByteRange::FromStart(0, None), options, resources)
             .await?
-            .map(CowBytes::into_vec);
+            .map(CowBytes::into_static);
         Ok(Self { cache })
     }
 }
@@ -52,7 +52,7 @@ impl SyncBytesPartialDecoderTraits for BytesPartialDecoderCache {
     }
 
     fn size_held(&self) -> usize {
-        self.cache.as_ref().map_or(0, Vec::len)
+        self.cache.as_ref().map_or(0, CowBytes::len)
     }
 
     fn partial_decode_many(
@@ -61,16 +61,18 @@ impl SyncBytesPartialDecoderTraits for BytesPartialDecoderCache {
         _options: &CodecOptions,
         _resources: &Resources,
     ) -> Result<Option<Vec<CowBytes<'_>>>, CodecError> {
-        Ok(match &self.cache {
-            Some(bytes) => Some(
-                extract_byte_ranges(bytes, decoded_regions)
-                    .map_err(CodecError::InvalidByteRangeError)?
-                    .into_iter()
-                    .map(CowBytes::from)
-                    .collect(),
-            ),
-            None => None,
-        })
+        let Some(bytes) = &self.cache else {
+            return Ok(None);
+        };
+        let regions = decoded_regions
+            .map(|region| {
+                let range = region
+                    .checked_range_usize(bytes.len())
+                    .ok_or_else(|| InvalidByteRangeError::new(region, bytes.len() as u64))?;
+                Ok(bytes.slice(range))
+            })
+            .collect::<Result<Vec<_>, CodecError>>()?;
+        Ok(Some(regions))
     }
 
     fn supports_partial_decode(&self) -> bool {
@@ -86,7 +88,7 @@ impl AsyncBytesPartialDecoderTraits for BytesPartialDecoderCache {
     }
 
     fn size_held(&self) -> usize {
-        self.cache.as_ref().map_or(0, Vec::len)
+        self.cache.as_ref().map_or(0, CowBytes::len)
     }
 
     async fn partial_decode_many<'a>(

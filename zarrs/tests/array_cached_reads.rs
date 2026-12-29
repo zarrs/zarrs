@@ -132,6 +132,13 @@ fn check_cached_reads<T, C>(
 
     // Missing chunk fill-value path (chunk, partial chunk, and multi-chunk subset)
     cached.erase_chunk(&[1, 1]).unwrap();
+    assert_eq!(
+        cached
+            .retrieve_chunk_if_exists::<Vec<T>>(&[1, 1], &resources)
+            .unwrap(),
+        None,
+        "{cache_name} {name} missing chunk_if_exists"
+    );
     let expected: Vec<T> = array.retrieve_chunk(&[1, 1], &resources).unwrap();
     assert_eq!(
         cached
@@ -429,6 +436,14 @@ mod async_tests {
 
         // Missing chunk fill-value path
         cached.async_erase_chunk(&[1, 1]).await.unwrap();
+        assert_eq!(
+            cached
+                .async_retrieve_chunk_if_exists::<Vec<T>>(&[1, 1], &resources)
+                .await
+                .unwrap(),
+            None,
+            "{cache_name} {name} missing chunk_if_exists"
+        );
         let expected: Vec<T> = array
             .async_retrieve_chunk(&[1, 1], &resources)
             .await
