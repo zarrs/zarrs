@@ -1,7 +1,7 @@
 #![allow(missing_docs)]
 
 //! Storing inputs with an inherent layout (`ndarray` arrays and `Tensor`) validates their shape
-//! against the target, and empty chunk selections validate dimensionality and shape.
+//! against the target, and empty chunk and array subset selections validate dimensionality and shape.
 
 use std::sync::Arc;
 
@@ -9,6 +9,7 @@ use zarrs::array::{
     Array, ArrayBuilder, ArrayError, ArrayIndices, ArraySubset, ElementError, Tensor, data_type,
 };
 use zarrs_codec::Resources;
+use zarrs_storage::SyncListableStorageTraits;
 use zarrs_storage::store::MemoryStore;
 
 const SHAPE: [u64; 2] = [7, 9];
@@ -263,6 +264,51 @@ fn store_empty_chunks_validates_dimensionality_and_shape() {
                 &resources,
             )
             .unwrap();
+    }
+}
+
+/// Storing an empty array subset validates the input and stores nothing, even if the array has no chunks.
+#[ambisync::test]
+async fn async_store_empty_array_subset() {
+    let resources = Resources::default();
+    for (shape, array_subset) in [
+        (vec![0, 9], [0..0, 0..9]),
+        (vec![0, 9], [0..0, 2..5]),
+        (vec![0, 0], [0..0, 0..0]),
+        (SHAPE.to_vec(), [0..0, 0..9]),
+    ] {
+        let subset_shape: Vec<u64> = array_subset.iter().map(|r| r.end - r.start).collect();
+        let store = Arc::new(MemoryStore::default());
+        let array = ArrayBuilder::new(shape, CHUNK_SHAPE.to_vec(), data_type::uint16(), 0u16)
+            .build(store.clone(), "/array")
+            .unwrap();
+
+        array
+            .async_store_array_subset(&array_subset, &[0u16; 0], &resources)
+            .await
+            .unwrap();
+        let tensor = Tensor::new(vec![], data_type::uint16(), subset_shape);
+        array
+            .async_store_array_subset(&array_subset, &tensor, &resources)
+            .await
+            .unwrap();
+
+        let bad_tensor = Tensor::new(vec![], data_type::uint16(), vec![0]);
+        assert!(matches!(
+            array
+                .async_store_array_subset(&array_subset, &bad_tensor, &resources)
+                .await,
+            Err(ArrayError::ElementError(
+                ElementError::IncompatibleShape { .. }
+            ))
+        ));
+        assert!(matches!(
+            array
+                .async_store_array_subset(&array_subset, &[1u16], &resources)
+                .await,
+            Err(ArrayError::CodecError(_))
+        ));
+        assert!(store.list().unwrap().is_empty());
     }
 }
 
