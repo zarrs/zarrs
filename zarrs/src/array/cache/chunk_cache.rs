@@ -531,6 +531,7 @@ mod tests {
 
     #[test]
     fn chunk_cache_shares_retrieval_error() {
+        use crate::array::cache::chunk_cache_type::cache_error;
         use std::task::{Context, Poll, Waker};
 
         let chunk_indices = ArrayIndices::from([0].as_slice());
@@ -560,6 +561,10 @@ mod tests {
                     panic!("waiter did not receive the loader's error");
                 };
                 assert!(Arc::ptr_eq(&loader_err, &waiter_err));
+                assert!(matches!(
+                    cache_error(waiter_err),
+                    ArrayError::Other(message) if message == "failed"
+                ));
             }
             assert_eq!(cache.len(), 0);
             assert_eq!(cache.size(), 0);
