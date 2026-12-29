@@ -3,10 +3,10 @@ use zarrs_codec::ArrayToBytesCodec;
 
 use super::{
     Arc, ArrayBuilder, ArrayCached, ArrayError, ArrayIndices, ArrayMetadata, ArrayMetadataOptions,
-    ArrayOps, ArraySubset, ArraySubsetTraits, ChunkGrid, ChunkGridDecoded, ChunkGridDecodedRef,
-    ChunkKeyEncoding, ChunkShape, CodecChain, CodecChainBound, CodecOptions, CodecSpecificOptions,
-    DataType, DimensionName, ElementOrder, FillValue, IncompatibleDimensionalityError,
-    MetadataEraseVersion, NodePath, StorageTransformerChain, StoreKey,
+    ArrayOps, ArraySubset, ChunkGrid, ChunkGridDecoded, ChunkGridDecodedRef, ChunkKeyEncoding,
+    ChunkShape, CodecChain, CodecChainBound, CodecOptions, CodecSpecificOptions, DataType,
+    DimensionName, ElementOrder, FillValue, IncompatibleDimensionalityError, MetadataEraseVersion,
+    NodePath, ResolveArraySubset, StorageTransformerChain, StoreKey,
 };
 
 #[inherent]
@@ -226,14 +226,17 @@ impl<TStorage: ?Sized, C: ?Sized> ArrayOps for ArrayCached<TStorage, C> {
     }
 
     #[allow(clippy::missing_errors_doc)]
-    pub fn chunks_subset(&self, chunks: &dyn ArraySubsetTraits) -> Result<ArraySubset, ArrayError> {
+    pub fn chunks_subset(
+        &self,
+        chunks: &dyn ResolveArraySubset,
+    ) -> Result<ArraySubset, ArrayError> {
         self.array().chunks_subset(chunks)
     }
 
     #[allow(clippy::missing_errors_doc)]
     pub fn chunks_subset_bounded(
         &self,
-        chunks: &dyn ArraySubsetTraits,
+        chunks: &dyn ResolveArraySubset,
     ) -> Result<ArraySubset, ArrayError> {
         self.array().chunks_subset_bounded(chunks)
     }
@@ -241,7 +244,7 @@ impl<TStorage: ?Sized, C: ?Sized> ArrayOps for ArrayCached<TStorage, C> {
     #[allow(clippy::missing_errors_doc)]
     pub fn chunks_in_array_subset(
         &self,
-        array_subset: &dyn ArraySubsetTraits,
+        array_subset: &dyn ResolveArraySubset,
     ) -> Result<Option<ArraySubset>, IncompatibleDimensionalityError> {
         self.array().chunks_in_array_subset(array_subset)
     }

@@ -16,7 +16,7 @@ use super::super::concurrency::concurrency_chunks_and_codec;
 use super::array_read_ops_common::{AsyncRetrieveInto, async_retrieve_multi_chunk_fixed_into};
 use super::{
     Array, ArrayError, ArraySubsetTraits, ChunkGrid, CodecOptions, FromArrayBytes, Indexer,
-    recommended_codec_concurrency,
+    ResolveArraySubset, ResolveIndexer, recommended_codec_concurrency,
 };
 #[ambisync]
 use super::{AsyncArrayReadOps, AsyncReadableStorageTraits};
@@ -111,7 +111,7 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits + 'static> AsyncArrayReadOps
     #[allow(clippy::missing_errors_doc)]
     pub async fn async_retrieve_chunks<T: FromArrayBytes>(
         &self,
-        chunks: &dyn ArraySubsetTraits,
+        chunks: &dyn ResolveArraySubset,
         resources: &Resources,
     ) -> Result<T, ArrayError>;
 
@@ -119,11 +119,13 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits + 'static> AsyncArrayReadOps
     pub async fn async_retrieve_partial_chunk<T: FromArrayBytes>(
         &self,
         chunk_indices: &[u64],
-        indexer: &dyn Indexer,
+        indexer: &dyn ResolveIndexer,
         resources: &Resources,
     ) -> Result<T, ArrayError> {
         let options = self.codec_options();
         let chunk_shape = self.chunk_shape(chunk_indices)?;
+        let indexer: &dyn Indexer =
+            &*indexer.resolve_indexer(bytemuck::must_cast_slice(&chunk_shape))?;
         super::validate_partial_chunk_subset(indexer, bytemuck::must_cast_slice(&chunk_shape))?;
         super::async_retrieve_in_order(
             self.data_type(),
@@ -158,12 +160,17 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits + 'static> AsyncArrayReadOps
     pub async fn async_retrieve_partial_chunk_into(
         &self,
         chunk_indices: &[u64],
-        indexer: &dyn Indexer,
+        indexer: &dyn ResolveIndexer,
         output_target: &mut ArrayBytesTarget<'_>,
         resources: &Resources,
     ) -> Result<(), ArrayError> {
-        self.async_retrieve_partial_chunk_into_with_options(
+        let chunk_shape = self.chunk_shape(chunk_indices)?;
+        let indexer: &dyn Indexer =
+            &*indexer.resolve_indexer(bytemuck::must_cast_slice(&chunk_shape))?;
+        super::validate_partial_chunk_subset(indexer, bytemuck::must_cast_slice(&chunk_shape))?;
+        self.async_retrieve_partial_chunk_into_with_shape(
             chunk_indices,
+            &chunk_shape,
             indexer,
             output_target,
             self.codec_options(),
@@ -175,9 +182,11 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits + 'static> AsyncArrayReadOps
     #[allow(clippy::missing_errors_doc)]
     pub async fn async_retrieve_array_subset<T: FromArrayBytes>(
         &self,
-        array_subset: &dyn ArraySubsetTraits,
+        array_subset: &dyn ResolveArraySubset,
         resources: &Resources,
     ) -> Result<T, ArrayError> {
+        let array_subset: &dyn ArraySubsetTraits =
+            &*array_subset.resolve_array_subset(self.shape())?;
         let chunks = super::array_subset_chunks(self, array_subset)?;
         let array_subset_shape = array_subset.shape();
         super::async_retrieve_in_order(
@@ -204,14 +213,14 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits + 'static> AsyncArrayReadOps
     #[allow(clippy::missing_errors_doc)]
     pub async fn async_retrieve_array_subset_into(
         &self,
-        array_subset: &dyn ArraySubsetTraits,
+        array_subset: &dyn ResolveArraySubset,
         output_target: &mut ArrayBytesTarget<'_>,
         resources: &Resources,
     ) -> Result<(), ArrayError> {
         super::array_read_ops_common::async_retrieve_array_subset_into(
             self,
             self,
-            array_subset,
+            &*array_subset.resolve_array_subset(self.shape())?,
             output_target,
             self.chunk_concurrent_minimum,
             self.codec_options(),
@@ -238,7 +247,7 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits + 'static> AsyncArrayReadOps
     #[allow(clippy::missing_errors_doc)]
     pub async fn async_retrieve_subchunks<T: FromArrayBytes>(
         &self,
-        subchunks: &dyn ArraySubsetTraits,
+        subchunks: &dyn ResolveArraySubset,
         resources: &Resources,
     ) -> Result<T, ArrayError>;
 
@@ -246,7 +255,7 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits + 'static> AsyncArrayReadOps
     pub async fn async_retrieve_subchunks_at_level<T: FromArrayBytes>(
         &self,
         level: usize,
-        subchunks: &dyn ArraySubsetTraits,
+        subchunks: &dyn ResolveArraySubset,
         resources: &Resources,
     ) -> Result<T, ArrayError>;
 
@@ -264,9 +273,10 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits + 'static> AsyncArrayReadOps
     #[allow(clippy::missing_errors_doc)]
     pub async fn async_retrieve_encoded_chunks(
         &self,
-        chunks: &dyn Indexer,
+        chunks: &dyn ResolveIndexer,
         resources: &Resources,
     ) -> Result<Vec<Option<Bytes>>, ArrayError> {
+        let chunks: &dyn Indexer = &*chunks.resolve_indexer(self.chunk_grid_shape())?;
         chunks
             .validate(self.chunk_grid_shape())
             .map_err(CodecError::from)?;

@@ -15,8 +15,8 @@ use zarrs_storage::StorageError;
 #[cfg(feature = "async")]
 use super::MaybeSend;
 use super::{
-    Array, ArrayCached, ArrayError, ArrayIndices, ArraySubsetTraits, ChunkGrid, CodecOptions,
-    DataType, IntoArrayBytes,
+    Array, ArrayCached, ArrayError, ArrayIndices, ChunkGrid, CodecOptions, DataType,
+    IntoArrayBytes, ResolveArraySubset, ResolveIndexer,
 };
 #[ambisync]
 use super::{AsyncArrayUpdateOps, AsyncReadableStorageTraits, AsyncReadableWritableStorageTraits};
@@ -136,7 +136,7 @@ where
     pub async fn async_store_partial_chunk<'a, T: IntoArrayBytes<'a> + MaybeSend>(
         &self,
         chunk_indices: &[u64],
-        indexer: &dyn Indexer,
+        indexer: &dyn ResolveIndexer,
         indexer_data: T,
         resources: &Resources,
     ) -> Result<(), ArrayError> {
@@ -153,7 +153,7 @@ where
     #[allow(clippy::missing_errors_doc)]
     pub async fn async_store_array_subset<'a, T: IntoArrayBytes<'a> + MaybeSend>(
         &self,
-        array_subset: &dyn ArraySubsetTraits,
+        array_subset: &dyn ResolveArraySubset,
         subset_data: T,
         resources: &Resources,
     ) -> Result<(), ArrayError> {

@@ -3,7 +3,9 @@ use zarrs_codec::CowBytes;
 
 #[cfg(feature = "async")]
 use super::MaybeSend;
-use super::{ArrayError, ArrayOps, ArraySubsetTraits, Indexer, IntoArrayBytes, StorageError};
+use super::{
+    ArrayError, ArrayOps, IntoArrayBytes, ResolveArraySubset, ResolveIndexer, StorageError,
+};
 use crate::array::Resources;
 
 #[ambisync(sync(drop_bounds(MaybeSend)))]
@@ -51,6 +53,8 @@ pub trait AsyncArrayWriteOps: ArrayOps {
 
     /// Encode `chunks_data` and store at the chunks with indices represented by the `chunks` array subset.
     ///
+    /// `chunks` indexes the chunk grid, so `..` is every chunk.
+    ///
     /// A chunk composed entirely of the fill value will not be written to the store.
     ///
     /// # Errors
@@ -61,7 +65,7 @@ pub trait AsyncArrayWriteOps: ArrayOps {
     ///  - an underlying store error.
     async fn async_store_chunks<'a, T: IntoArrayBytes<'a> + MaybeSend>(
         &self,
-        chunks: &dyn ArraySubsetTraits,
+        chunks: &dyn ResolveArraySubset,
         chunks_data: T,
         resources: &Resources,
     ) -> Result<(), ArrayError>;
@@ -89,11 +93,13 @@ pub trait AsyncArrayWriteOps: ArrayOps {
 
     /// Erase the chunks in `chunks`.
     ///
+    /// `chunks` indexes the chunk grid, so `..` is every chunk.
+    ///
     /// # Errors
     /// Returns an [`ArrayError`] if `chunks` is out-of-bounds of the chunk grid or has an incompatible dimensionality, the chunk key cannot be encoded, or there is an underlying store error.
     async fn async_erase_chunks(
         &self,
-        chunks: &dyn Indexer,
+        chunks: &dyn ResolveIndexer,
         resources: &Resources,
     ) -> Result<(), ArrayError>;
 }

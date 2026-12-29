@@ -10,7 +10,8 @@ use super::super::concurrency::concurrency_chunks_and_codec;
 #[cfg(feature = "async")]
 use super::MaybeSend;
 use super::{
-    Array, ArrayError, CodecOptions, Indexer, IntoArrayBytes, recommended_codec_concurrency,
+    Array, ArrayError, CodecOptions, Indexer, IntoArrayBytes, ResolveArraySubset, ResolveIndexer,
+    recommended_codec_concurrency,
 };
 #[ambisync]
 use super::{
@@ -29,14 +30,16 @@ impl<TStorage: ?Sized + AsyncReadableWritableStorageTraits + 'static> AsyncArray
     pub async fn async_store_partial_chunk<'a, T: IntoArrayBytes<'a> + MaybeSend>(
         &self,
         chunk_indices: &[u64],
-        indexer: &dyn Indexer,
+        indexer: &dyn ResolveIndexer,
         indexer_data: T,
         resources: &Resources,
     ) -> Result<(), ArrayError> {
+        let chunk_shape = self.partial_chunk_shape(chunk_indices)?;
+        let indexer = indexer.resolve_indexer(&chunk_shape)?;
         self.async_store_partial_chunk_with_shape(
             chunk_indices,
-            self.partial_chunk_shape(chunk_indices)?,
-            indexer,
+            chunk_shape,
+            &*indexer,
             indexer_data,
             self.element_order(),
             resources,
@@ -48,12 +51,14 @@ impl<TStorage: ?Sized + AsyncReadableWritableStorageTraits + 'static> AsyncArray
     #[allow(clippy::too_many_lines)]
     pub async fn async_store_array_subset<'a, T: IntoArrayBytes<'a> + MaybeSend>(
         &self,
-        array_subset: &dyn ArraySubsetTraits,
+        array_subset: &dyn ResolveArraySubset,
         subset_data: T,
         resources: &Resources,
     ) -> Result<(), ArrayError> {
         let options = self.codec_options();
         let order = self.element_order();
+        let array_subset: &dyn ArraySubsetTraits =
+            &*array_subset.resolve_array_subset(self.shape())?;
         // Validation
         if array_subset.dimensionality() != self.shape().len() {
             return Err(ArrayError::InvalidArraySubset(

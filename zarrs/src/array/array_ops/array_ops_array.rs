@@ -11,7 +11,7 @@ use super::{
     ArrayOps, ArrayShape, ArraySubset, ArraySubsetTraits, ChunkGrid, ChunkGridDecodedRef,
     ChunkKeyEncoding, ChunkShape, CodecChain, CodecChainBound, CodecOptions, CodecSpecificOptions,
     DataType, DimensionName, ElementOrder, FillValue, IncompatibleDimensionalityError,
-    MetadataEraseVersion, NodePath, StorageTransformerChain, StoreKey,
+    MetadataEraseVersion, NodePath, ResolveArraySubset, StorageTransformerChain, StoreKey,
 };
 use crate::array::chunk_key_encoding::chunk_store_key_path;
 use crate::config::MetadataConvertVersion;
@@ -410,7 +410,12 @@ impl<TStorage: ?Sized> ArrayOps for Array<TStorage> {
     }
 
     #[allow(clippy::missing_errors_doc, clippy::similar_names)]
-    pub fn chunks_subset(&self, chunks: &dyn ArraySubsetTraits) -> Result<ArraySubset, ArrayError> {
+    pub fn chunks_subset(
+        &self,
+        chunks: &dyn ResolveArraySubset,
+    ) -> Result<ArraySubset, ArrayError> {
+        let chunks: &dyn ArraySubsetTraits =
+            &*chunks.resolve_array_subset(self.chunk_grid_shape())?;
         if let Some(end) = chunks.end_inc() {
             let chunk0 = self.chunk_subset(&chunks.start())?;
             let chunk1 = self.chunk_subset(&end)?;
@@ -431,7 +436,7 @@ impl<TStorage: ?Sized> ArrayOps for Array<TStorage> {
     #[allow(clippy::missing_errors_doc)]
     pub fn chunks_subset_bounded(
         &self,
-        chunks: &dyn ArraySubsetTraits,
+        chunks: &dyn ResolveArraySubset,
     ) -> Result<ArraySubset, ArrayError> {
         let chunks_subset = self.chunks_subset(chunks)?;
         Ok(chunks_subset.bound(self.shape())?)
@@ -440,8 +445,9 @@ impl<TStorage: ?Sized> ArrayOps for Array<TStorage> {
     #[allow(clippy::missing_errors_doc)]
     pub fn chunks_in_array_subset(
         &self,
-        array_subset: &dyn ArraySubsetTraits,
+        array_subset: &dyn ResolveArraySubset,
     ) -> Result<Option<ArraySubset>, IncompatibleDimensionalityError> {
-        self.chunk_grid.chunks_in_array_subset(array_subset)
+        let array_subset = array_subset.resolve_array_subset(self.shape())?;
+        self.chunk_grid.chunks_in_array_subset(&*array_subset)
     }
 }

@@ -7,7 +7,8 @@ use super::super::concurrency::concurrency_chunks_and_codec;
 use super::MaybeSend;
 use super::{
     Array, ArrayError, ArrayMetadata, ArraySubsetTraits, CodecOptions, Indexer, IntoArrayBytes,
-    MetadataEraseVersion, StorageError, recommended_codec_concurrency,
+    MetadataEraseVersion, ResolveArraySubset, ResolveIndexer, StorageError,
+    recommended_codec_concurrency,
 };
 #[ambisync]
 use super::{AsyncArrayWriteOps, AsyncWritableStorageTraits};
@@ -118,12 +119,14 @@ impl<TStorage: ?Sized + AsyncWritableStorageTraits + 'static> AsyncArrayWriteOps
     #[allow(clippy::missing_errors_doc)]
     pub async fn async_store_chunks<'a, T: IntoArrayBytes<'a> + MaybeSend>(
         &self,
-        chunks: &dyn ArraySubsetTraits,
+        chunks: &dyn ResolveArraySubset,
         chunks_data: T,
         resources: &Resources,
     ) -> Result<(), ArrayError> {
         let options = self.codec_options();
         let order = self.element_order();
+        let chunks: &dyn ArraySubsetTraits =
+            &*chunks.resolve_array_subset(self.chunk_grid_shape())?;
         let num_chunks = chunks.num_elements_usize();
         match num_chunks {
             0 => {
@@ -226,9 +229,10 @@ impl<TStorage: ?Sized + AsyncWritableStorageTraits + 'static> AsyncArrayWriteOps
     #[allow(clippy::missing_errors_doc)]
     pub async fn async_erase_chunks(
         &self,
-        chunks: &dyn Indexer,
+        chunks: &dyn ResolveIndexer,
         resources: &Resources,
     ) -> Result<(), ArrayError> {
+        let chunks: &dyn Indexer = &*chunks.resolve_indexer(self.chunk_grid_shape())?;
         chunks
             .validate(self.chunk_grid_shape())
             .map_err(CodecError::from)?;

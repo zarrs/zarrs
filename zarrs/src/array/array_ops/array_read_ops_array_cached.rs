@@ -11,7 +11,8 @@ use zarrs_storage::Bytes;
 use super::array_read_ops_common::{AsyncRetrieveInto, async_retrieve_multi_chunk_fixed_into};
 use super::{
     Array, ArrayCached, ArrayError, ArraySubset, ArraySubsetTraits, COrderBytes, ChunkGrid,
-    CodecOptions, FromArrayBytes, Indexer, recommended_codec_concurrency,
+    CodecOptions, FromArrayBytes, Indexer, ResolveArraySubset, ResolveIndexer,
+    recommended_codec_concurrency,
 };
 #[ambisync]
 use super::{AsyncArrayReadOps, AsyncReadableStorageTraits};
@@ -375,7 +376,7 @@ where
     #[allow(clippy::missing_errors_doc)]
     pub async fn async_retrieve_chunks<T: FromArrayBytes>(
         &self,
-        chunks: &dyn ArraySubsetTraits,
+        chunks: &dyn ResolveArraySubset,
         resources: &Resources,
     ) -> Result<T, ArrayError>;
 
@@ -383,11 +384,13 @@ where
     pub async fn async_retrieve_partial_chunk<T: FromArrayBytes>(
         &self,
         chunk_indices: &[u64],
-        indexer: &dyn Indexer,
+        indexer: &dyn ResolveIndexer,
         resources: &Resources,
     ) -> Result<T, ArrayError> {
         let options = self.codec_options();
         let chunk_shape = self.array().chunk_shape(chunk_indices)?;
+        let indexer: &dyn Indexer =
+            &*indexer.resolve_indexer(bytemuck::must_cast_slice(&chunk_shape))?;
         super::validate_partial_chunk_subset(indexer, bytemuck::must_cast_slice(&chunk_shape))?;
         super::async_retrieve_in_order(
             self.array().data_type(),
@@ -422,10 +425,19 @@ where
     pub async fn async_retrieve_partial_chunk_into(
         &self,
         chunk_indices: &[u64],
-        indexer: &dyn Indexer,
+        indexer: &dyn ResolveIndexer,
         output_target: &mut ArrayBytesTarget<'_>,
         resources: &Resources,
     ) -> Result<(), ArrayError> {
+        // The cache looks up the chunk shape, so only look it up here if the indexer depends on it
+        let resolved_indexer;
+        let indexer = if let Some(indexer) = indexer.as_indexer() {
+            indexer
+        } else {
+            let chunk_shape = self.array().chunk_shape(chunk_indices)?;
+            resolved_indexer = indexer.resolve_indexer(bytemuck::must_cast_slice(&chunk_shape))?;
+            &*resolved_indexer
+        };
         self.async_retrieve_partial_chunk_into_with_options(
             chunk_indices,
             indexer,
@@ -439,10 +451,12 @@ where
     #[allow(clippy::missing_errors_doc)]
     pub async fn async_retrieve_array_subset<T: FromArrayBytes>(
         &self,
-        array_subset: &dyn ArraySubsetTraits,
+        array_subset: &dyn ResolveArraySubset,
         resources: &Resources,
     ) -> Result<T, ArrayError> {
         let options = self.codec_options();
+        let array_subset: &dyn ArraySubsetTraits =
+            &*array_subset.resolve_array_subset(self.shape())?;
         let chunks = super::array_subset_chunks(self, array_subset)?;
         super::async_retrieve_in_order(
             self.array().data_type(),
@@ -470,14 +484,14 @@ where
     #[allow(clippy::missing_errors_doc)]
     pub async fn async_retrieve_array_subset_into(
         &self,
-        array_subset: &dyn ArraySubsetTraits,
+        array_subset: &dyn ResolveArraySubset,
         output_target: &mut ArrayBytesTarget<'_>,
         resources: &Resources,
     ) -> Result<(), ArrayError> {
         super::array_read_ops_common::async_retrieve_array_subset_into(
             self.array().as_ref(),
             self,
-            array_subset,
+            &*array_subset.resolve_array_subset(self.shape())?,
             output_target,
             self.array().chunk_concurrent_minimum,
             self.codec_options(),
@@ -504,7 +518,7 @@ where
     #[allow(clippy::missing_errors_doc)]
     pub async fn async_retrieve_subchunks<T: FromArrayBytes>(
         &self,
-        subchunks: &dyn ArraySubsetTraits,
+        subchunks: &dyn ResolveArraySubset,
         resources: &Resources,
     ) -> Result<T, ArrayError>;
 
@@ -512,7 +526,7 @@ where
     pub async fn async_retrieve_subchunks_at_level<T: FromArrayBytes>(
         &self,
         level: usize,
-        subchunks: &dyn ArraySubsetTraits,
+        subchunks: &dyn ResolveArraySubset,
         resources: &Resources,
     ) -> Result<T, ArrayError>;
 
@@ -529,7 +543,7 @@ where
     #[allow(clippy::missing_errors_doc)]
     pub async fn async_retrieve_encoded_chunks(
         &self,
-        chunks: &dyn Indexer,
+        chunks: &dyn ResolveIndexer,
         resources: &Resources,
     ) -> Result<Vec<Option<Bytes>>, ArrayError> {
         self.array()

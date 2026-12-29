@@ -8,6 +8,17 @@
 //! Operations that encode, decode, or access multiple chunks take a [`Resources`] argument.
 //! It sets the resources (e.g. concurrency) that the operation may use, and is chosen per call.
 //!
+//! # Array subsets and indexers
+//!
+//! Operations take a [`ResolveArraySubset`] or a [`ResolveIndexer`], which can depend on a shape (e.g. `..`).
+//! Implementations resolve them once, before any other use, against:
+//! - the array shape for an array subset,
+//! - the chunk shape for an indexer of a chunk,
+//! - the chunk grid shape for chunks, and
+//! - the subchunk grid shape for subchunks.
+//!
+//! Codecs, chunk caches, and chunk grids take the resolved [`ArraySubsetTraits`] or [`Indexer`].
+//!
 //! # Codec and metadata options
 //!
 //! Operations do not take options as arguments. They use the options stored on the array:
@@ -84,7 +95,7 @@ use super::{
     ChunkGridDecodedRef, ChunkKeyEncoding, ChunkShape, ChunkShapeTraits, CodecChain,
     CodecChainBound, CodecCreateError, CodecOptions, CodecSpecificOptions, DataType, DimensionName,
     ElementOrder, FillValue, FromArrayBytes, IncompatibleDimensionalityError, Indexer,
-    IntoArrayBytes, NodePath, StorageTransformerChain,
+    IntoArrayBytes, NodePath, ResolveArraySubset, ResolveIndexer, StorageTransformerChain,
 };
 use crate::IntoConcurrentLimitIterator;
 use crate::config::MetadataEraseVersion;

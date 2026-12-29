@@ -8,6 +8,7 @@ use zarrs_storage::{Bytes, MaybeSync};
 use super::ArraySubset;
 use super::{
     ArrayError, ArrayIndices, ArrayOps, ArraySubsetTraits, ChunkGrid, FromArrayBytes, Indexer,
+    ResolveArraySubset, ResolveIndexer,
 };
 
 #[ambisync(
@@ -88,6 +89,8 @@ pub trait AsyncArrayReadOps: ArrayOps {
 
     /// Read and decode the chunks at `chunks` into their bytes.
     ///
+    /// `chunks` indexes the chunk grid, so `..` is every chunk.
+    ///
     /// # Errors
     /// Returns an [`ArrayError`] if
     ///  - any chunk indices in `chunks` are invalid,
@@ -98,7 +101,7 @@ pub trait AsyncArrayReadOps: ArrayOps {
     /// Panics if the number of array elements in the chunk exceeds `usize::MAX`.
     async fn async_retrieve_chunks<T: FromArrayBytes>(
         &self,
-        chunks: &dyn ArraySubsetTraits,
+        chunks: &dyn ResolveArraySubset,
         resources: &Resources,
     ) -> Result<T, ArrayError> {
         let array_subset = self.chunks_subset(chunks)?;
@@ -108,8 +111,8 @@ pub trait AsyncArrayReadOps: ArrayOps {
 
     /// Read and decode the elements selected by `indexer` in the chunk at `chunk_indices` into their bytes.
     ///
-    /// `indexer` is relative to the chunk. It may be an [`ArraySubset`] or any other
-    /// [`Indexer`], such as a list of chunk-relative indices.
+    /// `indexer` is relative to the chunk.
+    /// It may be an [`ArraySubset`], ranges (where `..` is the whole chunk), or any other [`Indexer`], such as a list of chunk-relative indices.
     ///
     /// # Errors
     /// Returns an [`ArrayError`] if:
@@ -123,7 +126,7 @@ pub trait AsyncArrayReadOps: ArrayOps {
     async fn async_retrieve_partial_chunk<T: FromArrayBytes>(
         &self,
         chunk_indices: &[u64],
-        indexer: &dyn Indexer,
+        indexer: &dyn ResolveIndexer,
         resources: &Resources,
     ) -> Result<T, ArrayError>;
 
@@ -145,12 +148,14 @@ pub trait AsyncArrayReadOps: ArrayOps {
     async fn async_retrieve_partial_chunk_into(
         &self,
         chunk_indices: &[u64],
-        indexer: &dyn Indexer,
+        indexer: &dyn ResolveIndexer,
         output_target: &mut ArrayBytesTarget<'_>,
         resources: &Resources,
     ) -> Result<(), ArrayError>;
 
     /// Read and decode the `array_subset` of array into its bytes.
+    ///
+    /// `array_subset` may be an [`ArraySubset`] or ranges, where `..` is the whole array.
     ///
     /// Out-of-bounds elements will have the fill value.
     ///
@@ -164,11 +169,13 @@ pub trait AsyncArrayReadOps: ArrayOps {
     /// Panics if attempting to reference a byte beyond `usize::MAX`.
     async fn async_retrieve_array_subset<T: FromArrayBytes>(
         &self,
-        array_subset: &dyn ArraySubsetTraits,
+        array_subset: &dyn ResolveArraySubset,
         resources: &Resources,
     ) -> Result<T, ArrayError>;
 
     /// Read and decode the `array_subset` of array into a preallocated `output_target`.
+    ///
+    /// `array_subset` may be an [`ArraySubset`] or ranges, where `..` is the whole array.
     ///
     /// Only supports fixed-length data types (including optional types with fixed inner types).
     ///
@@ -188,7 +195,7 @@ pub trait AsyncArrayReadOps: ArrayOps {
     /// Panics if the number of chunks intersecting `array_subset` exceeds `usize::MAX`.
     async fn async_retrieve_array_subset_into(
         &self,
-        array_subset: &dyn ArraySubsetTraits,
+        array_subset: &dyn ResolveArraySubset,
         output_target: &mut ArrayBytesTarget<'_>,
         resources: &Resources,
     ) -> Result<(), ArrayError>;
@@ -230,12 +237,14 @@ pub trait AsyncArrayReadOps: ArrayOps {
 
     /// Read and decode the subchunks at `subchunks`.
     ///
+    /// `subchunks` indexes the subchunk grid, so `..` is every subchunk.
+    ///
     /// # Errors
     /// Returns an [`ArrayError`] if the array does not have a subchunk grid, any subchunk indices
     /// are invalid, there is a codec decoding error, or there is an underlying store error.
     async fn async_retrieve_subchunks<T: FromArrayBytes>(
         &self,
-        subchunks: &dyn ArraySubsetTraits,
+        subchunks: &dyn ResolveArraySubset,
         resources: &Resources,
     ) -> Result<T, ArrayError> {
         self.async_retrieve_subchunks_at_level(0, subchunks, resources)
@@ -245,6 +254,7 @@ pub trait AsyncArrayReadOps: ArrayOps {
     /// Read and decode subchunks from `level`.
     ///
     /// Level zero is the outermost subchunk grid and increasing levels move inward.
+    /// `subchunks` indexes the subchunk grid at `level`, so `..` is every subchunk.
     ///
     /// # Errors
     /// Returns an [`ArrayError`] if the selected level does not have a globally resolvable grid,
@@ -252,10 +262,12 @@ pub trait AsyncArrayReadOps: ArrayOps {
     async fn async_retrieve_subchunks_at_level<T: FromArrayBytes>(
         &self,
         level: usize,
-        subchunks: &dyn ArraySubsetTraits,
+        subchunks: &dyn ResolveArraySubset,
         resources: &Resources,
     ) -> Result<T, ArrayError> {
         let subchunk_grid = super::subchunk_grid_at_level(self, level)?;
+        let subchunks: &dyn ArraySubsetTraits =
+            &*subchunks.resolve_array_subset(subchunk_grid.grid_shape())?;
         let array_subset = subchunk_grid.chunks_subset(subchunks)?.ok_or_else(|| {
             ArrayError::InvalidArraySubset(
                 Box::new(subchunks.to_array_subset()),
@@ -277,8 +289,8 @@ pub trait AsyncArrayReadOps: ArrayOps {
 
     /// Retrieve the encoded bytes of the chunks selected by `chunks`.
     ///
-    /// `chunks` indexes the chunk grid. It may be an [`ArraySubset`] or any other [`Indexer`],
-    /// such as a list of chunk indices.
+    /// `chunks` indexes the chunk grid.
+    /// It may be an [`ArraySubset`], ranges (where `..` is every chunk), or any other [`Indexer`], such as a list of chunk indices.
     ///
     /// The chunks are in order of the chunk indices returned by `chunks.iter_indices()`.
     ///
@@ -286,9 +298,10 @@ pub trait AsyncArrayReadOps: ArrayOps {
     /// Returns an [`ArrayError`] if `chunks` is out-of-bounds of the chunk grid or has an incompatible dimensionality, a chunk key cannot be encoded, or there is an underlying store error.
     async fn async_retrieve_encoded_chunks(
         &self,
-        chunks: &dyn Indexer,
+        chunks: &dyn ResolveIndexer,
         resources: &Resources,
     ) -> Result<Vec<Option<Bytes>>, ArrayError> {
+        let chunks: &dyn Indexer = &*chunks.resolve_indexer(self.chunk_grid_shape())?;
         chunks
             .validate(self.chunk_grid_shape())
             .map_err(CodecError::from)?;

@@ -8,9 +8,9 @@ use zarrs_codec::Resources;
 
 #[cfg(feature = "async")]
 use super::MaybeSend;
-use super::{Array, ArrayError, ArraySubsetTraits, Indexer, IntoArrayBytes};
+use super::{Array, ArrayError, IntoArrayBytes, ResolveArraySubset, ResolveIndexer};
 #[cfg(doc)]
-use super::{ArrayOps, ArraySubset};
+use super::{ArrayOps, ArraySubset, Indexer};
 #[ambisync]
 use super::{AsyncArrayReadOps, AsyncArrayWriteOps, AsyncReadableStorageTraits};
 
@@ -23,8 +23,8 @@ use super::{AsyncArrayReadOps, AsyncArrayWriteOps, AsyncReadableStorageTraits};
 pub trait AsyncArrayUpdateOps: AsyncArrayReadOps + AsyncArrayWriteOps {
     /// Encode `indexer_data` and store it in the elements selected by `indexer` in the chunk at `chunk_indices`.
     ///
-    /// `indexer` is relative to the chunk. It may be an [`ArraySubset`] or any other
-    /// [`Indexer`], such as a list of chunk-relative indices.
+    /// `indexer` is relative to the chunk.
+    /// It may be an [`ArraySubset`], ranges (where `..` is the whole chunk), or any other [`Indexer`], such as a list of chunk-relative indices.
     ///
     /// Prefer to use [`AsyncArrayWriteOps::async_store_chunk`] where possible, since this function may decode the chunk before updating it and reencoding it.
     ///
@@ -41,12 +41,14 @@ pub trait AsyncArrayUpdateOps: AsyncArrayReadOps + AsyncArrayWriteOps {
     async fn async_store_partial_chunk<'a, T: IntoArrayBytes<'a> + MaybeSend>(
         &self,
         chunk_indices: &[u64],
-        indexer: &dyn Indexer,
+        indexer: &dyn ResolveIndexer,
         indexer_data: T,
         resources: &Resources,
     ) -> Result<(), ArrayError>;
 
     /// Encode `subset_data` and store in `array_subset`.
+    ///
+    /// `array_subset` may be an [`ArraySubset`] or ranges, where `..` is the whole array.
     ///
     /// Prefer to use [`AsyncArrayWriteOps::async_store_chunk`] or [`AsyncArrayWriteOps::async_store_chunks`] where possible, since this will decode and encode each chunk intersecting `array_subset`.
     ///
@@ -62,7 +64,7 @@ pub trait AsyncArrayUpdateOps: AsyncArrayReadOps + AsyncArrayWriteOps {
     /// attempting to reference a byte beyond `usize::MAX`.
     async fn async_store_array_subset<'a, T: IntoArrayBytes<'a> + MaybeSend>(
         &self,
-        array_subset: &dyn ArraySubsetTraits,
+        array_subset: &dyn ResolveArraySubset,
         subset_data: T,
         resources: &Resources,
     ) -> Result<(), ArrayError>;

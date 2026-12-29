@@ -1,9 +1,9 @@
 use super::{
     Arc, ArrayBuilder, ArrayError, ArrayIndices, ArrayMetadata, ArrayMetadataOptions, ArraySubset,
-    ArraySubsetTraits, ChunkGrid, ChunkGridDecoded, ChunkGridDecodedRef, ChunkKeyEncoding,
-    ChunkShape, CodecChain, CodecChainBound, CodecOptions, CodecSpecificOptions, DataType,
-    DimensionName, ElementOrder, FillValue, IncompatibleDimensionalityError, MetadataEraseVersion,
-    NodePath, StorageTransformerChain, StoreKey,
+    ChunkGrid, ChunkGridDecoded, ChunkGridDecodedRef, ChunkKeyEncoding, ChunkShape, CodecChain,
+    CodecChainBound, CodecOptions, CodecSpecificOptions, DataType, DimensionName, ElementOrder,
+    FillValue, IncompatibleDimensionalityError, MetadataEraseVersion, NodePath, ResolveArraySubset,
+    StorageTransformerChain, StoreKey,
 };
 #[cfg(doc)]
 use super::{Array, ArrayMutOps};
@@ -276,19 +276,23 @@ pub trait ArrayOps {
 
     /// Return the array subset of `chunks`.
     ///
+    /// `chunks` indexes the chunk grid, so `..` is every chunk.
+    ///
     /// # Errors
     /// Returns [`ArrayError::InvalidChunkGridIndicesError`] if a chunk in `chunks` is incompatible with the chunk grid.
     #[allow(clippy::missing_errors_doc)]
-    fn chunks_subset(&self, chunks: &dyn ArraySubsetTraits) -> Result<ArraySubset, ArrayError>;
+    fn chunks_subset(&self, chunks: &dyn ResolveArraySubset) -> Result<ArraySubset, ArrayError>;
 
     /// Return the array subset of `chunks` bounded by the array shape.
+    ///
+    /// `chunks` indexes the chunk grid, so `..` is every chunk.
     ///
     /// # Errors
     /// Returns [`ArrayError::InvalidChunkGridIndicesError`] if the `chunk_indices` are incompatible with the chunk grid.
     #[allow(clippy::missing_errors_doc)]
     fn chunks_subset_bounded(
         &self,
-        chunks: &dyn ArraySubsetTraits,
+        chunks: &dyn ResolveArraySubset,
     ) -> Result<ArraySubset, ArrayError>;
 
     /// Return an array subset indicating the chunks intersecting `array_subset`.
@@ -300,7 +304,7 @@ pub trait ArrayOps {
     #[allow(clippy::missing_errors_doc)]
     fn chunks_in_array_subset(
         &self,
-        array_subset: &dyn ArraySubsetTraits,
+        array_subset: &dyn ResolveArraySubset,
     ) -> Result<Option<ArraySubset>, IncompatibleDimensionalityError>;
 }
 
