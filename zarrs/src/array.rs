@@ -108,7 +108,7 @@ use zarrs_plugin::ExtensionAliasesV2;
 use zarrs_plugin::{ExtensionAliasesV3, ExtensionName, ZarrVersion};
 
 pub use self::array_errors::{
-    AdditionalFieldUnsupportedError, ArrayCreateError, ArrayError, ChunkDecodeError,
+    AdditionalFieldUnsupportedError, ArrayCreateError, ArrayError, ChunkRetrieveError,
 };
 pub use self::array_metadata_options::ArrayMetadataOptions;
 pub use self::array_ops::{

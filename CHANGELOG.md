@@ -49,7 +49,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Codecs: `cast_value`, `numcodecs.packbits` (V2: `packbits`)
 
 ### Arrays
-- Report the failing chunk indices and retain the original codec error in `ArrayError::ChunkDecodeError` when reading an array subset spanning multiple chunks ([#272](https://github.com/zarrs/zarrs/issues/272)).
+- **Breaking**: Return `ArrayError::ChunkRetrieveError`, with the indices of the failing chunk and the original error, if a codec or the store fails when reading an array subset spanning multiple chunks ([#272](https://github.com/zarrs/zarrs/issues/272))
+  - These reads previously returned `ArrayError::CodecError` or `ArrayError::StorageError`; a store error is now a `CodecError::StorageError` in `ChunkRetrieveError::source`
 - **Breaking change.** `ChunkGrid` is an `Arc<dyn ChunkGridTraits>` alias. Import `zarrs::array::ChunkGridExt` to call `ChunkGrid::new(grid)` and `ChunkGrid::from_metadata`.
   - Use `ExtensionName::name_v3()` and `ChunkGridTraits::configuration()` to read the components previously returned by `metadata()`.
   - `ArrayBuilder::{new_with_chunk_grid,chunk_grid}` take `ChunkGrid` directly. Pass an existing `Arc<ConcreteGrid>` or wrap a concrete grid with `Arc::new(grid)`.
