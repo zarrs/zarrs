@@ -99,10 +99,7 @@ async fn async_array_write_read() -> Result<(), Box<dyn std::error::Error>> {
         .try_for_each_concurrent(None, store_chunk)
         .await?;
 
-    let subset_all = array.subset_all();
-    let data_all: ArrayD<f32> = array
-        .async_retrieve_array_subset(&subset_all, &resources)
-        .await?;
+    let data_all: ArrayD<f32> = array.async_retrieve_array_subset(&.., &resources).await?;
     println!("async_store_chunk [0, 0] and [0, 1]:\n{data_all:+4.1}\n");
 
     // Store multiple chunks
@@ -118,9 +115,7 @@ async fn async_array_write_read() -> Result<(), Box<dyn std::error::Error>> {
             &resources,
         )
         .await?;
-    let data_all: ArrayD<f32> = array
-        .async_retrieve_array_subset(&subset_all, &resources)
-        .await?;
+    let data_all: ArrayD<f32> = array.async_retrieve_array_subset(&.., &resources).await?;
     println!("async_store_chunks [1..2, 0..2]:\n{data_all:+4.1}\n");
 
     // Write a subset spanning multiple chunks, including updating chunks already written
@@ -131,9 +126,7 @@ async fn async_array_write_read() -> Result<(), Box<dyn std::error::Error>> {
             &resources,
         )
         .await?;
-    let data_all: ArrayD<f32> = array
-        .async_retrieve_array_subset(&subset_all, &resources)
-        .await?;
+    let data_all: ArrayD<f32> = array.async_retrieve_array_subset(&.., &resources).await?;
     println!("async_store_array_subset [3..6, 3..6]:\n{data_all:+4.1}\n");
 
     // Store array subset
@@ -144,9 +137,7 @@ async fn async_array_write_read() -> Result<(), Box<dyn std::error::Error>> {
             &resources,
         )
         .await?;
-    let data_all: ArrayD<f32> = array
-        .async_retrieve_array_subset(&subset_all, &resources)
-        .await?;
+    let data_all: ArrayD<f32> = array.async_retrieve_array_subset(&.., &resources).await?;
     println!("async_store_array_subset [0..8, 6..7]:\n{data_all:+4.1}\n");
 
     // Store chunk subset
@@ -160,16 +151,12 @@ async fn async_array_write_read() -> Result<(), Box<dyn std::error::Error>> {
             &resources,
         )
         .await?;
-    let data_all: ArrayD<f32> = array
-        .async_retrieve_array_subset(&subset_all, &resources)
-        .await?;
+    let data_all: ArrayD<f32> = array.async_retrieve_array_subset(&.., &resources).await?;
     println!("async_store_partial_chunk [3..4, 0..4] of chunk [1, 1]:\n{data_all:+4.1}\n");
 
     // Erase a chunk
     array.async_erase_chunk(&[0, 0]).await?;
-    let data_all: ArrayD<f32> = array
-        .async_retrieve_array_subset(&subset_all, &resources)
-        .await?;
+    let data_all: ArrayD<f32> = array.async_retrieve_array_subset(&.., &resources).await?;
     println!("async_erase_chunk [0, 0]:\n{data_all:+4.1}\n");
 
     // Read a chunk

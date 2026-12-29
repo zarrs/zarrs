@@ -89,8 +89,7 @@ fn array_write_read() -> Result<(), Box<dyn std::error::Error>> {
         )
     })?;
 
-    let subset_all = array.subset_all();
-    let data_all: ArrayD<f32> = array.retrieve_array_subset(&subset_all, &resources)?;
+    let data_all: ArrayD<f32> = array.retrieve_array_subset(&.., &resources)?;
     println!("store_chunk [0, 0] and [0, 1]:\n{data_all:+4.1}\n");
 
     // Store multiple chunks
@@ -104,7 +103,7 @@ fn array_write_read() -> Result<(), Box<dyn std::error::Error>> {
         ],
         &resources,
     )?;
-    let data_all: ArrayD<f32> = array.retrieve_array_subset(&subset_all, &resources)?;
+    let data_all: ArrayD<f32> = array.retrieve_array_subset(&.., &resources)?;
     println!("store_chunks [1..2, 0..2]:\n{data_all:+4.1}\n");
 
     // Write a subset spanning multiple chunks, including updating chunks already written
@@ -113,7 +112,7 @@ fn array_write_read() -> Result<(), Box<dyn std::error::Error>> {
         &[-3.3f32, -3.4, -3.5, -4.3, -4.4, -4.5, -5.3, -5.4, -5.5],
         &resources,
     )?;
-    let data_all: ArrayD<f32> = array.retrieve_array_subset(&subset_all, &resources)?;
+    let data_all: ArrayD<f32> = array.retrieve_array_subset(&.., &resources)?;
     println!("store_array_subset [3..6, 3..6]:\n{data_all:+4.1}\n");
 
     // Store array subset
@@ -122,7 +121,7 @@ fn array_write_read() -> Result<(), Box<dyn std::error::Error>> {
         &[-0.6f32, -1.6, -2.6, -3.6, -4.6, -5.6, -6.6, -7.6],
         &resources,
     )?;
-    let data_all: ArrayD<f32> = array.retrieve_array_subset(&subset_all, &resources)?;
+    let data_all: ArrayD<f32> = array.retrieve_array_subset(&.., &resources)?;
     println!("store_array_subset [0..8, 6..7]:\n{data_all:+4.1}\n");
 
     // Store chunk subset
@@ -134,12 +133,12 @@ fn array_write_read() -> Result<(), Box<dyn std::error::Error>> {
         &[-7.4f32, -7.5, -7.6, -7.7],
         &resources,
     )?;
-    let data_all: ArrayD<f32> = array.retrieve_array_subset(&subset_all, &resources)?;
+    let data_all: ArrayD<f32> = array.retrieve_array_subset(&.., &resources)?;
     println!("store_partial_chunk [3..4, 0..4] of chunk [1, 1]:\n{data_all:+4.1}\n");
 
     // Erase a chunk
     array.erase_chunk(&[0, 0])?;
-    let data_all: ArrayD<f32> = array.retrieve_array_subset(&subset_all, &resources)?;
+    let data_all: ArrayD<f32> = array.retrieve_array_subset(&.., &resources)?;
     println!("erase_chunk [0, 0]:\n{data_all:+4.1}\n");
 
     // Read a chunk
