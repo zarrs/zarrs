@@ -74,6 +74,7 @@ where
                     resources,
                 )
                 .await
+                .map_err(|err| err.with_chunk_indices(chunk_indices))
         },
     )
     .await

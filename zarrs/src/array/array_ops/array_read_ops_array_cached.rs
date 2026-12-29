@@ -128,7 +128,8 @@ where
             options,
             resources,
         )
-        .await?;
+        .await
+        .map_err(|err| err.with_chunk_indices(chunk_indices))?;
         Ok::<_, ArrayError>((
             bytes,
             chunk_subset_overlap.relative_to(&array_subset.start())?,
@@ -190,6 +191,7 @@ where
                 resources,
             )
             .await
+            .map_err(|err| err.with_chunk_indices(chunk_indices))
         },
     )
     .await?;

@@ -623,7 +623,8 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits + 'static> Array<TStorage> {
                         options,
                         resources,
                     )
-                    .await?,
+                    .await
+                    .map_err(|err| err.with_chunk_indices(chunk_indices))?,
                     chunk_subset_overlap.relative_to(array_subset_start)?,
                 ))
             }
@@ -663,6 +664,7 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits + 'static> Array<TStorage> {
                     resources,
                 )
                 .await
+                .map_err(|err| err.with_chunk_indices(chunk_indices))
             },
         )
         .await?;
