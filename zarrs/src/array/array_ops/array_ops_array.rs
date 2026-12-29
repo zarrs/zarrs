@@ -414,9 +414,8 @@ impl<TStorage: ?Sized> ArrayOps for Array<TStorage> {
         if let Some(end) = chunks.end_inc() {
             let chunk0 = self.chunk_subset(&chunks.start())?;
             let chunk1 = self.chunk_subset(&end)?;
-            let start = chunk0.start().to_vec();
-            let end = chunk1.end_exc();
-            ArraySubset::new_with_start_end_exc(start, end).map_err(std::convert::Into::into)
+            ArraySubset::new_with_start_end_exc(chunk0.start(), chunk1.end_exc())
+                .map_err(std::convert::Into::into)
         } else if chunks.dimensionality() != self.dimensionality() {
             Err(IncompatibleDimensionalityError::new(
                 chunks.dimensionality(),
