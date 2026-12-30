@@ -572,23 +572,26 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits + 'static> Array<TStorage> {
         resources: &Resources,
     ) -> Result<ArrayBytes<'_>, ArrayError> {
         let array_subset_start = array_subset.start();
-        let retrieve_chunk = |chunk_indices: ArrayIndices| {
-            let array_subset_start = &array_subset_start;
-            async move {
-                let chunk_subset = self.chunk_subset(&chunk_indices)?;
-                let chunk_subset_overlap = chunk_subset.overlap(array_subset)?;
-                Ok::<_, ArrayError>((
-                    self.async_retrieve_partial_chunk_with_options(
-                        &chunk_indices,
-                        &chunk_subset_overlap.relative_to(chunk_subset.start())?,
-                        options,
-                        resources,
-                    )
-                    .await
-                    .map_err(|err| err.with_chunk_indices(chunk_indices))?,
-                    chunk_subset_overlap.relative_to(array_subset_start)?,
-                ))
-            }
+        let chunk_overlap = |chunk_indices: &[u64]| -> Result<_, ArrayError> {
+            let chunk_subset = self.chunk_subset(chunk_indices)?;
+            let overlap = chunk_subset.overlap(array_subset)?;
+            let overlap_in_chunk = overlap.relative_to(chunk_subset.start())?;
+            let overlap_in_subset = overlap.relative_to(&array_subset_start)?;
+            Ok((overlap_in_chunk, overlap_in_subset))
+        };
+        let chunk_overlap = &chunk_overlap;
+        let retrieve_chunk = |chunk_indices: ArrayIndices| async move {
+            let (overlap_in_chunk, overlap_in_subset) = chunk_overlap(&chunk_indices)?;
+            let bytes = self
+                .async_retrieve_partial_chunk_with_options(
+                    &chunk_indices,
+                    &overlap_in_chunk,
+                    options,
+                    resources,
+                )
+                .await
+                .map_err(|err| err.with_chunk_indices(chunk_indices))?;
+            Ok((bytes, overlap_in_subset))
         };
         let chunk_bytes_and_subsets =
             super::async_concurrent_try_map(chunks, chunk_concurrent_limit, retrieve_chunk).await?;
@@ -617,9 +620,10 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits + 'static> Array<TStorage> {
             chunk_concurrent_limit,
             &buffers.target()?,
             |chunk_indices, chunk_subset, overlap, mut target| async move {
+                let overlap_in_chunk = overlap.relative_to(chunk_subset.start())?;
                 self.async_retrieve_partial_chunk_into_with_options(
                     &chunk_indices,
-                    &overlap.relative_to(chunk_subset.start())?,
+                    &overlap_in_chunk,
                     &mut target,
                     options,
                     resources,

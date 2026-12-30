@@ -156,30 +156,27 @@ impl<TStorage: ?Sized + AsyncWritableStorageTraits + 'static> AsyncArrayWriteOps
                     &codec_concurrency,
                 );
 
-                let store_chunk = |chunk_indices: ArrayIndices| {
-                    let array_subset = &array_subset;
-                    let subset_bytes = &subset_bytes;
-                    let resources = &resources;
-                    async move {
-                        let chunk_bytes = {
-                            let chunk_subset = self.chunk_subset(&chunk_indices)?;
-                            extract_array_subset_in_order(
-                                subset_bytes,
-                                self.data_type(),
-                                &chunk_subset.relative_to(array_subset.start())?,
-                                array_subset.shape(),
-                                order,
-                            )?
-                        };
-                        self.async_store_chunk_with_options(
-                            &chunk_indices,
-                            chunk_bytes,
-                            ElementOrder::C,
-                            options,
-                            resources,
-                        )
-                        .await
-                    }
+                let extract_chunk = |chunk_indices: &[u64]| -> Result<_, ArrayError> {
+                    let chunk_subset = self.chunk_subset(chunk_indices)?;
+                    Ok(extract_array_subset_in_order(
+                        &subset_bytes,
+                        self.data_type(),
+                        &chunk_subset.relative_to(array_subset.start())?,
+                        array_subset.shape(),
+                        order,
+                    )?)
+                };
+                let (extract_chunk, resources) = (&extract_chunk, &resources);
+                let store_chunk = |chunk_indices: ArrayIndices| async move {
+                    let chunk_bytes = extract_chunk(&chunk_indices)?;
+                    self.async_store_chunk_with_options(
+                        &chunk_indices,
+                        chunk_bytes,
+                        ElementOrder::C,
+                        options,
+                        resources,
+                    )
+                    .await
                 };
 
                 super::async_concurrent_try_for_each(chunks, chunk_concurrent_limit, store_chunk)
