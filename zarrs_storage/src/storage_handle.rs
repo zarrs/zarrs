@@ -98,6 +98,15 @@ impl<TStorage: ?Sized + SyncWritableStorageTraits> SyncWritableStorageTraits
         self.0.set(key, value)
     }
 
+    fn set_partial(
+        &self,
+        key: &StoreKey,
+        offset: u64,
+        value: super::CowBytes<'_>,
+    ) -> Result<(), StorageError> {
+        self.0.set_partial(key, offset, value)
+    }
+
     fn set_partial_many<'a>(
         &'a self,
         key: &StoreKey,
@@ -134,6 +143,14 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits> AsyncReadableStorageTraits
 {
     async fn get(&self, key: &super::StoreKey) -> Result<MaybeBytes, super::StorageError> {
         self.0.get(key).await
+    }
+
+    async fn get_partial<'a>(
+        &'a self,
+        key: &StoreKey,
+        byte_range: ByteRange,
+    ) -> Result<MaybeBytes, StorageError> {
+        self.0.get_partial(key, byte_range).await
     }
 
     async fn get_partial_many<'a>(
@@ -194,6 +211,15 @@ impl<TStorage: ?Sized + AsyncWritableStorageTraits> AsyncWritableStorageTraits
         self.0.set(key, value).await
     }
 
+    async fn set_partial(
+        &self,
+        key: &StoreKey,
+        offset: u64,
+        value: super::CowBytes<'_>,
+    ) -> Result<(), StorageError> {
+        self.0.set_partial(key, offset, value).await
+    }
+
     async fn set_partial_many<'a>(
         &'a self,
         key: &StoreKey,
@@ -227,9 +253,11 @@ impl<TStorage: ?Sized + AsyncWritableStorageTraits> AsyncWritableStorageTraits
 mod tests {
     use std::error::Error;
 
+    use ambisync::ambisync;
+
     use super::*;
     use crate::store::MemoryStore;
-    use crate::StorageHandle;
+    use crate::{Bytes, CowBytes, StorageHandle};
 
     #[ambisync::test]
     async fn async_memory_storage_handle() -> Result<(), Box<dyn Error>> {
@@ -240,5 +268,104 @@ mod tests {
         crate::store_test::async_store_list(&store).await?;
         crate::store_test::async_store_list_size(&store).await?;
         Ok(())
+    }
+
+    /// A store with its own `get_partial`, which does not support `get_partial_many`.
+    struct GetPartialStore;
+
+    #[ambisync(async(flavor = async_trait(path = maybe_send_sync::async_trait)))]
+    impl AsyncReadableStorageTraits for GetPartialStore {
+        async fn get_partial(
+            &self,
+            _key: &StoreKey,
+            _byte_range: ByteRange,
+        ) -> Result<MaybeBytes, StorageError> {
+            Ok(Some(Bytes::from_static(b"partial")))
+        }
+
+        async fn get_partial_many<'a>(
+            &'a self,
+            _key: &StoreKey,
+            _byte_ranges: ByteRangeIterator<'a>,
+        ) -> Result<AsyncMaybePartialValues<'a>, StorageError> {
+            Err(StorageError::Unsupported("get_partial_many".to_string()))
+        }
+
+        async fn size_key(&self, _key: &StoreKey) -> Result<Option<u64>, StorageError> {
+            Ok(None)
+        }
+
+        fn supports_get_partial(&self) -> bool {
+            true
+        }
+    }
+
+    #[ambisync::test]
+    async fn async_storage_handle_forwards_get_partial() {
+        let store = StorageHandle::new(Arc::new(GetPartialStore));
+        let value = AsyncReadableStorageTraits::get_partial(
+            &store,
+            &StoreKey::new("key").unwrap(),
+            ByteRange::FromStart(0, None),
+        )
+        .await
+        .unwrap();
+        assert_eq!(value.unwrap(), b"partial".as_slice());
+    }
+
+    /// A store with its own `set_partial`, which does not support `set_partial_many`.
+    struct SetPartialStore;
+
+    #[ambisync(async(flavor = async_trait(path = maybe_send_sync::async_trait)))]
+    impl AsyncWritableStorageTraits for SetPartialStore {
+        async fn set(&self, _key: &StoreKey, _value: CowBytes<'_>) -> Result<(), StorageError> {
+            Ok(())
+        }
+
+        async fn set_partial(
+            &self,
+            _key: &StoreKey,
+            _offset: u64,
+            _value: CowBytes<'_>,
+        ) -> Result<(), StorageError> {
+            Ok(())
+        }
+
+        async fn set_partial_many<'a>(
+            &'a self,
+            _key: &StoreKey,
+            _offset_values: OffsetBytesIterator<'a>,
+        ) -> Result<(), StorageError> {
+            Err(StorageError::Unsupported("set_partial_many".to_string()))
+        }
+
+        async fn erase(&self, _key: &StoreKey) -> Result<(), StorageError> {
+            Ok(())
+        }
+
+        async fn erase_prefix(&self, _prefix: &StorePrefix) -> Result<(), StorageError> {
+            Ok(())
+        }
+
+        async fn flush(&self) -> Result<(), StorageError> {
+            Ok(())
+        }
+
+        fn supports_set_partial(&self) -> bool {
+            true
+        }
+    }
+
+    #[ambisync::test]
+    async fn async_storage_handle_forwards_set_partial() {
+        let store = StorageHandle::new(Arc::new(SetPartialStore));
+        AsyncWritableStorageTraits::set_partial(
+            &store,
+            &StoreKey::new("key").unwrap(),
+            0,
+            b"partial".as_slice().into(),
+        )
+        .await
+        .unwrap();
     }
 }
