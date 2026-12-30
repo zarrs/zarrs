@@ -123,24 +123,22 @@ impl<TStorage: ?Sized + AsyncWritableStorageTraits + 'static> AsyncArrayWriteOps
         resources: &Resources,
     ) -> Result<(), ArrayError> {
         let options = self.codec_options();
-        let order = self.element_order();
+        let array_subset = self.chunks_subset(chunks)?;
+        let (subset_bytes, order) = super::into_ordered_array_bytes(
+            chunks_data,
+            self.data_type(),
+            array_subset.shape(),
+            array_subset.num_elements(),
+            self.element_order(),
+        )?;
         let num_chunks = chunks.num_elements_usize();
         match num_chunks {
-            0 => {
-                let array_subset = self.chunks_subset(chunks)?;
-                super::into_ordered_array_bytes(
-                    chunks_data,
-                    self.data_type(),
-                    array_subset.shape(),
-                    0,
-                    order,
-                )?;
-            }
+            0 => {}
             1 => {
                 let chunk_indices = chunks.start();
                 self.async_store_chunk_with_options(
                     &chunk_indices,
-                    chunks_data,
+                    subset_bytes,
                     order,
                     options,
                     resources,
@@ -148,15 +146,6 @@ impl<TStorage: ?Sized + AsyncWritableStorageTraits + 'static> AsyncArrayWriteOps
                 .await?;
             }
             _ => {
-                let array_subset = self.chunks_subset(chunks)?;
-                let (subset_bytes, order) = super::into_ordered_array_bytes(
-                    chunks_data,
-                    self.data_type(),
-                    array_subset.shape(),
-                    array_subset.num_elements(),
-                    order,
-                )?;
-
                 // Calculate chunk/codec concurrency
                 let chunk_shape = self.chunk_shape(&vec![0; self.dimensionality()])?;
                 let codec_concurrency = recommended_codec_concurrency(self, &chunk_shape)?;
