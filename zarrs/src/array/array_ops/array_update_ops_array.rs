@@ -53,23 +53,15 @@ impl<TStorage: ?Sized + AsyncReadableWritableStorageTraits + 'static> AsyncArray
         resources: &Resources,
     ) -> Result<(), ArrayError> {
         let options = self.codec_options();
-        let order = self.element_order();
-        // Validation
-        if array_subset.dimensionality() != self.shape().len() {
-            return Err(ArrayError::InvalidArraySubset(
-                Box::new(array_subset.to_array_subset()),
-                self.shape().to_vec(),
-            ));
-        }
-
-        // Find the chunks intersecting this array subset
-        let chunks = self.chunks_in_array_subset(array_subset)?;
-        let Some(chunks) = chunks else {
-            return Err(ArrayError::InvalidArraySubset(
-                Box::new(array_subset.to_array_subset()),
-                self.shape().to_vec(),
-            ));
-        };
+        let chunks = super::array_subset_chunks(self, array_subset)?;
+        let array_subset_shape = array_subset.shape();
+        let (subset_bytes, order) = super::into_ordered_array_bytes(
+            subset_data,
+            self.data_type(),
+            &array_subset_shape,
+            array_subset.num_elements(),
+            self.element_order(),
+        )?;
         let num_chunks = chunks.num_elements_usize();
         if num_chunks == 1 {
             let chunk_indices = chunks.start();
@@ -79,7 +71,7 @@ impl<TStorage: ?Sized + AsyncReadableWritableStorageTraits + 'static> AsyncArray
                 // This skips the internal decoding occurring in store_partial_chunk
                 self.async_store_chunk_with_options(
                     chunk_indices,
-                    subset_data,
+                    subset_bytes,
                     order,
                     options,
                     resources,
@@ -90,7 +82,7 @@ impl<TStorage: ?Sized + AsyncReadableWritableStorageTraits + 'static> AsyncArray
                 self.async_store_partial_chunk_with_options(
                     chunk_indices,
                     &array_subset.relative_to(chunk_subset.start())?,
-                    subset_data,
+                    subset_bytes,
                     order,
                     options,
                     resources,
@@ -98,15 +90,6 @@ impl<TStorage: ?Sized + AsyncReadableWritableStorageTraits + 'static> AsyncArray
                 .await?;
             }
         } else {
-            let array_subset_shape = array_subset.shape();
-            let (subset_bytes, order) = super::into_ordered_array_bytes(
-                subset_data,
-                self.data_type(),
-                &array_subset_shape,
-                array_subset.num_elements(),
-                order,
-            )?;
-
             // Calculate chunk/codec concurrency
             let chunk_shape = self.chunk_shape(&vec![0; self.dimensionality()])?;
             let codec_concurrency = recommended_codec_concurrency(self, &chunk_shape)?;
