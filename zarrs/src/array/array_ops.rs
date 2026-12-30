@@ -73,6 +73,7 @@ use ambisync::ambisync;
 use futures::{StreamExt, TryStreamExt};
 #[cfg(not(target_arch = "wasm32"))]
 use rayon::iter::ParallelIterator;
+use std::num::NonZeroU64;
 use std::sync::Arc;
 
 use super::array_bytes_internal::{FixedDecodeBuffers, reordered};
@@ -88,12 +89,14 @@ use super::{
 };
 use crate::IntoConcurrentLimitIterator;
 use crate::config::MetadataEraseVersion;
-use zarrs_codec::{ArrayCodecTraits, RecommendedConcurrency};
+use zarrs_codec::{
+    ArrayCodecTraits, ArrayToBytesCodecTraits, CowBytes, RecommendedConcurrency, Resources,
+};
 #[ambisync]
 use zarrs_storage::{
     AsyncReadableStorageTraits, AsyncReadableWritableStorageTraits, AsyncWritableStorageTraits,
 };
-use zarrs_storage::{MaybeSend, MaybeSync, StorageError, StoreKey};
+use zarrs_storage::{Bytes, MaybeSend, MaybeSync, StorageError, StoreKey};
 
 mod array_mut_ops;
 mod array_mut_ops_array;
@@ -212,6 +215,65 @@ pub(crate) fn fill_value_bytes(
     super::ArrayBytes::new_fill_value(data_type, num_elements, fill_value)
         .map_err(zarrs_codec::CodecError::from)
         .map_err(ArrayError::from)
+}
+
+/// Encode `chunk_bytes`, the elements of a chunk with `chunk_shape` in C order.
+///
+/// Returns `None` if the chunk must be erased instead, because it only has the fill value and such chunks are not stored.
+fn encode_chunk<'a>(
+    array: &impl ArrayOps,
+    chunk_bytes: super::ArrayBytes<'a>,
+    chunk_shape: &[NonZeroU64],
+    options: &CodecOptions,
+    resources: &Resources,
+) -> Result<Option<CowBytes<'a>>, ArrayError> {
+    if !options.store_empty_chunks() && chunk_bytes.is_fill_value(array.fill_value()) {
+        return Ok(None);
+    }
+    let codecs = array.codecs_bound();
+    Ok(Some(codecs.encode(
+        chunk_bytes,
+        chunk_shape,
+        options,
+        resources.compute(),
+    )?))
+}
+
+/// Decode the encoded chunk `chunk_encoded` with `chunk_shape`.
+///
+/// The codec chain validates the decoded bytes against `chunk_shape`.
+fn decode_chunk(
+    array: &impl ArrayOps,
+    chunk_encoded: Bytes,
+    chunk_shape: &[NonZeroU64],
+    options: &CodecOptions,
+    resources: &Resources,
+) -> Result<super::ArrayBytes<'static>, ArrayError> {
+    Ok(array
+        .codecs_bound()
+        .decode(
+            CowBytes::Shared(chunk_encoded),
+            chunk_shape,
+            options,
+            resources.compute(),
+        )?
+        .into_owned())
+}
+
+/// Decode the encoded chunk `chunk_encoded` with `chunk_shape`, or return its fill value if it does not exist.
+fn decode_chunk_or_fill_value(
+    array: &impl ArrayOps,
+    chunk_encoded: Option<Bytes>,
+    chunk_shape: &[NonZeroU64],
+    options: &CodecOptions,
+    resources: &Resources,
+) -> Result<super::ArrayBytes<'static>, ArrayError> {
+    if let Some(chunk_encoded) = chunk_encoded {
+        decode_chunk(array, chunk_encoded, chunk_shape, options, resources)
+    } else {
+        let num_elements = chunk_shape.num_elements_u64();
+        fill_value_bytes(array.data_type(), array.fill_value(), num_elements)
+    }
 }
 
 /// Return the element order of the elements selected by `indexer` on an array with `order`.
