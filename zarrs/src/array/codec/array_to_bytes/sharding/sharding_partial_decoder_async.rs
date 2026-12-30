@@ -508,7 +508,7 @@ async fn partial_decode_merged_array_subset<
             let offset_size = super::subchunk_offset_size(shard_index, shard_index_idx);
 
             // Get the subset of bytes from the chunk which intersect the array
-            let chunk_subset_overlap = array_subset.overlap(&chunk_subset).unwrap(); // FIXME: unwrap
+            let chunk_subset_overlap = array_subset.overlap(&chunk_subset)?;
 
             let chunk_subset_bytes = if let Some((offset, size)) = offset_size
                 && chunk_subset_overlap == chunk_subset
@@ -547,9 +547,7 @@ async fn partial_decode_merged_array_subset<
                 .await?;
                 inner_partial_decoder
                     .partial_decode(
-                        &chunk_subset_overlap
-                            .relative_to(chunk_subset.start())
-                            .unwrap(),
+                        &chunk_subset_overlap.relative_to(chunk_subset.start())?,
                         options,
                         resources,
                     )
@@ -564,9 +562,7 @@ async fn partial_decode_merged_array_subset<
             };
             Ok::<_, CodecError>((
                 chunk_subset_bytes,
-                chunk_subset_overlap
-                    .relative_to(array_subset_start)
-                    .unwrap(),
+                chunk_subset_overlap.relative_to(array_subset_start)?,
             ))
         }
     };
