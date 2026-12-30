@@ -231,14 +231,14 @@ mod tests {
     use crate::store::MemoryStore;
     use crate::StorageHandle;
 
-    #[test]
-    fn memory_storage_handle() -> Result<(), Box<dyn Error>> {
+    #[ambisync::test]
+    async fn async_memory_storage_handle() -> Result<(), Box<dyn Error>> {
         let store = Arc::new(MemoryStore::new());
         let store = Arc::new(StorageHandle::new(store));
-        crate::store_test::store_write(&store)?;
-        crate::store_test::store_read(&store)?;
-        crate::store_test::store_list(&store)?;
-        crate::store_test::store_list_size(&store)?;
+        crate::store_test::async_store_write(&store).await?;
+        crate::store_test::async_store_read(&store).await?;
+        crate::store_test::async_store_list(&store).await?;
+        crate::store_test::async_store_list_size(&store).await?;
         Ok(())
     }
 }
