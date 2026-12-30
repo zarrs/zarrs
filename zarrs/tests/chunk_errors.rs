@@ -16,6 +16,24 @@ use zarrs::storage::{AsyncMaybePartialValues, AsyncReadableStorageTraits};
 use zarrs::storage::{StorageError, StoreKey, SyncWritableStorageTraits};
 use zarrs_codec::CodecError;
 
+/// An array with shape [6, 8] and chunk shape [2, 2].
+fn uint16_builder() -> ArrayBuilder {
+    ArrayBuilder::new(vec![6, 8], vec![2, 2], data_type::uint16(), 0u16)
+}
+
+/// The `string` equivalent of [`uint16_builder`].
+fn string_builder() -> ArrayBuilder {
+    ArrayBuilder::new(vec![6, 8], vec![2, 2], data_type::string(), "")
+}
+
+/// Return `array` with an empty cache that can hold every chunk.
+#[ambisync]
+fn async_with_cache<TStorage: ?Sized>(
+    array: Array<TStorage>,
+) -> ArrayCached<TStorage, AsyncChunkCacheDecoded> {
+    ArrayCached::new(array, AsyncChunkCacheDecoded::new_chunk_limit(12))
+}
+
 fn check_error(error: &ArrayError) {
     let ArrayError::ChunkRetrieveError(failure) = error else {
         panic!("expected the chunk indices in {error}");
@@ -29,65 +47,50 @@ fn check_error(error: &ArrayError) {
 }
 
 fn corrupt_arrays() -> [Array<MemoryStore>; 3] {
-    let [fixed, variable] = [
-        ArrayBuilder::new(vec![6, 8], vec![2, 2], data_type::uint16(), 0u16),
-        ArrayBuilder::new(vec![6, 8], vec![2, 2], data_type::string(), ""),
-    ]
-    .map(|builder| {
+    let [fixed, variable] = [uint16_builder(), string_builder()].map(|builder| {
         let store = Arc::new(MemoryStore::new());
         let array = builder.build(store.clone(), "/data").unwrap();
-        store
-            .set(&array.chunk_key(&[1, 2]).unwrap(), vec![1].into())
-            .unwrap();
+        let key = array.chunk_key(&[1, 2]).unwrap();
+        SyncWritableStorageTraits::set(&*store, &key, vec![1].into()).unwrap();
         array
     });
     // Fixed-width F-order reads decode directly into the output buffer.
     [fixed.with_element_order(ElementOrder::F), fixed, variable]
 }
 
-#[test]
-fn multi_chunk_decode_error() {
-    let resources = Resources::default();
-    for array in corrupt_arrays() {
-        // The chunk is known to the caller for single-chunk reads.
-        assert!(matches!(
-            array.retrieve_chunk::<ArrayBytes>(&[1, 2], &resources),
-            Err(ArrayError::CodecError(_))
-        ));
-        let cached = ArrayCached::new(array.clone(), SyncChunkCacheDecoded::new_chunk_limit(4));
-        let subset = [2..6, 2..8];
-        check_error(
-            &array
-                .retrieve_array_subset::<ArrayBytes>(&subset, &resources)
-                .unwrap_err(),
-        );
-        check_error(
-            &cached
-                .retrieve_array_subset::<ArrayBytes>(&subset, &resources)
-                .unwrap_err(),
-        );
-    }
+/// Subsets that include all or part of chunk [1, 2], which is `[2..4, 4..6]`, with or without other chunks.
+const SUBSETS: [[std::ops::Range<u64>; 2]; 4] =
+    [[2..6, 2..8], [2..6, 2..5], [2..4, 4..6], [2..4, 4..5]];
+
+/// Return the subsets in [`SUBSETS`] that span multiple chunks.
+fn multi_chunk_subsets() -> impl Iterator<Item = [std::ops::Range<u64>; 2]> {
+    SUBSETS.into_iter().take(2)
 }
 
-#[cfg(feature = "async")]
-#[tokio::test]
-async fn async_multi_chunk_decode_error() {
+#[ambisync::test]
+async fn async_array_subset_decode_error() {
     let resources = Resources::default();
     for array in corrupt_arrays() {
-        let cached = ArrayCached::new(array.clone(), AsyncChunkCacheDecoded::new_chunk_limit(4));
-        let subset = [2..6, 2..8];
-        check_error(
-            &array
-                .async_retrieve_array_subset::<ArrayBytes>(&subset, &resources)
-                .await
-                .unwrap_err(),
-        );
-        check_error(
-            &cached
-                .async_retrieve_array_subset::<ArrayBytes>(&subset, &resources)
-                .await
-                .unwrap_err(),
-        );
+        // The caller has the chunk indices if it reads by chunk.
+        let result = array
+            .async_retrieve_chunk::<ArrayBytes>(&[1, 2], &resources)
+            .await;
+        assert!(matches!(result, Err(ArrayError::CodecError(_))));
+        let cached = async_with_cache(array.clone());
+        for subset in multi_chunk_subsets() {
+            check_error(
+                &array
+                    .async_retrieve_array_subset::<ArrayBytes>(&subset, &resources)
+                    .await
+                    .unwrap_err(),
+            );
+            check_error(
+                &cached
+                    .async_retrieve_array_subset::<ArrayBytes>(&subset, &resources)
+                    .await
+                    .unwrap_err(),
+            );
+        }
     }
 }
 
@@ -136,21 +139,16 @@ fn check_store_error(error: &ArrayError) {
 
 /// Store errors have the same form whether the subset covers all or part of the chunk.
 #[ambisync::test]
-async fn async_multi_chunk_store_error() {
+async fn async_read_error() {
     let resources = Resources::default();
-    for builder in [
-        ArrayBuilder::new(vec![6, 8], vec![2, 2], data_type::uint16(), 0u16),
-        ArrayBuilder::new(vec![6, 8], vec![2, 2], data_type::string(), ""),
-    ] {
+    for builder in [uint16_builder(), string_builder()] {
         let store = Arc::new(FailingStore {
             inner: MemoryStore::new(),
             key: StoreKey::new("data/c/1/2").unwrap(),
         });
         let array = builder.build(store, "/data").unwrap();
-        // Chunk [1, 2] is [2..4, 4..6].
-        for subset in [[2..6, 2..8], [2..6, 2..5]] {
-            let cached =
-                ArrayCached::new(array.clone(), AsyncChunkCacheDecoded::new_chunk_limit(4));
+        for subset in multi_chunk_subsets() {
+            let cached = async_with_cache(array.clone());
             check_store_error(
                 &array
                     .async_retrieve_array_subset::<ArrayBytes>(&subset, &resources)
