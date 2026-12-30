@@ -208,7 +208,7 @@ impl StorageTransformerChain {
     }
 
     #[cfg(feature = "async")]
-    /// Create an asynchronous redable and writable storage transformer.
+    /// Create an asynchronous readable and writable storage transformer.
     ///
     /// # Errors
     /// Returns an error if creation fails or a transformer does not support this storage variant.

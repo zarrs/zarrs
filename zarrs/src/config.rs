@@ -103,7 +103,7 @@ mod validate_checksums_serde {
 /// If `true`, [`Array::store_partial_chunk`](crate::array::Array::store_partial_chunk) and [`Array::store_array_subset`](crate::array::Array::store_array_subset) and variants can use partial encoding.
 /// This is relevant when using the sharding codec, as it enables subchunks to be written without reading and writing entire shards.
 ///
-/// This is an experimental feature for now until it has more comprehensively tested and support is added in the async API.
+/// This is an experimental feature until it has been more comprehensively tested.
 ///
 /// ## Metadata Options
 ///

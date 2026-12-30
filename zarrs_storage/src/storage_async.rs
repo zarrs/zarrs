@@ -22,7 +22,7 @@ pub trait AsyncReadableStorageTraits: MaybeSend + MaybeSync {
     ///
     /// # Errors
     ///
-    /// Returns a [`StorageError`] if the store key does not exist or there is an error with the underlying store.
+    /// Returns a [`StorageError`] if there is an underlying storage error.
     async fn get(&self, key: &StoreKey) -> Result<MaybeBytes, StorageError> {
         self.get_partial(key, ByteRange::FromStart(0, None)).await
     }
