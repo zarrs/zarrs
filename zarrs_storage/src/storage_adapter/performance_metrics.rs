@@ -405,10 +405,7 @@ mod tests {
         assert_eq!(store.size_queries(), 0);
     }
 
-    #[ambisync::test(
-        sync(fns("async_{}"), types("Async{} => Sync{}")),
-        async(feature = "async")
-    )]
+    #[ambisync::test]
     async fn async_missing_key_partial_read_zero_lower_bound() {
         let store = PerformanceMetricsStorageAdapter::new(Arc::new(MemoryStore::new()));
         let key = StoreKey::new("missing").unwrap();
