@@ -7,13 +7,16 @@ use ambisync::ambisync;
 #[ambisync]
 use zarrs::array::cache::AsyncChunkCacheDecoded;
 use zarrs::array::{
-    Array, ArrayBuilder, ArrayBytes, ArrayCached, ArrayError, ElementOrder, Resources, data_type,
+    Array, ArrayBuilder, ArrayBytes, ArrayCached, ArrayError, CowBytes, ElementOrder, Resources,
+    data_type,
 };
 use zarrs::storage::byte_range::ByteRangeIterator;
 use zarrs::storage::store::MemoryStore;
 #[ambisync]
-use zarrs::storage::{AsyncMaybePartialValues, AsyncReadableStorageTraits};
-use zarrs::storage::{StorageError, StoreKey, SyncWritableStorageTraits};
+use zarrs::storage::{
+    AsyncMaybePartialValues, AsyncReadableStorageTraits, AsyncWritableStorageTraits,
+};
+use zarrs::storage::{OffsetBytesIterator, StorageError, StoreKey, StorePrefix};
 use zarrs_codec::CodecError;
 
 /// An array with shape [6, 8] and chunk shape [2, 2].
@@ -94,10 +97,51 @@ async fn async_array_subset_decode_error() {
     }
 }
 
-/// A store that fails to read `key`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Operation {
+    Read,
+    Write,
+    Erase,
+}
+
+/// A store that fails to perform `operation` on `failing`, which are chunks of the array at `/data`.
 struct FailingStore {
     inner: MemoryStore,
-    key: StoreKey,
+    operation: Operation,
+    failing: Vec<[u64; 2]>,
+}
+
+/// Return the chunk with `key` in the array at `/data`.
+fn key_to_chunk(key: &StoreKey) -> [u64; 2] {
+    let chunk_indices = key.as_str().strip_prefix("data/c/").unwrap().split('/');
+    let chunk_indices: Vec<_> = chunk_indices.map(|index| index.parse().unwrap()).collect();
+    chunk_indices.try_into().unwrap()
+}
+
+impl FailingStore {
+    /// A store that fails to perform `operation` on chunk [1, 2] of the array at `/data`.
+    fn new(operation: Operation) -> Self {
+        Self {
+            inner: MemoryStore::new(),
+            operation,
+            failing: vec![[1, 2]],
+        }
+    }
+}
+
+#[ambisync]
+impl FailingStore {
+    /// Fail if this is `operation` on one of the `failing` chunks.
+    ///
+    /// An asynchronous operation yields first, so that the other chunks are in flight.
+    async fn async_check(&self, operation: Operation, key: &StoreKey) -> Result<(), StorageError> {
+        ambisync::alt!(sync => {}, async => tokio::task::yield_now().await);
+        let chunk = key_to_chunk(key);
+        if operation == self.operation && self.failing.contains(&chunk) {
+            return Err(StorageError::Other("permission denied".to_string()));
+        }
+        Ok(())
+    }
 }
 
 #[ambisync(async(flavor = async_trait(path = maybe_send_sync::async_trait)))]
@@ -107,9 +151,7 @@ impl AsyncReadableStorageTraits for FailingStore {
         key: &StoreKey,
         byte_ranges: ByteRangeIterator<'a>,
     ) -> Result<AsyncMaybePartialValues<'a>, StorageError> {
-        if *key == self.key {
-            return Err(StorageError::Other("permission denied".to_string()));
-        }
+        self.async_check(Operation::Read, key).await?;
         AsyncReadableStorageTraits::get_partial_many(&self.inner, key, byte_ranges).await
     }
 
@@ -118,6 +160,40 @@ impl AsyncReadableStorageTraits for FailingStore {
     }
 
     fn supports_get_partial(&self) -> bool {
+        true
+    }
+}
+
+#[ambisync(async(flavor = async_trait(path = maybe_send_sync::async_trait)))]
+impl AsyncWritableStorageTraits for FailingStore {
+    async fn set(&self, key: &StoreKey, value: CowBytes<'_>) -> Result<(), StorageError> {
+        self.async_check(Operation::Write, key).await?;
+        AsyncWritableStorageTraits::set(&self.inner, key, value).await
+    }
+
+    async fn set_partial_many<'a>(
+        &'a self,
+        key: &StoreKey,
+        offset_values: OffsetBytesIterator<'a>,
+    ) -> Result<(), StorageError> {
+        self.async_check(Operation::Write, key).await?;
+        AsyncWritableStorageTraits::set_partial_many(&self.inner, key, offset_values).await
+    }
+
+    async fn erase(&self, key: &StoreKey) -> Result<(), StorageError> {
+        self.async_check(Operation::Erase, key).await?;
+        AsyncWritableStorageTraits::erase(&self.inner, key).await
+    }
+
+    async fn erase_prefix(&self, prefix: &StorePrefix) -> Result<(), StorageError> {
+        AsyncWritableStorageTraits::erase_prefix(&self.inner, prefix).await
+    }
+
+    async fn flush(&self) -> Result<(), StorageError> {
+        AsyncWritableStorageTraits::flush(&self.inner).await
+    }
+
+    fn supports_set_partial(&self) -> bool {
         true
     }
 }
@@ -142,10 +218,7 @@ fn check_store_error(error: &ArrayError) {
 async fn async_read_error() {
     let resources = Resources::default();
     for builder in [uint16_builder(), string_builder()] {
-        let store = Arc::new(FailingStore {
-            inner: MemoryStore::new(),
-            key: StoreKey::new("data/c/1/2").unwrap(),
-        });
+        let store = Arc::new(FailingStore::new(Operation::Read));
         let array = builder.build(store, "/data").unwrap();
         for subset in multi_chunk_subsets() {
             let cached = async_with_cache(array.clone());
@@ -161,6 +234,32 @@ async fn async_read_error() {
                     .await
                     .unwrap_err(),
             );
+        }
+    }
+}
+
+/// Chunks in flight when another chunk fails are still stored or erased.
+#[cfg(feature = "async")]
+#[tokio::test]
+async fn async_chunks_in_flight_finish() {
+    let resources = Resources::default().with_compute_target(6);
+    let chunks = [1..3, 1..4];
+    for operation in [Operation::Write, Operation::Erase] {
+        let store = Arc::new(FailingStore::new(operation));
+        let array = uint16_builder().build(store, "/data").unwrap();
+        let mut result = array
+            .async_store_chunks(&chunks, &[1u16; 24], &resources)
+            .await;
+        if operation == Operation::Erase {
+            result.unwrap();
+            result = array.async_erase_chunks(&chunks, &resources).await;
+        }
+        assert!(matches!(result, Err(ArrayError::StorageError(_))));
+        for chunk_indices in [[1, 1], [1, 2], [1, 3], [2, 1], [2, 2], [2, 3]] {
+            let chunk = array.async_retrieve_encoded_chunk(&chunk_indices).await;
+            let failed = chunk_indices == [1, 2];
+            let stored = (operation == Operation::Write) != failed;
+            assert_eq!(chunk.unwrap().is_some(), stored);
         }
     }
 }
