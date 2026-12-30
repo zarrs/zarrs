@@ -73,6 +73,23 @@ impl<
         TSpawnBlocking: SyncToAsyncSpawnBlocking,
     > AsyncReadableStorageTraits for SyncToAsyncStorageAdapter<TStorage, TSpawnBlocking>
 {
+    async fn get(&self, key: &StoreKey) -> Result<MaybeBytes, StorageError> {
+        let key = key.clone();
+        let storage = self.storage.clone();
+        self.spawn_blocking(move || storage.get(&key)).await
+    }
+
+    async fn get_partial<'a>(
+        &'a self,
+        key: &StoreKey,
+        byte_range: ByteRange,
+    ) -> Result<MaybeBytes, StorageError> {
+        let key = key.clone();
+        let storage = self.storage.clone();
+        self.spawn_blocking(move || storage.get_partial(&key, byte_range))
+            .await
+    }
+
     async fn get_partial_many<'a>(
         &'a self,
         key: &StoreKey,
@@ -164,6 +181,20 @@ impl<
         // The value must outlive this method to cross onto the blocking thread.
         let value = value.into_static();
         self.spawn_blocking(move || storage.set(&key, value)).await
+    }
+
+    async fn set_partial(
+        &self,
+        key: &StoreKey,
+        offset: u64,
+        value: CowBytes<'_>,
+    ) -> Result<(), StorageError> {
+        let key = key.clone();
+        let storage = self.storage.clone();
+        // The value must outlive this method to cross onto the blocking thread.
+        let value = value.into_static();
+        self.spawn_blocking(move || storage.set_partial(&key, offset, value))
+            .await
     }
 
     async fn set_partial_many<'a>(

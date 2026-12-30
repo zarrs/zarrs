@@ -56,12 +56,14 @@ fn async_to_sync_memory_store() {
     zarrs_storage::store_test::store_list_size(&store).unwrap();
 }
 
+use ambisync::ambisync;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use zarrs_storage::byte_range::ByteRangeIterator;
+use zarrs_storage::byte_range::{ByteRange, ByteRangeIterator};
 use zarrs_storage::storage_adapter::usage_log::UsageLogStorageAdapter;
 use zarrs_storage::{
-    AsyncMaybePartialValues, AsyncReadableStorageTraits, Bytes, PartialValues, StorageError,
-    StoreKey, SyncMaybePartialValues, SyncReadableStorageTraits,
+    AsyncMaybePartialValues, AsyncReadableStorageTraits, AsyncWritableStorageTraits, Bytes,
+    CowBytes, MaybeBytes, OffsetBytesIterator, PartialValues, StorageError, StoreKey, StorePrefix,
+    SyncMaybePartialValues, SyncReadableStorageTraits, SyncWritableStorageTraits,
 };
 
 struct ErrorStore(AtomicUsize);
@@ -182,10 +184,7 @@ fn adapter_collection_errors_empty_and_missing() {
 fn adapters_forward_flush() {
     use std::sync::Mutex;
     use zarrs_storage::storage_adapter::performance_metrics::PerformanceMetricsStorageAdapter;
-    use zarrs_storage::{
-        AsyncWritableStorageTraits, CowBytes, OffsetBytesIterator, StorageHandle, StorePrefix,
-        SyncWritableStorageTraits,
-    };
+    use zarrs_storage::StorageHandle;
 
     #[derive(Default)]
     struct FlushCounter(AtomicUsize);
@@ -287,14 +286,119 @@ fn adapters_forward_flush() {
     assert_eq!(inner.take(), 1);
 }
 
+/// A store that supports only the methods for a single value.
+struct SingleValueStore;
+
+#[ambisync(async(flavor = async_trait(path = maybe_send_sync::async_trait)))]
+impl AsyncReadableStorageTraits for SingleValueStore {
+    async fn get(&self, _key: &StoreKey) -> Result<MaybeBytes, StorageError> {
+        Ok(Some(Bytes::from_static(b"get")))
+    }
+
+    async fn get_partial(
+        &self,
+        _key: &StoreKey,
+        _byte_range: ByteRange,
+    ) -> Result<MaybeBytes, StorageError> {
+        Ok(Some(Bytes::from_static(b"get_partial")))
+    }
+
+    async fn get_partial_many<'a>(
+        &'a self,
+        _key: &StoreKey,
+        _byte_ranges: ByteRangeIterator<'a>,
+    ) -> Result<AsyncMaybePartialValues<'a>, StorageError> {
+        Err(StorageError::Unsupported("get_partial_many".to_string()))
+    }
+
+    async fn size_key(&self, _key: &StoreKey) -> Result<Option<u64>, StorageError> {
+        Ok(None)
+    }
+
+    fn supports_get_partial(&self) -> bool {
+        true
+    }
+}
+
+#[ambisync(async(flavor = async_trait(path = maybe_send_sync::async_trait)))]
+impl AsyncWritableStorageTraits for SingleValueStore {
+    async fn set(&self, _key: &StoreKey, _value: CowBytes<'_>) -> Result<(), StorageError> {
+        Ok(())
+    }
+
+    async fn set_partial(
+        &self,
+        _key: &StoreKey,
+        _offset: u64,
+        _value: CowBytes<'_>,
+    ) -> Result<(), StorageError> {
+        Ok(())
+    }
+
+    async fn set_partial_many<'a>(
+        &'a self,
+        _key: &StoreKey,
+        _offset_values: OffsetBytesIterator<'a>,
+    ) -> Result<(), StorageError> {
+        Err(StorageError::Unsupported("set_partial_many".to_string()))
+    }
+
+    async fn erase(&self, _key: &StoreKey) -> Result<(), StorageError> {
+        Ok(())
+    }
+
+    async fn erase_prefix(&self, _prefix: &StorePrefix) -> Result<(), StorageError> {
+        Ok(())
+    }
+
+    async fn flush(&self) -> Result<(), StorageError> {
+        Ok(())
+    }
+
+    fn supports_set_partial(&self) -> bool {
+        true
+    }
+}
+
+#[tokio::test]
+async fn sync_to_async_forwards_single_value_methods() -> Result<(), Box<dyn Error>> {
+    let store = SyncToAsyncStorageAdapter::new(Arc::new(SingleValueStore), TokioSpawnBlocking);
+    let key = StoreKey::new("key")?;
+    assert_eq!(store.get(&key).await?.unwrap(), b"get".as_slice());
+    assert_eq!(
+        store
+            .get_partial(&key, ByteRange::Suffix(1))
+            .await?
+            .unwrap(),
+        b"get_partial".as_slice()
+    );
+    store.set_partial(&key, 0, vec![0].into()).await?;
+    Ok(())
+}
+
+#[test]
+fn async_to_sync_forwards_single_value_methods() -> Result<(), Box<dyn Error>> {
+    let store = AsyncToSyncStorageAdapter::new(
+        Arc::new(SingleValueStore),
+        TokioBlockOn(tokio::runtime::Runtime::new()?),
+    );
+    let key = StoreKey::new("key")?;
+    assert_eq!(store.get(&key)?.unwrap(), b"get".as_slice());
+    assert_eq!(
+        store.get_partial(&key, ByteRange::Suffix(1))?.unwrap(),
+        b"get_partial".as_slice()
+    );
+    store.set_partial(&key, 0, vec![0].into())?;
+    Ok(())
+}
+
 #[test]
 fn adapters_report_size_on_partial_read() -> Result<(), Box<dyn Error>> {
     use futures::TryStreamExt;
     use std::sync::Mutex;
-    use zarrs_storage::byte_range::ByteRange;
     use zarrs_storage::storage_adapter::deferred_write::DeferredWriteStorageAdapter;
     use zarrs_storage::storage_adapter::performance_metrics::PerformanceMetricsStorageAdapter;
-    use zarrs_storage::{AsyncWritableStorageTraits, StorageHandle, SyncWritableStorageTraits};
+    use zarrs_storage::StorageHandle;
 
     let key = StoreKey::new("k")?;
     let ranges = || Box::new([ByteRange::Suffix(2)].into_iter());

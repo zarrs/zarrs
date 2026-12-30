@@ -60,6 +60,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `PerformanceMetricsStorageAdapter` counts missing-key partial reads when the byte-range iterator has a zero lower size-hint bound
 - Make sync and async `UsageLogStorageAdapter` output consistent and fix malformed sync `erase_many` log messages
 - `StorageHandle` forwards `set_partial` to the store it wraps, rather than calling `set_partial_many`
+- `SyncToAsyncStorageAdapter` and `AsyncToSyncStorageAdapter` forward `get`, `get_partial`, and `set_partial` to the store they wrap, rather than calling `get_partial_many` and `set_partial_many`
 - Fix compilation of the storage adapter tests in default all-targets checks
 
 ### Removed

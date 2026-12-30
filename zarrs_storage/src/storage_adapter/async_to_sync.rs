@@ -56,6 +56,18 @@ impl<TStorage: ?Sized, TBlockOn: AsyncToSyncBlockOn> AsyncToSyncStorageAdapter<T
 impl<TStorage: ?Sized + AsyncReadableStorageTraits, TBlockOn: AsyncToSyncBlockOn>
     SyncReadableStorageTraits for AsyncToSyncStorageAdapter<TStorage, TBlockOn>
 {
+    fn get(&self, key: &StoreKey) -> Result<MaybeBytes, StorageError> {
+        self.block_on(self.storage.get(key))
+    }
+
+    fn get_partial(
+        &self,
+        key: &StoreKey,
+        byte_range: ByteRange,
+    ) -> Result<MaybeBytes, StorageError> {
+        self.block_on(self.storage.get_partial(key, byte_range))
+    }
+
     fn get_partial_many<'a>(
         &'a self,
         key: &StoreKey,
@@ -117,6 +129,15 @@ impl<TStorage: ?Sized + AsyncWritableStorageTraits, TBlockOn: AsyncToSyncBlockOn
 {
     fn set(&self, key: &StoreKey, value: CowBytes<'_>) -> Result<(), StorageError> {
         self.block_on(self.storage.set(key, value))
+    }
+
+    fn set_partial(
+        &self,
+        key: &StoreKey,
+        offset: u64,
+        value: CowBytes<'_>,
+    ) -> Result<(), StorageError> {
+        self.block_on(self.storage.set_partial(key, offset, value))
     }
 
     fn set_partial_many<'a>(
