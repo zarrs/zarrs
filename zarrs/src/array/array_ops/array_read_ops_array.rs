@@ -86,7 +86,7 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits + 'static> AsyncArrayReadOps
             |target| {
                 self.decode_chunk_into(take_encoded(), &chunk_shape, target, options, resources)
             },
-            || self.decode_chunk(take_encoded(), &chunk_shape, options, resources),
+            || super::decode_chunk(self, take_encoded(), &chunk_shape, options, resources),
         )
         .map(Some)
     }
@@ -413,15 +413,8 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits + 'static> Array<TStorage> {
         options: &CodecOptions,
         resources: &Resources,
     ) -> Result<ArrayBytes<'static>, ArrayError> {
-        if let Some(chunk_encoded) = self.async_retrieve_encoded_chunk(chunk_indices).await? {
-            self.decode_chunk(chunk_encoded, chunk_shape, options, resources)
-        } else {
-            super::fill_value_bytes(
-                self.data_type(),
-                self.fill_value(),
-                chunk_shape.num_elements_u64(),
-            )
-        }
+        let chunk_encoded = self.async_retrieve_encoded_chunk(chunk_indices).await?;
+        super::decode_chunk_or_fill_value(self, chunk_encoded, chunk_shape, options, resources)
     }
 
     pub(in crate::array) async fn async_retrieve_chunk_into_with_options(
@@ -566,8 +559,7 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits + 'static> Array<TStorage> {
             return Ok(None);
         };
         let chunk_shape = self.chunk_shape(chunk_indices)?;
-        self.decode_chunk(chunk_encoded, &chunk_shape, options, resources)
-            .map(Some)
+        super::decode_chunk(self, chunk_encoded, &chunk_shape, options, resources).map(Some)
     }
 
     pub(in crate::array) async fn async_partial_decoder_with_options(

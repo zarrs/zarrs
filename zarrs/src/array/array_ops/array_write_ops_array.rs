@@ -1,6 +1,6 @@
 use ambisync::ambisync;
 use inherent::inherent;
-use zarrs_codec::{ArrayToBytesCodecTraits, CodecError, CowBytes};
+use zarrs_codec::{CodecError, CowBytes};
 
 use super::super::concurrency::concurrency_chunks_and_codec;
 #[cfg(feature = "async")]
@@ -258,17 +258,12 @@ impl<TStorage: ?Sized + AsyncWritableStorageTraits + 'static> Array<TStorage> {
             order,
         )?;
 
-        let is_fill_value =
-            !options.store_empty_chunks() && chunk_bytes.is_fill_value(self.fill_value());
-        if is_fill_value {
-            self.async_erase_chunk(chunk_indices).await?;
-        } else {
-            let chunk_encoded = self
-                .codecs_bound()
-                .encode(chunk_bytes, &chunk_shape, options, resources.compute())
-                .map_err(ArrayError::CodecError)?;
-            unsafe { self.async_store_encoded_chunk(chunk_indices, chunk_encoded) }.await?;
+        match super::encode_chunk(self, chunk_bytes, &chunk_shape, options, resources)? {
+            Some(chunk_encoded) => {
+                // SAFETY: the chunk was encoded with the codecs of the array
+                unsafe { self.async_store_encoded_chunk(chunk_indices, chunk_encoded) }.await
+            }
+            None => self.async_erase_chunk(chunk_indices).await,
         }
-        Ok(())
     }
 }

@@ -4,8 +4,8 @@ use std::num::NonZeroU64;
 
 use ambisync::ambisync;
 use zarrs_codec::{
-    ArrayBytesTarget, ArrayToBytesCodecDecodeIntoExt as _, ArrayToBytesCodecTraits, CodecError,
-    CodecOptions, CowBytes, copy_fill_value_into, decode_into_array_bytes_target,
+    ArrayBytesTarget, ArrayToBytesCodecDecodeIntoExt as _, CodecError, CodecOptions, CowBytes,
+    copy_fill_value_into, decode_into_array_bytes_target,
 };
 use zarrs_storage::{Bytes, MaybeSync};
 
@@ -15,8 +15,8 @@ use super::super::array_bytes_internal::{
 use super::super::concurrency::concurrency_chunks_and_codec;
 use super::recommended_codec_concurrency;
 use crate::array::{
-    Array, ArrayBytes, ArrayError, ArrayIndices, ArrayOps, ArraySubset, ArraySubsetTraits,
-    DataType, Indexer, Resources,
+    Array, ArrayError, ArrayIndices, ArrayOps, ArraySubset, ArraySubsetTraits, DataType, Indexer,
+    Resources,
 };
 
 /// Chunk level `_into` retrieval, as used by [`async_retrieve_array_subset_into`].
@@ -228,28 +228,6 @@ where
 }
 
 impl<TStorage: ?Sized> Array<TStorage> {
-    /// Decode the encoded chunk `chunk_encoded` with `chunk_shape`.
-    ///
-    /// The codec chain validates the decoded bytes against `chunk_shape`.
-    pub(super) fn decode_chunk(
-        &self,
-        chunk_encoded: Bytes,
-        chunk_shape: &[NonZeroU64],
-        options: &CodecOptions,
-        resources: &Resources,
-    ) -> Result<ArrayBytes<'static>, ArrayError> {
-        Ok(self
-            .codecs_bound()
-            .decode(
-                CowBytes::Shared(chunk_encoded),
-                chunk_shape,
-                options,
-                resources.compute(),
-            )
-            .map_err(ArrayError::CodecError)?
-            .into_owned())
-    }
-
     /// Decode the encoded chunk `chunk_encoded` with `chunk_shape` into `output_target`.
     pub(super) fn decode_chunk_into(
         &self,
