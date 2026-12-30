@@ -59,7 +59,7 @@ pub use zarrs_chunk_grid::{
     ArrayIndices, ArrayShape, ArraySubset, ArraySubsetError, ArraySubsetTraits, ChunkGrid,
     ChunkGridCreateError, ChunkGridExt, ChunkGridTraits, ChunkGridTraitsIterators, ChunkShape,
     ChunkShapeTraits, DimensionRange, IncompatibleDimensionError, IncompatibleDimensionalityError,
-    Indexer, IndexerError, ResolveArraySubset, ResolveIndexer, ResolvedIndexer, iterators, subset,
+    Indexer, IndexerError, ResolveArraySubset, ResolveIndexer, ResolvedIndexer, iterators, sel,
 };
 pub use zarrs_chunk_key_encoding::{ChunkKeyEncoding, ChunkKeyEncodingExt, ChunkKeyEncodingTraits};
 pub use zarrs_codec::{
@@ -288,14 +288,14 @@ pub fn chunk_shape_to_array_shape(chunk_shape: &[std::num::NonZeroU64]) -> Array
 /// The shape of the array is not needed to select all of it, or all of a dimension:
 /// - `..` is everything,
 /// - a list has a range per dimension, such as `[5.., 2..]`, and
-/// - [`subset!`](crate::array::subset) creates a list of ranges of different types, such as `subset![0..5, ..]`.
+/// - [`sel!`](crate::array::sel) creates a list of ranges of different types, such as `sel![0..5, ..]`.
 ///
 /// A range without an end extends to the end of what the method indexes: the array for an array subset, the chunk for a partial chunk, or the chunk grid for chunks.
 /// Ranges with an end are not clamped, so `..10` is equivalent to `0..10`.
 ///
 /// ```rust
 /// # use std::sync::Arc;
-/// # use zarrs::array::{Array, ArrayBuilder, Resources, data_type, subset};
+/// # use zarrs::array::{Array, ArrayBuilder, Resources, data_type, sel};
 /// # let store = Arc::new(zarrs::storage::store::MemoryStore::new());
 /// # let array = ArrayBuilder::new(vec![8, 8], vec![4, 4], data_type::uint8(), 0u8).build(store, "/array")?;
 /// # let resources = Resources::default();
@@ -303,10 +303,10 @@ pub fn chunk_shape_to_array_shape(chunk_shape: &[std::num::NonZeroU64]) -> Array
 /// let elements: Vec<u8> = array.retrieve_array_subset(&.., &resources)?;
 /// # assert_eq!(elements.len(), 64);
 /// // The first 5 rows
-/// let elements: Vec<u8> = array.retrieve_array_subset(&subset![0..5, ..], &resources)?;
+/// let elements: Vec<u8> = array.retrieve_array_subset(&sel![0..5, ..], &resources)?;
 /// # assert_eq!(elements.len(), 40);
 /// // The first 3 columns of a chunk
-/// let elements: Vec<u8> = array.retrieve_partial_chunk(&[0, 0], &subset![.., 0..3], &resources)?;
+/// let elements: Vec<u8> = array.retrieve_partial_chunk(&[0, 0], &sel![.., 0..3], &resources)?;
 /// # assert_eq!(elements.len(), 12);
 /// // Every chunk
 /// array.erase_chunks(&.., &resources)?;

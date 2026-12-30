@@ -14,7 +14,7 @@ use zarrs::array::cache::AsyncChunkCacheDecoded;
 use zarrs::array::{
     Array, ArrayBuilder, ArrayBytesFixedDisjointView, ArrayBytesTarget, ArrayCached, ArrayError,
     ArraySubset, ArraySubsetTraits, Indexer, ResolveArraySubset, ResolveIndexer, Resources,
-    data_type, subset,
+    data_type, sel,
 };
 #[ambisync]
 use zarrs::array::{AsyncArrayReadOps, AsyncArrayUpdateOps};
@@ -63,11 +63,11 @@ fn subsets(shape: &[u64]) -> Vec<(Box<dyn Resolve>, ArraySubset)> {
         (Box::new([1.., 2..]), explicit(1..y, 2..x)),
         (Box::new(vec![0.., 1..]), explicit(0..y, 1..x)),
         (Box::new([..=1, ..=2]), explicit(0..2, 0..3)),
-        (Box::new(subset![0..1, ..]), explicit(0..1, 0..x)),
-        (Box::new(subset![.., 1..=2]), explicit(0..y, 1..3)),
-        (Box::new(subset![1.., ..2]), explicit(1..y, 0..2)),
+        (Box::new(sel![0..1, ..]), explicit(0..1, 0..x)),
+        (Box::new(sel![.., 1..=2]), explicit(0..y, 1..3)),
+        (Box::new(sel![1.., ..2]), explicit(1..y, 0..2)),
         // Starts past the end, so it is empty
-        (Box::new(subset![100.., ..]), explicit(0..0, 0..x)),
+        (Box::new(sel![100.., ..]), explicit(0..0, 0..x)),
     ]
 }
 
@@ -341,7 +341,7 @@ async fn async_check_incompatible_dimensionality<A: AsyncArrayUpdateOps>(array: 
     );
     check(
         array
-            .async_retrieve_array_subset::<Vec<u16>>(&subset![0..1, .., ..], &resources)
+            .async_retrieve_array_subset::<Vec<u16>>(&sel![0..1, .., ..], &resources)
             .await,
     );
     check(
@@ -469,20 +469,20 @@ async fn async_resolve_out_of_bounds() {
         .await
         .unwrap();
     let elements: Vec<u16> = array
-        .async_retrieve_array_subset(&subset![6..8, ..], &resources)
+        .async_retrieve_array_subset(&sel![6..8, ..], &resources)
         .await
         .unwrap();
     assert_eq!(elements[..9], [55, 56, 57, 58, 59, 60, 61, 62, 63]);
     assert_eq!(elements[9..], [0; 9]);
     assert!(
         array
-            .async_retrieve_partial_chunk::<Vec<u16>>(&[0, 0], &subset![..5, ..], &resources)
+            .async_retrieve_partial_chunk::<Vec<u16>>(&[0, 0], &sel![..5, ..], &resources)
             .await
             .is_err()
     );
     assert!(
         array
-            .async_erase_chunks(&subset![..3, ..], &resources)
+            .async_erase_chunks(&sel![..3, ..], &resources)
             .await
             .is_err()
     );
