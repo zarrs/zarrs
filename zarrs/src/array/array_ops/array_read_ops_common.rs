@@ -13,10 +13,12 @@ use super::super::array_bytes_internal::{
     FixedDecodeBuffers, optional_innermost_with_depth, validate_target_num_elements,
 };
 use super::super::concurrency::concurrency_chunks_and_codec;
-use super::recommended_codec_concurrency;
+#[ambisync]
+use super::AsyncReadableStorageTraits;
+use super::{FromArrayBytes, RetrievedBytes, recommended_codec_concurrency};
 use crate::array::{
-    Array, ArrayError, ArrayIndices, ArrayOps, ArraySubset, ArraySubsetTraits, DataType, Indexer,
-    Resources,
+    Array, ArrayError, ArrayIndices, ArrayOps, ArraySubset, ArraySubsetTraits, DataType,
+    ElementOrder, Indexer, Resources,
 };
 
 /// Chunk level `_into` retrieval, as used by [`async_retrieve_array_subset_into`].
@@ -81,21 +83,60 @@ where
     .await
 }
 
-/// Shared implementation of `AsyncArrayReadOps::async_retrieve_array_subset_into`.
+/// Shared implementation of `AsyncArrayReadOps::async_retrieve_array_subset`.
+///
+/// `retrieve_c_order` retrieves `array_subset`, which spans the chunks passed to it, with elements in C order.
+/// It is used unless fixed length data can be retrieved directly into an F-ordered output.
 #[ambisync]
-pub(super) async fn async_retrieve_array_subset_into<A, R>(
-    array: &A,
+pub(super) async fn async_retrieve_array_subset<T, B, TStorage, R>(
+    array: &Array<TStorage>,
+    retrieve: &R,
+    array_subset: &dyn ArraySubsetTraits,
+    resources: &Resources,
+    retrieve_c_order: impl AsyncFnOnce(&ArraySubset) -> Result<B, ArrayError>,
+) -> Result<T, ArrayError>
+where
+    T: FromArrayBytes,
+    B: RetrievedBytes,
+    TStorage: ?Sized + AsyncReadableStorageTraits + 'static,
+    R: AsyncRetrieveInto + MaybeSync + ?Sized,
+{
+    // This validates the shape of `array_subset` before it sizes the output
+    let chunks = super::array_subset_chunks(array, array_subset)?;
+    let shape = array_subset.shape();
+    let (data_type, order) = (array.data_type(), array.element_order());
+    if order.is_reordered(&shape)
+        && let Some(mut buffers) = FixedDecodeBuffers::new(data_type, &shape)
+    {
+        async_retrieve_array_subset_into(
+            array,
+            retrieve,
+            array_subset,
+            &mut buffers.target_in_order(ElementOrder::F)?,
+            resources,
+        )
+        .await?;
+        // SAFETY: the retrieval covers the target, and checked decoder dispatch or a complete copy initialises it, with mask bytes of 0 or 1
+        return unsafe { super::from_f_order_buffers(buffers, &shape, data_type) };
+    }
+    let bytes = retrieve_c_order(&chunks).await?;
+    bytes.into_elements(&shape, data_type, ElementOrder::C, order)
+}
+
+/// Retrieve `array_subset` of `array` into `output_target`, using `retrieve` for each chunk.
+#[ambisync]
+pub(super) async fn async_retrieve_array_subset_into<TStorage, R>(
+    array: &Array<TStorage>,
     retrieve: &R,
     array_subset: &dyn ArraySubsetTraits,
     output_target: &mut ArrayBytesTarget<'_>,
-    chunk_concurrent_minimum: usize,
-    options: &CodecOptions,
     resources: &Resources,
 ) -> Result<(), ArrayError>
 where
-    A: ArrayOps + MaybeSync,
+    TStorage: ?Sized + AsyncReadableStorageTraits + 'static,
     R: AsyncRetrieveInto + MaybeSync + ?Sized,
 {
+    let options = array.codec_options();
     let chunks = super::array_subset_chunks(array, array_subset)?;
 
     let (DataType::Fixed(fixed), depth) = optional_innermost_with_depth(array.data_type()) else {
@@ -134,7 +175,7 @@ where
             let codec_concurrency = recommended_codec_concurrency(array, &chunk_shape)?;
             let (chunk_concurrent_limit, resources) = concurrency_chunks_and_codec(
                 num_chunks,
-                chunk_concurrent_minimum,
+                array.chunk_concurrent_minimum,
                 resources,
                 &codec_concurrency,
             );

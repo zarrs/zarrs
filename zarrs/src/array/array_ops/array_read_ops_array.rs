@@ -12,7 +12,10 @@ use super::super::array_bytes_internal::{
 };
 use super::super::concurrency::concurrency_chunks_and_codec;
 #[ambisync]
-use super::array_read_ops_common::{AsyncRetrieveInto, async_retrieve_multi_chunk_fixed_into};
+use super::array_read_ops_common::{
+    AsyncRetrieveInto, async_retrieve_array_subset, async_retrieve_array_subset_into,
+    async_retrieve_multi_chunk_fixed_into,
+};
 use super::{
     Array, ArrayError, ArraySubsetTraits, ChunkGrid, CodecOptions, FromArrayBytes, Indexer,
     recommended_codec_concurrency,
@@ -177,26 +180,10 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits + 'static> AsyncArrayReadOps
         array_subset: &dyn ArraySubsetTraits,
         resources: &Resources,
     ) -> Result<T, ArrayError> {
-        let chunks = super::array_subset_chunks(self, array_subset)?;
-        let array_subset_shape = array_subset.shape();
-        super::async_retrieve_in_order(
-            self.data_type(),
-            self.element_order(),
-            &array_subset_shape,
-            async |target| {
-                self.async_retrieve_array_subset_into(array_subset, target, resources)
-                    .await
-            },
-            async || {
-                self.async_retrieve_array_subset_c_order(
-                    array_subset,
-                    &array_subset_shape,
-                    &chunks,
-                    resources,
-                )
+        async_retrieve_array_subset(self, self, array_subset, resources, async |chunks| {
+            self.async_retrieve_array_subset_c_order(array_subset, chunks, resources)
                 .await
-            },
-        )
+        })
         .await
     }
 
@@ -207,16 +194,7 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits + 'static> AsyncArrayReadOps
         output_target: &mut ArrayBytesTarget<'_>,
         resources: &Resources,
     ) -> Result<(), ArrayError> {
-        super::array_read_ops_common::async_retrieve_array_subset_into(
-            self,
-            self,
-            array_subset,
-            output_target,
-            self.chunk_concurrent_minimum,
-            self.codec_options(),
-            resources,
-        )
-        .await
+        async_retrieve_array_subset_into(self, self, array_subset, output_target, resources).await
     }
 
     #[allow(clippy::missing_errors_doc)]
@@ -316,7 +294,6 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits + 'static> Array<TStorage> {
     async fn async_retrieve_array_subset_c_order(
         &self,
         array_subset: &dyn ArraySubsetTraits,
-        array_subset_shape: &[u64],
         chunks: &ArraySubset,
         resources: &Resources,
     ) -> Result<ArrayBytes<'static>, ArrayError> {
@@ -348,6 +325,7 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits + 'static> Array<TStorage> {
                 }
             }
             _ => {
+                let array_subset_shape = &array_subset.shape();
                 let chunk_shape = self.chunk_shape(chunks.start())?;
 
                 // Calculate chunk/codec concurrency

@@ -8,7 +8,10 @@ use zarrs_codec::AsyncArrayPartialDecoder;
 use zarrs_storage::Bytes;
 
 #[ambisync]
-use super::array_read_ops_common::{AsyncRetrieveInto, async_retrieve_multi_chunk_fixed_into};
+use super::array_read_ops_common::{
+    AsyncRetrieveInto, async_retrieve_array_subset, async_retrieve_array_subset_into,
+    async_retrieve_multi_chunk_fixed_into,
+};
 use super::{
     Array, ArrayCached, ArrayError, ArraySubset, ArraySubsetTraits, ChunkGrid, CodecOptions,
     FromArrayBytes, Indexer, RetrievedBytes as _, recommended_codec_concurrency,
@@ -444,23 +447,18 @@ where
         array_subset: &dyn ArraySubsetTraits,
         resources: &Resources,
     ) -> Result<T, ArrayError> {
-        let options = self.codec_options();
-        let chunks = super::array_subset_chunks(self, array_subset)?;
-        super::async_retrieve_in_order(
-            self.array().data_type(),
-            self.element_order(),
-            &array_subset.shape(),
-            async |target| {
-                self.async_retrieve_array_subset_into(array_subset, target, resources)
-                    .await
-            },
-            async || {
+        async_retrieve_array_subset(
+            self.array().as_ref(),
+            self,
+            array_subset,
+            resources,
+            async |chunks| {
                 async_retrieve_array_subset_bytes(
                     self.cache(),
                     self.array(),
                     array_subset,
-                    &chunks,
-                    options,
+                    chunks,
+                    self.codec_options(),
                     resources,
                 )
                 .await
@@ -476,16 +474,8 @@ where
         output_target: &mut ArrayBytesTarget<'_>,
         resources: &Resources,
     ) -> Result<(), ArrayError> {
-        super::array_read_ops_common::async_retrieve_array_subset_into(
-            self.array().as_ref(),
-            self,
-            array_subset,
-            output_target,
-            self.array().chunk_concurrent_minimum,
-            self.codec_options(),
-            resources,
-        )
-        .await
+        let array = self.array().as_ref();
+        async_retrieve_array_subset_into(array, self, array_subset, output_target, resources).await
     }
 
     #[allow(clippy::missing_errors_doc)]
