@@ -149,29 +149,35 @@ unsafe fn from_f_order_buffers<T: FromArrayBytes>(
     T::from_array_bytes(bytes, shape, data_type, ElementOrder::F)
 }
 
-/// Return `T` with the elements of C-ordered `bytes` of `shape` in F order.
-fn from_c_order_in_f_order<T: FromArrayBytes>(
-    bytes: &super::ArrayBytes<'_>,
-    shape: &[u64],
-    data_type: &DataType,
-) -> Result<T, ArrayError> {
-    let bytes = reordered(bytes, data_type, shape, ElementOrder::C, ElementOrder::F)?;
-    T::from_array_bytes(bytes, shape, data_type, ElementOrder::F)
-}
-
-/// C-ordered array bytes, owned or shared.
-trait COrderBytes: std::borrow::Borrow<super::ArrayBytes<'static>> {
+/// Array bytes that have been retrieved, owned or shared.
+trait RetrievedBytes: std::borrow::Borrow<super::ArrayBytes<'static>> + Sized {
     /// Return `T` from these bytes of `shape`, with elements labelled `order`.
-    fn into_elements<T: FromArrayBytes>(
+    fn into_labelled<T: FromArrayBytes>(
         self,
         shape: &[u64],
         data_type: &DataType,
         order: ElementOrder,
     ) -> Result<T, ArrayError>;
+
+    /// Return `T` from these bytes of `shape`, reordering their elements from the `from` order to the `to` order if they differ.
+    fn into_elements<T: FromArrayBytes>(
+        self,
+        shape: &[u64],
+        data_type: &DataType,
+        from: ElementOrder,
+        to: ElementOrder,
+    ) -> Result<T, ArrayError> {
+        // The C and F orders of the elements of some shapes coincide
+        if from == to || !ElementOrder::F.is_reordered(shape) {
+            return self.into_labelled(shape, data_type, to);
+        }
+        let bytes = reordered(self.borrow(), data_type, shape, from, to)?;
+        T::from_array_bytes(bytes, shape, data_type, to)
+    }
 }
 
-impl COrderBytes for super::ArrayBytes<'static> {
-    fn into_elements<T: FromArrayBytes>(
+impl RetrievedBytes for super::ArrayBytes<'static> {
+    fn into_labelled<T: FromArrayBytes>(
         self,
         shape: &[u64],
         data_type: &DataType,
@@ -181,8 +187,8 @@ impl COrderBytes for super::ArrayBytes<'static> {
     }
 }
 
-impl COrderBytes for Arc<super::ArrayBytes<'static>> {
-    fn into_elements<T: FromArrayBytes>(
+impl RetrievedBytes for Arc<super::ArrayBytes<'static>> {
+    fn into_labelled<T: FromArrayBytes>(
         self,
         shape: &[u64],
         data_type: &DataType,
@@ -333,20 +339,17 @@ async fn async_retrieve_in_order<T, B>(
 ) -> Result<T, ArrayError>
 where
     T: FromArrayBytes,
-    B: COrderBytes,
+    B: RetrievedBytes,
 {
-    if !order.is_reordered(shape) {
-        return retrieve_c_order()
-            .await?
-            .into_elements(shape, data_type, order);
-    }
-    if let Some(mut buffers) = FixedDecodeBuffers::new(data_type, shape) {
+    if order.is_reordered(shape)
+        && let Some(mut buffers) = FixedDecodeBuffers::new(data_type, shape)
+    {
         retrieve_into(&mut buffers.target_in_order(ElementOrder::F)?).await?;
         // SAFETY: each `retrieve_into` passed here fills the target through `ArrayToBytesCodecDecodeIntoExt::decode_into` on the codec chain, `{Sync,Async}ArrayPartialDecoderDecodeIntoExt::partial_decode_into` or a complete copy, which on success initialise every element, with mask bytes of 0 or 1
-        unsafe { from_f_order_buffers(buffers, shape, data_type) }
-    } else {
-        from_c_order_in_f_order(retrieve_c_order().await?.borrow(), shape, data_type)
+        return unsafe { from_f_order_buffers(buffers, shape, data_type) };
     }
+    let bytes = retrieve_c_order().await?;
+    bytes.into_elements(shape, data_type, ElementOrder::C, order)
 }
 
 /// Map `f` over the indices of `chunks` with up to `concurrent_limit` concurrent calls, collecting the results in order.

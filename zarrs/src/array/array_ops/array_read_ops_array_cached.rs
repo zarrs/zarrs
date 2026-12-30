@@ -10,8 +10,8 @@ use zarrs_storage::Bytes;
 #[ambisync]
 use super::array_read_ops_common::{AsyncRetrieveInto, async_retrieve_multi_chunk_fixed_into};
 use super::{
-    Array, ArrayCached, ArrayError, ArraySubset, ArraySubsetTraits, COrderBytes, ChunkGrid,
-    CodecOptions, FromArrayBytes, Indexer, recommended_codec_concurrency,
+    Array, ArrayCached, ArrayError, ArraySubset, ArraySubsetTraits, ChunkGrid, CodecOptions,
+    FromArrayBytes, Indexer, RetrievedBytes as _, recommended_codec_concurrency,
 };
 #[ambisync]
 use super::{AsyncArrayReadOps, AsyncReadableStorageTraits};
@@ -23,7 +23,7 @@ use crate::array::cache::{
     AsyncArrayCache, async_retrieve_chunk_overlap_bytes, async_retrieve_chunk_overlap_into,
 };
 use crate::array::concurrency::concurrency_chunks_and_codec;
-use crate::array::{ArrayBytes, ArrayIndices, DataType, Resources};
+use crate::array::{ArrayBytes, ArrayIndices, DataType, ElementOrder, Resources};
 
 /// Retrieve `array_subset`, which spans `chunks`, with elements in C order.
 ///
@@ -348,12 +348,14 @@ where
         };
         let chunk_shape = self.array().chunk_shape(chunk_indices)?;
         let shape = bytemuck::must_cast_slice(&chunk_shape);
-        if self.element_order().is_reordered(shape) {
-            super::from_c_order_in_f_order(&bytes, shape, self.array().data_type())
-        } else {
-            bytes.into_elements(shape, self.array().data_type(), self.element_order())
-        }
-        .map(Some)
+        bytes
+            .into_elements(
+                shape,
+                self.array().data_type(),
+                ElementOrder::C,
+                self.element_order(),
+            )
+            .map(Some)
     }
 
     #[allow(clippy::missing_errors_doc)]
