@@ -101,8 +101,8 @@ impl<TStorage: ?Sized + AsyncReadableWritableStorageTraits + 'static> AsyncArray
             );
 
             let array_subset_start = array_subset.start();
-            let extract_chunk = |chunk_indices: ArrayIndices| -> Result<_, ArrayError> {
-                let chunk_subset_in_array = self.chunk_subset(&chunk_indices)?;
+            let extract_chunk = |chunk_indices: &[u64]| -> Result<_, ArrayError> {
+                let chunk_subset_in_array = self.chunk_subset(chunk_indices)?;
                 let overlap = array_subset.overlap(&chunk_subset_in_array)?;
                 let chunk_subset_in_array_subset = overlap.relative_to(&array_subset_start)?;
                 let chunk_subset_bytes = extract_array_subset_in_order(
@@ -113,24 +113,20 @@ impl<TStorage: ?Sized + AsyncReadableWritableStorageTraits + 'static> AsyncArray
                     order,
                 )?;
                 let chunk_subset_in_chunk = overlap.relative_to(chunk_subset_in_array.start())?;
-                Ok((chunk_indices, chunk_subset_in_chunk, chunk_subset_bytes))
+                Ok((chunk_subset_in_chunk, chunk_subset_bytes))
             };
-            let resources = &resources;
-
-            let store_partial_chunk = |chunk_indices: ArrayIndices| {
-                let chunk = extract_chunk(chunk_indices);
-                async move {
-                    let (chunk_indices, chunk_subset_in_chunk, chunk_subset_bytes) = chunk?;
-                    self.async_store_partial_chunk_with_options(
-                        &chunk_indices,
-                        &chunk_subset_in_chunk,
-                        chunk_subset_bytes,
-                        ElementOrder::C,
-                        options,
-                        resources,
-                    )
-                    .await
-                }
+            let (extract_chunk, resources) = (&extract_chunk, &resources);
+            let store_partial_chunk = |chunk_indices: ArrayIndices| async move {
+                let (chunk_subset_in_chunk, chunk_subset_bytes) = extract_chunk(&chunk_indices)?;
+                self.async_store_partial_chunk_with_options(
+                    &chunk_indices,
+                    &chunk_subset_in_chunk,
+                    chunk_subset_bytes,
+                    ElementOrder::C,
+                    options,
+                    resources,
+                )
+                .await
             };
             super::async_concurrent_try_for_each(
                 &chunks,

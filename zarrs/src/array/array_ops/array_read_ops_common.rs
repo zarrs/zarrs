@@ -68,10 +68,11 @@ where
         chunk_concurrent_limit,
         target,
         |chunk_indices, chunk_subset, overlap, mut target| async move {
+            let overlap_in_chunk = overlap.relative_to(chunk_subset.start())?;
             retrieve
                 .retrieve_partial_chunk_into(
                     &chunk_indices,
-                    &overlap.relative_to(chunk_subset.start())?,
+                    &overlap_in_chunk,
                     &mut target,
                     options,
                     resources,
@@ -249,20 +250,20 @@ where
 {
     let array_subset_start = array_subset.start();
 
-    let retrieve_chunk = |chunk_indices: ArrayIndices| {
-        let array_subset_start = &array_subset_start;
-        let retrieve_chunk_overlap_into = &retrieve_chunk_overlap_into;
-        async move {
-            let chunk_subset = array.chunk_subset(&chunk_indices)?;
-            let chunk_subset_overlap = chunk_subset.overlap(array_subset)?;
-            let chunk_subset_in_view = chunk_subset_overlap.relative_to(array_subset_start)?;
+    let chunk_overlap = |chunk_indices: &[u64]| -> Result<_, ArrayError> {
+        let chunk_subset = array.chunk_subset(chunk_indices)?;
+        let overlap = chunk_subset.overlap(array_subset)?;
+        let overlap_in_view = overlap.relative_to(&array_subset_start)?;
 
-            // SAFETY: chunks represent disjoint array subsets
-            let target = unsafe { output_target.subdivide(chunk_subset_in_view) }?;
-
-            retrieve_chunk_overlap_into(chunk_indices, chunk_subset, chunk_subset_overlap, target)
-                .await
-        }
+        // SAFETY: chunks represent disjoint array subsets
+        let target = unsafe { output_target.subdivide(overlap_in_view) }?;
+        Ok((chunk_subset, overlap, target))
+    };
+    let (chunk_overlap, retrieve_chunk_overlap_into) =
+        (&chunk_overlap, &retrieve_chunk_overlap_into);
+    let retrieve_chunk = |chunk_indices: ArrayIndices| async move {
+        let (chunk_subset, overlap, target) = chunk_overlap(&chunk_indices)?;
+        retrieve_chunk_overlap_into(chunk_indices, chunk_subset, overlap, target).await
     };
 
     super::async_concurrent_try_for_each(chunks, chunk_concurrent_limit, retrieve_chunk).await

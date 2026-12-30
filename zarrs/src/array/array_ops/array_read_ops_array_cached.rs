@@ -119,24 +119,28 @@ where
     TStorage: ?Sized + AsyncReadableStorageTraits + 'static,
     C: AsyncArrayCache + ?Sized,
 {
+    let array_subset_start = array_subset.start();
+    let chunk_overlap = |chunk_indices: &[u64]| -> Result<_, ArrayError> {
+        let chunk_subset = array.chunk_subset(chunk_indices)?;
+        let overlap = chunk_subset.overlap(array_subset)?;
+        let overlap_in_subset = overlap.relative_to(&array_subset_start)?;
+        Ok((chunk_subset, overlap, overlap_in_subset))
+    };
+    let chunk_overlap = &chunk_overlap;
     let retrieve_chunk = |chunk_indices: ArrayIndices| async move {
-        let chunk_subset = array.chunk_subset(&chunk_indices)?;
-        let chunk_subset_overlap = chunk_subset.overlap(array_subset)?;
+        let (chunk_subset, overlap, overlap_in_subset) = chunk_overlap(&chunk_indices)?;
         let bytes = async_retrieve_chunk_overlap_bytes(
             cache,
             array,
             &chunk_indices,
             &chunk_subset,
-            &chunk_subset_overlap,
+            &overlap,
             options,
             resources,
         )
         .await
         .map_err(|err| err.with_chunk_indices(chunk_indices))?;
-        Ok::<_, ArrayError>((
-            bytes,
-            chunk_subset_overlap.relative_to(&array_subset.start())?,
-        ))
+        Ok((bytes, overlap_in_subset))
     };
 
     let chunk_bytes_and_subsets =
