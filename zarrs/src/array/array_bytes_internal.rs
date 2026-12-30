@@ -11,6 +11,7 @@ use super::{ArrayIndices, ArraySubset, DataType, ElementOrder, Indexer, IndexerE
 use zarrs_codec::{
     ArrayBytes, ArrayBytesFixedDisjointView, ArrayBytesMask, ArrayBytesOffsets,
     ArrayBytesOffsetsCreateError, ArrayBytesTarget, ArrayBytesVariableLength, CodecError,
+    InvalidNumberOfElementsError,
 };
 
 pub(crate) fn offsets_from_usize(
@@ -52,6 +53,19 @@ pub(crate) fn optional_innermost_with_depth(mut data_type: &DataType) -> (&DataT
 /// Returns `data_type` for non-optional types.
 pub(crate) fn optional_innermost(data_type: &DataType) -> &DataType {
     optional_innermost_with_depth(data_type).0
+}
+
+/// Return an error if `output_target` does not have `expected` elements.
+pub(crate) fn validate_target_num_elements(
+    output_target: &ArrayBytesTarget<'_>,
+    expected: u64,
+) -> Result<(), CodecError> {
+    if output_target.num_elements() != expected {
+        return Err(
+            InvalidNumberOfElementsError::new(output_target.num_elements(), expected).into(),
+        );
+    }
+    Ok(())
 }
 
 /// Output buffers for decoding fixed length data (including optional data with fixed length inner data) into views.

@@ -5,12 +5,13 @@ use std::num::NonZeroU64;
 use ambisync::ambisync;
 use zarrs_codec::{
     ArrayBytesTarget, ArrayToBytesCodecDecodeIntoExt as _, ArrayToBytesCodecTraits, CodecError,
-    CodecOptions, CowBytes, InvalidNumberOfElementsError, copy_fill_value_into,
-    decode_into_array_bytes_target,
+    CodecOptions, CowBytes, copy_fill_value_into, decode_into_array_bytes_target,
 };
 use zarrs_storage::{Bytes, MaybeSync};
 
-use super::super::array_bytes_internal::{FixedDecodeBuffers, optional_innermost_with_depth};
+use super::super::array_bytes_internal::{
+    FixedDecodeBuffers, optional_innermost_with_depth, validate_target_num_elements,
+};
 use super::super::concurrency::concurrency_chunks_and_codec;
 use super::recommended_codec_concurrency;
 use crate::array::{
@@ -103,15 +104,7 @@ where
         )));
     };
 
-    if output_target.num_elements() != array_subset.num_elements() {
-        return Err(ArrayError::CodecError(
-            InvalidNumberOfElementsError::new(
-                output_target.num_elements(),
-                array_subset.num_elements(),
-            )
-            .into(),
-        ));
-    }
+    validate_target_num_elements(output_target, array_subset.num_elements())?;
 
     let num_chunks = chunks.num_elements_usize();
     match num_chunks {

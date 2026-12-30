@@ -5,13 +5,12 @@ use zarrs_codec::SyncArrayPartialDecoderDecodeIntoExt as _;
 use super::CachedArrayMeta;
 #[ambisync::ambisync]
 use super::{AsyncArrayCache, AsyncCachedArray};
+use crate::array::array_bytes_internal::validate_target_num_elements;
 use crate::array::{
     ArrayBytes, ArrayError, ArraySubset, ArraySubsetTraits, ChunkShape, CodecOptions, Indexer,
     Resources,
 };
-use zarrs_codec::{
-    ArrayBytesTarget, CodecError, InvalidNumberOfElementsError, copy_fill_value_into,
-};
+use zarrs_codec::{ArrayBytesTarget, CodecError, copy_fill_value_into};
 #[cfg(feature = "async")]
 use zarrs_storage::StorageError;
 
@@ -39,19 +38,6 @@ pub(super) fn validate_chunk_grid_indices(
         return Err(ArrayError::InvalidChunkGridIndicesError(
             chunk_indices.to_vec(),
         ));
-    }
-    Ok(())
-}
-
-/// Return an error if `output_target` does not have `expected` elements.
-pub(super) fn validate_target_num_elements(
-    output_target: &ArrayBytesTarget<'_>,
-    expected: u64,
-) -> Result<(), CodecError> {
-    if output_target.num_elements() != expected {
-        return Err(
-            InvalidNumberOfElementsError::new(output_target.num_elements(), expected).into(),
-        );
     }
     Ok(())
 }
