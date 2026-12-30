@@ -70,11 +70,15 @@
 
 use ambisync::ambisync;
 #[cfg(feature = "async")]
-use futures::{StreamExt, TryStreamExt};
+use futures::{FutureExt, StreamExt};
 #[cfg(not(target_arch = "wasm32"))]
 use rayon::iter::ParallelIterator;
 use std::num::NonZeroU64;
 use std::sync::Arc;
+#[cfg(feature = "async")]
+use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(feature = "async")]
+use std::sync::{Mutex, PoisonError};
 
 use super::array_bytes_internal::{FixedDecodeBuffers, reordered};
 use zarrs_codec::ArrayBytesTarget;
@@ -354,6 +358,7 @@ where
 
 /// Map `f` over the indices of `chunks` with up to `concurrent_limit` concurrent calls, collecting the results in order.
 ///
+/// A failure stops further calls, but not always immediately, and those in progress finish.
 /// A `concurrent_limit` of zero is unconstrained.
 #[ambisync(sync(types(Fut => Result<T, ArrayError>)))]
 async fn async_concurrent_try_map<
@@ -385,39 +390,67 @@ async fn async_concurrent_try_map<
         },
         async => {
             if let Some(chunks) = chunks.as_array_subset() {
-                try_collect_buffered(chunks.indices().into_iter().map(f), concurrent_limit).await
+                map_until_failure(chunks.indices().into_iter(), concurrent_limit, f).await
             } else {
-                try_collect_buffered(chunks.iter_indices().map(f), concurrent_limit).await
+                map_until_failure(chunks.iter_indices(), concurrent_limit, f).await
             }
         },
     )
 }
 
-/// Await `futures` with up to `concurrent_limit` in flight, collecting their results in order.
-///
-/// A `concurrent_limit` of zero is unconstrained.
+/// Iterate over `chunks` until `failed` is set.
 #[cfg(feature = "async")]
-async fn try_collect_buffered<T, Fut>(
-    futures: impl Iterator<Item = Fut>,
+fn until_failure<T>(
+    chunks: &mut impl Iterator<Item = T>,
+    failed: &AtomicBool,
+) -> impl Iterator<Item = T> {
+    std::iter::from_fn(|| {
+        if failed.load(Ordering::Relaxed) {
+            None
+        } else {
+            chunks.next()
+        }
+    })
+}
+
+/// The asynchronous implementation of [`async_concurrent_try_map`] over an iterator of chunk indices.
+///
+/// A failure is noticed when its result is collected in order, so fewer than `concurrent_limit` calls for later chunks can still run.
+/// Noticing it sooner would need a wrapper around the future of every chunk, only to save reads after a failure.
+#[cfg(feature = "async")]
+async fn map_until_failure<T, Fut>(
+    mut chunks: impl Iterator<Item = ArrayIndices>,
     concurrent_limit: usize,
+    f: impl Fn(ArrayIndices) -> Fut,
 ) -> Result<Vec<T>, ArrayError>
 where
     Fut: Future<Output = Result<T, ArrayError>>,
 {
-    let mut values = Vec::with_capacity(futures.size_hint().0);
+    let mut values = Vec::with_capacity(chunks.size_hint().0);
+    let mut first_error = None;
+    let failed = AtomicBool::new(false);
     // `buffered(0)` never makes progress.
-    let mut results = futures::stream::iter(futures).buffered(match concurrent_limit {
+    let concurrent_limit = match concurrent_limit {
         0 => usize::MAX,
         limit => limit,
-    });
-    while let Some(value) = results.try_next().await? {
-        values.push(value);
+    };
+    let mut attempted = futures::stream::iter(until_failure(&mut chunks, &failed).map(f))
+        .buffered(concurrent_limit);
+    while let Some(result) = attempted.next().await {
+        match result {
+            Ok(value) => values.push(value),
+            Err(error) => {
+                failed.store(true, Ordering::Relaxed);
+                first_error.get_or_insert(error);
+            }
+        }
     }
-    Ok(values)
+    first_error.map_or(Ok(values), Err)
 }
 
-/// Call `f` on the indices of `chunks` with up to `concurrent_limit` concurrent calls, stopping at the first error.
+/// Call `f` on the indices of `chunks` with up to `concurrent_limit` concurrent calls.
 ///
+/// No calls start after a failure, but those in progress finish.
 /// A `concurrent_limit` of zero is unconstrained.
 #[ambisync(sync(types(Fut => Result<(), ArrayError>)))]
 async fn async_concurrent_try_for_each<
@@ -445,20 +478,46 @@ async fn async_concurrent_try_for_each<
             }
         },
         async => {
-            // `try_for_each_concurrent` treats a zero limit as unconstrained.
             if let Some(chunks) = chunks.as_array_subset() {
-                futures::stream::iter(chunks.indices())
-                    .map(Ok)
-                    .try_for_each_concurrent(Some(concurrent_limit), f)
-                    .await
+                for_each_until_failure(chunks.indices().into_iter(), concurrent_limit, f).await
             } else {
-                futures::stream::iter(chunks.iter_indices())
-                    .map(Ok)
-                    .try_for_each_concurrent(Some(concurrent_limit), f)
-                    .await
+                for_each_until_failure(chunks.iter_indices(), concurrent_limit, f).await
             }
         },
     )
+}
+
+/// The asynchronous implementation of [`async_concurrent_try_for_each`] over an iterator of chunk indices.
+#[cfg(feature = "async")]
+async fn for_each_until_failure<Fut>(
+    mut chunks: impl Iterator<Item = ArrayIndices>,
+    concurrent_limit: usize,
+    f: impl Fn(ArrayIndices) -> Fut,
+) -> Result<(), ArrayError>
+where
+    Fut: Future<Output = Result<(), ArrayError>>,
+{
+    let first_error = Mutex::new(None);
+    let failed = AtomicBool::new(false);
+    // `for_each_concurrent` treats a zero limit as unconstrained.
+    futures::stream::iter(until_failure(&mut chunks, &failed))
+        .for_each_concurrent(Some(concurrent_limit), |chunk_indices| {
+            let (first_error, failed) = (&first_error, &failed);
+            f(chunk_indices).map(move |result| {
+                if let Err(error) = result {
+                    failed.store(true, Ordering::Relaxed);
+                    first_error
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .get_or_insert(error);
+                }
+            })
+        })
+        .await;
+    first_error
+        .into_inner()
+        .unwrap_or_else(PoisonError::into_inner)
+        .map_or(Ok(()), Err)
 }
 
 /// Return `chunk`, in the element order of `array`, if it exists, otherwise the fill value of the chunk at `chunk_indices`.
