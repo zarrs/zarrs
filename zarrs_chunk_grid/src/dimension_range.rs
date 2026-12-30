@@ -6,7 +6,7 @@ use std::ops::{
 
 /// A range of indices along one dimension, which may extend to the end of the dimension.
 ///
-/// This is the common form of all of the range expressions, so ranges of different types can be in the same list (see [`subset!`](crate::subset)).
+/// This is the common form of all of the range expressions, so ranges of different types can be in the same list (see [`sel!`](crate::sel)).
 /// Convert a range into a [`DimensionRange`] with [`From`], or with [`DimensionRange::new`] for any [`RangeBounds`].
 ///
 /// Only an open end (`..` or `start..`) depends on the size of the dimension.
@@ -77,8 +77,8 @@ impl_from_range!(
 /// A range without an end extends to the end of its dimension.
 ///
 /// ```rust
-/// # use zarrs_chunk_grid::{ArraySubset, ResolveArraySubset, subset};
-/// let subset = subset![0..5, .., 2.., ..=3];
+/// # use zarrs_chunk_grid::{ArraySubset, ResolveArraySubset, sel};
+/// let subset = sel![0..5, .., 2.., ..=3];
 /// assert_eq!(
 ///     subset.resolve_array_subset(&[10, 20, 30, 40])?.as_ref(),
 ///     &ArraySubset::new_with_ranges(&[0..5, 0..20, 2..30, 0..4])
@@ -86,7 +86,7 @@ impl_from_range!(
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 #[macro_export]
-macro_rules! subset {
+macro_rules! sel {
     () => {
         [] as [$crate::DimensionRange; 0]
     };
@@ -150,13 +150,13 @@ mod tests {
     }
 
     #[test]
-    fn subset_macro() {
-        let empty: [DimensionRange; 0] = subset![];
+    fn sel_macro() {
+        let empty: [DimensionRange; 0] = sel![];
         assert!(empty.is_empty());
-        assert_eq!(subset![..], [DimensionRange::from(..)]);
+        assert_eq!(sel![..], [DimensionRange::from(..)]);
         let range = 1..3;
         assert_eq!(
-            subset![0..5, .., 2.., range, DimensionRange::from(..=4),],
+            sel![0..5, .., 2.., range, DimensionRange::from(..=4),],
             [
                 DimensionRange::new(0..5),
                 DimensionRange::new(..),

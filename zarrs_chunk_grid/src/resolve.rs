@@ -11,7 +11,7 @@ use crate::{
 ///
 /// This is implemented for:
 /// - `..`, which is the whole array,
-/// - arrays, slices, and [`Vec`]s of any type of range (e.g. `[2.., 5..]`), or of [`DimensionRange`]s for ranges of different types (see [`subset!`](crate::subset)), and
+/// - arrays, slices, and [`Vec`]s of any type of range (e.g. `[2.., 5..]`), or of [`DimensionRange`]s for ranges of different types (see [`sel!`](crate::sel)), and
 /// - every [`ArraySubsetTraits`](crate::ArraySubsetTraits), such as [`ArraySubset`].
 ///
 /// Only the end of a range without an end comes from the array shape.
@@ -189,7 +189,7 @@ mod tests {
     use std::ops::Range;
 
     use super::*;
-    use crate::{ArrayIndices, ArraySubsetTraits, subset};
+    use crate::{ArrayIndices, ArraySubsetTraits, sel};
 
     const SHAPE: [u64; 2] = [4, 6];
 
@@ -235,13 +235,13 @@ mod tests {
         assert_resolves(&[1..=2, 2..=2], [1..3, 2..3]);
         assert_resolves(&[..=1, ..=2], [0..2, 0..3]);
         assert_resolves(&[1..2, 2..3], [1..2, 2..3]);
-        assert_resolves(&subset![1..2, ..], [1..2, 0..6]);
-        assert_resolves(&subset![.., 2..], [0..4, 2..6]);
+        assert_resolves(&sel![1..2, ..], [1..2, 0..6]);
+        assert_resolves(&sel![.., 2..], [0..4, 2..6]);
         assert_resolves(&vec![1.., 2..], [1..4, 2..6]);
         assert_resolves(&vec![1.., 2..].as_slice(), [1..4, 2..6]);
         assert_resolves(&vec![1..2, 2..3], [1..2, 2..3]);
-        assert_resolves(&subset![.., 2..].to_vec(), [0..4, 2..6]);
-        assert_resolves(&subset![.., 2..].as_slice(), [0..4, 2..6]);
+        assert_resolves(&sel![.., 2..].to_vec(), [0..4, 2..6]);
+        assert_resolves(&sel![.., 2..].as_slice(), [0..4, 2..6]);
         assert_resolves(&ArraySubset::new_with_ranges(&[1..2, 2..3]), [1..2, 2..3]);
     }
 
@@ -249,7 +249,7 @@ mod tests {
     fn resolve_zero_dimensional() {
         let scalar = ArraySubset::new_with_shape([]);
         assert_eq!(resolve(&.., &[]).unwrap(), scalar);
-        assert_eq!(resolve(&subset![], &[]).unwrap(), scalar);
+        assert_eq!(resolve(&sel![], &[]).unwrap(), scalar);
     }
 
     #[test]
@@ -268,9 +268,9 @@ mod tests {
 
     #[test]
     fn resolve_explicit_bounds_are_not_clamped() {
-        assert_resolves(&subset![..10, ..], [0..10, 0..6]);
+        assert_resolves(&sel![..10, ..], [0..10, 0..6]);
         assert_resolves(&[..10, ..2], [0..10, 0..2]);
-        assert_resolves(&subset![..=u64::MAX, ..], [0..u64::MAX, 0..6]);
+        assert_resolves(&sel![..=u64::MAX, ..], [0..u64::MAX, 0..6]);
     }
 
     #[test]
@@ -278,17 +278,14 @@ mod tests {
         for array_shape in [&[][..], &[4], &[4, 6, 8]] {
             assert!(resolve(&[.., ..], array_shape).is_err());
             assert!(resolve(&[1.., 2..], array_shape).is_err());
-            assert!(resolve(&subset![0..1, ..], array_shape).is_err());
+            assert!(resolve(&sel![0..1, ..], array_shape).is_err());
 
             // Subsets that do not depend on the array shape are validated by their consumers
             let explicit = ArraySubset::new_with_ranges(&[0..1, 0..2]);
             assert_eq!(resolve(&explicit, array_shape).unwrap(), explicit);
             assert_eq!(resolve(&[0..1, 0..2], array_shape).unwrap(), explicit);
             assert_eq!(resolve(&[..1, ..2], array_shape).unwrap(), explicit);
-            assert_eq!(
-                resolve(&subset![..1, 0..=1], array_shape).unwrap(),
-                explicit
-            );
+            assert_eq!(resolve(&sel![..1, 0..=1], array_shape).unwrap(), explicit);
         }
     }
 
@@ -317,7 +314,7 @@ mod tests {
         assert!((..).as_indexer().is_none());
         assert!([.., ..].as_indexer().is_none());
         assert!([1.., 2..].as_indexer().is_none());
-        assert!(subset![0..1, ..].as_indexer().is_none());
+        assert!(sel![0..1, ..].as_indexer().is_none());
     }
 
     #[test]
