@@ -3,14 +3,13 @@ use std::sync::Arc;
 
 use ambisync::ambisync;
 use inherent::inherent;
-use zarrs_codec::{
-    ArrayBytesTarget, ArrayToBytesCodecTraits, CodecError, InvalidNumberOfElementsError,
-    copy_fill_value_into,
-};
+use zarrs_codec::{ArrayBytesTarget, ArrayToBytesCodecTraits, CodecError, copy_fill_value_into};
 use zarrs_storage::Bytes;
 
 use super::super::ArrayIndices;
-use super::super::array_bytes_internal::{FixedDecodeBuffers, merge_chunks};
+use super::super::array_bytes_internal::{
+    FixedDecodeBuffers, merge_chunks, validate_target_num_elements,
+};
 use super::super::concurrency::concurrency_chunks_and_codec;
 #[ambisync]
 use super::array_read_ops_common::{AsyncRetrieveInto, async_retrieve_multi_chunk_fixed_into};
@@ -433,15 +432,7 @@ impl<TStorage: ?Sized + AsyncReadableStorageTraits + 'static> Array<TStorage> {
         resources: &Resources,
     ) -> Result<(), ArrayError> {
         let chunk_shape = self.chunk_shape(chunk_indices)?;
-        if output_target.num_elements() != chunk_shape.num_elements_u64() {
-            return Err(ArrayError::CodecError(
-                InvalidNumberOfElementsError::new(
-                    output_target.num_elements(),
-                    chunk_shape.num_elements_u64(),
-                )
-                .into(),
-            ));
-        }
+        validate_target_num_elements(output_target, chunk_shape.num_elements_u64())?;
         if let Some(chunk_encoded) = self.async_retrieve_encoded_chunk(chunk_indices).await? {
             self.decode_chunk_into(
                 chunk_encoded,
