@@ -19,6 +19,9 @@ use zarrs::storage::{
 use zarrs_codec::{CodecOptions, UnboundArrayToBytesCodecTraits};
 use zarrs_filesystem::FilesystemStore;
 
+#[cfg(feature = "async")]
+mod common;
+
 /// A [`MemoryStore`] that does not report the size of a value with partial reads.
 struct UnreportedSizeStore(MemoryStore);
 
@@ -196,9 +199,8 @@ fn partial_encode_shrinking_shard_filesystem() {
 #[cfg(feature = "async")]
 mod r#async {
     use super::*;
-    use zarrs::storage::storage_adapter::sync_to_async::{
-        SyncToAsyncSpawnBlocking, SyncToAsyncStorageAdapter,
-    };
+    use crate::common::TokioSpawnBlocking;
+    use zarrs::storage::storage_adapter::sync_to_async::SyncToAsyncStorageAdapter;
     use zarrs::storage::{
         AsyncMaybePartialValues, AsyncReadableStorageTraits, AsyncWritableStorageTraits,
     };
@@ -252,18 +254,6 @@ mod r#async {
 
         fn supports_set_partial(&self) -> bool {
             true
-        }
-    }
-
-    struct TokioSpawnBlocking;
-
-    impl SyncToAsyncSpawnBlocking for TokioSpawnBlocking {
-        async fn spawn_blocking<F, R>(&self, f: F) -> R
-        where
-            F: FnOnce() -> R + Send + 'static,
-            R: Send + 'static,
-        {
-            tokio::task::spawn_blocking(f).await.unwrap()
         }
     }
 

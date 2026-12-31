@@ -9,6 +9,9 @@ use serde::Deserialize;
 use zarrs::array::{Array, ArrayBytes, ArraySubset};
 use zarrs_filesystem::SyncFilesystemStore;
 
+#[cfg(feature = "async")]
+mod common;
+
 #[cfg(feature = "fletcher32")]
 #[test]
 fn zarr_python_compat_fletcher32_v2() -> Result<(), Box<dyn Error>> {
@@ -215,24 +218,12 @@ fn zarr_python_packbits_v3_partial_encode() -> Result<(), Box<dyn Error>> {
 #[cfg(feature = "async")]
 #[tokio::test]
 async fn zarr_python_packbits_v3_async() -> Result<(), Box<dyn Error>> {
-    use zarrs::storage::storage_adapter::sync_to_async::{
-        SyncToAsyncSpawnBlocking, SyncToAsyncStorageAdapter,
-    };
+    use zarrs::storage::storage_adapter::sync_to_async::SyncToAsyncStorageAdapter;
     use zarrs::storage::store::MemoryStore;
     use zarrs::storage::{StoreKey, SyncReadableStorageTraits};
     use zarrs_codec::CodecOptions;
 
-    struct TokioSpawnBlocking;
-
-    impl SyncToAsyncSpawnBlocking for TokioSpawnBlocking {
-        async fn spawn_blocking<F, R>(&self, f: F) -> R
-        where
-            F: FnOnce() -> R + Send + 'static,
-            R: Send + 'static,
-        {
-            tokio::task::spawn_blocking(f).await.unwrap()
-        }
-    }
+    use common::TokioSpawnBlocking;
 
     let store = Arc::new(SyncFilesystemStore::new(
         "tests/data/zarr_python_compat/packbits_v3.zarr",

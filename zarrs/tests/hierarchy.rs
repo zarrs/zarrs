@@ -10,25 +10,14 @@ use zarrs::group::Group;
 use zarrs::metadata_ext::group::consolidated_metadata::ConsolidatedMetadata;
 use zarrs::node::Node;
 #[cfg(feature = "async")]
-use zarrs::storage::storage_adapter::sync_to_async::{
-    SyncToAsyncSpawnBlocking, SyncToAsyncStorageAdapter,
-};
+use zarrs::storage::storage_adapter::sync_to_async::SyncToAsyncStorageAdapter;
 #[cfg(feature = "async")]
 use zarrs::storage::{AsyncListableStorageTraits, AsyncReadableStorageTraits};
 
 #[cfg(feature = "async")]
-struct TokioSpawnBlocking;
-
+mod common;
 #[cfg(feature = "async")]
-impl SyncToAsyncSpawnBlocking for TokioSpawnBlocking {
-    async fn spawn_blocking<F, R>(&self, f: F) -> R
-    where
-        F: FnOnce() -> R + Send + 'static,
-        R: Send + 'static,
-    {
-        tokio::task::spawn_blocking(f).await.unwrap()
-    }
-}
+use common::TokioSpawnBlocking;
 
 /// Reset global config to defaults. Used by tests that read global config.
 fn reset_config() {

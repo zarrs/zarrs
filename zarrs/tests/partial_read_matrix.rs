@@ -38,23 +38,12 @@ use zarrs::array::codec::{BloscCodec, BloscCompressor, BloscShuffleMode};
 #[cfg(feature = "async")]
 use zarrs::storage::AsyncReadableWritableListableStorage;
 #[cfg(feature = "async")]
-use zarrs::storage::storage_adapter::sync_to_async::{
-    SyncToAsyncSpawnBlocking, SyncToAsyncStorageAdapter,
-};
+use zarrs::storage::storage_adapter::sync_to_async::SyncToAsyncStorageAdapter;
 
 #[cfg(feature = "async")]
-struct TokioSpawnBlocking;
-
+mod common;
 #[cfg(feature = "async")]
-impl SyncToAsyncSpawnBlocking for TokioSpawnBlocking {
-    async fn spawn_blocking<F, R>(&self, func: F) -> R
-    where
-        F: FnOnce() -> R + Send + 'static,
-        R: Send + 'static,
-    {
-        tokio::task::spawn_blocking(func).await.unwrap()
-    }
-}
+use common::TokioSpawnBlocking;
 
 #[derive(Copy, Clone, Debug)]
 enum ChunkState {
