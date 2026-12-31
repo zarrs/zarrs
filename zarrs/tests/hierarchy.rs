@@ -758,107 +758,30 @@ mod consolidated_open {
         reset_config();
     }
 
-    /// Hard guarantee: opening a Group with consolidated metadata and then
-    /// calling `child_arrays()` performs **exactly one** `get` on the store
-    /// (the root `zarr.json`). No per-array fetches occur.
+    /// `child_arrays()` of a group opened with consolidated metadata makes no storage requests.
     #[test]
     #[serial]
     fn group_child_arrays_no_per_array_reads() {
         use std::sync::Mutex;
 
-        use zarrs_storage::byte_range::{ByteRange, ByteRangeIterator};
-        use zarrs_storage::{
-            MaybeBytes, StorageError, StoreKeys, StoreKeysPrefixes, StorePrefix,
-            SyncListableStorageTraits, SyncMaybePartialValues, SyncReadableStorageTraits,
-        };
-
-        struct CountingStore {
-            inner: Arc<MemoryStore>,
-            gets: Mutex<Vec<String>>,
-            list_dirs: Mutex<usize>,
-        }
-
-        impl CountingStore {
-            fn new(inner: Arc<MemoryStore>) -> Self {
-                Self {
-                    inner,
-                    gets: Mutex::new(Vec::new()),
-                    list_dirs: Mutex::new(0),
-                }
-            }
-        }
-
-        impl SyncReadableStorageTraits for CountingStore {
-            fn get(&self, key: &StoreKey) -> Result<MaybeBytes, StorageError> {
-                self.gets.lock().unwrap().push(key.as_str().to_string());
-                self.inner.get(key)
-            }
-            fn get_partial(
-                &self,
-                key: &StoreKey,
-                byte_range: ByteRange,
-            ) -> Result<MaybeBytes, StorageError> {
-                self.gets.lock().unwrap().push(key.as_str().to_string());
-                self.inner.get_partial(key, byte_range)
-            }
-            fn get_partial_many<'a>(
-                &'a self,
-                key: &StoreKey,
-                byte_ranges: ByteRangeIterator<'a>,
-            ) -> Result<SyncMaybePartialValues<'a>, StorageError> {
-                self.gets.lock().unwrap().push(key.as_str().to_string());
-                self.inner.get_partial_many(key, byte_ranges)
-            }
-            fn size_key(&self, key: &StoreKey) -> Result<Option<u64>, StorageError> {
-                self.inner.size_key(key)
-            }
-            fn supports_get_partial(&self) -> bool {
-                self.inner.supports_get_partial()
-            }
-        }
-
-        impl SyncListableStorageTraits for CountingStore {
-            fn list(&self) -> Result<StoreKeys, StorageError> {
-                self.inner.list()
-            }
-            fn list_prefix(&self, prefix: &StorePrefix) -> Result<StoreKeys, StorageError> {
-                self.inner.list_prefix(prefix)
-            }
-            fn list_dir(&self, prefix: &StorePrefix) -> Result<StoreKeysPrefixes, StorageError> {
-                *self.list_dirs.lock().unwrap() += 1;
-                self.inner.list_dir(prefix)
-            }
-            fn size_prefix(&self, prefix: &StorePrefix) -> Result<u64, StorageError> {
-                self.inner.size_prefix(prefix)
-            }
-        }
+        use zarrs_storage::storage_adapter::usage_log::UsageLogStorageAdapter;
 
         reset_config();
 
-        // Build the same phantom-store, then wrap it.
-        let inner = build_store_with_phantom();
-        let store = Arc::new(CountingStore::new(inner));
+        let log = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let store = Arc::new(UsageLogStorageAdapter::new(
+            build_store_with_phantom(),
+            log.clone(),
+            String::new,
+        ));
 
-        let group = zarrs::group::Group::open(store.clone(), "/").unwrap();
-        // Reset counters after the open.
-        store.gets.lock().unwrap().clear();
-        *store.list_dirs.lock().unwrap() = 0;
+        let group = zarrs::group::Group::open(store, "/").unwrap();
+        let opened = std::mem::take(&mut *log.lock().unwrap());
+        assert!(!opened.is_empty(), "opening the group should be logged");
 
         let arrays = group.child_arrays().unwrap();
         assert_eq!(arrays.len(), 2, "should see real + phantom");
-
-        let gets = store.gets.lock().unwrap();
-        let list_dirs = *store.list_dirs.lock().unwrap();
-        assert_eq!(
-            gets.len(),
-            0,
-            "child_arrays should not perform any storage reads when consolidated metadata is present, got: {:?}",
-            *gets
-        );
-        assert_eq!(
-            list_dirs, 0,
-            "child_arrays should not perform any list_dir calls when consolidated metadata is present"
-        );
+        assert_eq!(String::from_utf8_lossy(&log.lock().unwrap()), "");
 
         reset_config();
     }
