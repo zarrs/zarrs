@@ -9,70 +9,13 @@ use std::sync::Arc;
 use zarrs::array::codec::ShardingCodecBuilder;
 use zarrs::array::{Array, ArrayBuilder, ArrayBytes, ArraySubset, Resources, data_type};
 use zarrs::metadata_ext::codec::sharding::ShardingIndexLocation;
-use zarrs::storage::byte_range::ByteRangeIterator;
 use zarrs::storage::storage_adapter::performance_metrics::PerformanceMetricsStorageAdapter;
 use zarrs::storage::store::MemoryStore;
-use zarrs::storage::{
-    CowBytes, OffsetBytesIterator, PartialValues, StorageError, StoreKey, StorePrefix,
-    SyncMaybePartialValues, SyncReadableStorageTraits, SyncWritableStorageTraits,
-};
 use zarrs_codec::{CodecOptions, UnboundArrayToBytesCodecTraits};
 use zarrs_filesystem::FilesystemStore;
 
-#[cfg(feature = "async")]
 mod common;
-
-/// A [`MemoryStore`] that does not report the size of a value with partial reads.
-struct UnreportedSizeStore(MemoryStore);
-
-impl SyncReadableStorageTraits for UnreportedSizeStore {
-    fn get_partial_many<'a>(
-        &'a self,
-        key: &StoreKey,
-        byte_ranges: ByteRangeIterator<'a>,
-    ) -> Result<SyncMaybePartialValues<'a>, StorageError> {
-        let partial = SyncReadableStorageTraits::get_partial_many(&self.0, key, byte_ranges)?;
-        Ok(partial.map(|partial| PartialValues::new(partial.values)))
-    }
-
-    fn size_key(&self, key: &StoreKey) -> Result<Option<u64>, StorageError> {
-        SyncReadableStorageTraits::size_key(&self.0, key)
-    }
-
-    fn supports_get_partial(&self) -> bool {
-        true
-    }
-}
-
-impl SyncWritableStorageTraits for UnreportedSizeStore {
-    fn set(&self, key: &StoreKey, value: CowBytes<'_>) -> Result<(), StorageError> {
-        SyncWritableStorageTraits::set(&self.0, key, value)
-    }
-
-    fn set_partial_many<'a>(
-        &'a self,
-        key: &StoreKey,
-        offset_values: OffsetBytesIterator<'a>,
-    ) -> Result<(), StorageError> {
-        SyncWritableStorageTraits::set_partial_many(&self.0, key, offset_values)
-    }
-
-    fn erase(&self, key: &StoreKey) -> Result<(), StorageError> {
-        SyncWritableStorageTraits::erase(&self.0, key)
-    }
-
-    fn erase_prefix(&self, prefix: &StorePrefix) -> Result<(), StorageError> {
-        SyncWritableStorageTraits::erase_prefix(&self.0, prefix)
-    }
-
-    fn flush(&self) -> Result<(), StorageError> {
-        SyncWritableStorageTraits::flush(&self.0)
-    }
-
-    fn supports_set_partial(&self) -> bool {
-        true
-    }
-}
+use common::TestStore;
 
 /// Arrays of one shard with three subchunks of two elements, optionally followed by a `crc32c` codec.
 fn arrays<TStorage: ?Sized>(
@@ -184,7 +127,7 @@ fn partial_encode_shrinking_shard_memory() {
 #[test]
 #[ignore = "partial encoding can leave a shrunk shard unreadable"] // FIXME
 fn partial_encode_shrinking_shard_unreported_size() {
-    let store = Arc::new(UnreportedSizeStore(MemoryStore::new()));
+    let store = Arc::new(TestStore::without_size());
     run_shrinking_matrix_sync("unreported size", store, false);
 }
 
@@ -201,61 +144,6 @@ mod r#async {
     use super::*;
     use crate::common::TokioSpawnBlocking;
     use zarrs::storage::storage_adapter::sync_to_async::SyncToAsyncStorageAdapter;
-    use zarrs::storage::{
-        AsyncMaybePartialValues, AsyncReadableStorageTraits, AsyncWritableStorageTraits,
-    };
-
-    #[maybe_send_sync::async_trait]
-    impl AsyncReadableStorageTraits for UnreportedSizeStore {
-        async fn get_partial_many<'a>(
-            &'a self,
-            key: &StoreKey,
-            byte_ranges: ByteRangeIterator<'a>,
-        ) -> Result<AsyncMaybePartialValues<'a>, StorageError> {
-            let partial =
-                AsyncReadableStorageTraits::get_partial_many(&self.0, key, byte_ranges).await?;
-            Ok(partial.map(|partial| PartialValues::new(partial.values)))
-        }
-
-        async fn size_key(&self, key: &StoreKey) -> Result<Option<u64>, StorageError> {
-            AsyncReadableStorageTraits::size_key(&self.0, key).await
-        }
-
-        fn supports_get_partial(&self) -> bool {
-            true
-        }
-    }
-
-    #[maybe_send_sync::async_trait]
-    impl AsyncWritableStorageTraits for UnreportedSizeStore {
-        async fn set(&self, key: &StoreKey, value: CowBytes<'_>) -> Result<(), StorageError> {
-            AsyncWritableStorageTraits::set(&self.0, key, value).await
-        }
-
-        async fn set_partial_many<'a>(
-            &'a self,
-            key: &StoreKey,
-            offset_values: OffsetBytesIterator<'a>,
-        ) -> Result<(), StorageError> {
-            AsyncWritableStorageTraits::set_partial_many(&self.0, key, offset_values).await
-        }
-
-        async fn erase(&self, key: &StoreKey) -> Result<(), StorageError> {
-            AsyncWritableStorageTraits::erase(&self.0, key).await
-        }
-
-        async fn erase_prefix(&self, prefix: &StorePrefix) -> Result<(), StorageError> {
-            AsyncWritableStorageTraits::erase_prefix(&self.0, prefix).await
-        }
-
-        async fn flush(&self) -> Result<(), StorageError> {
-            AsyncWritableStorageTraits::flush(&self.0).await
-        }
-
-        fn supports_set_partial(&self) -> bool {
-            true
-        }
-    }
 
     async fn run_shrinking_matrix_async<TStorage>(
         store_name: &str,
@@ -329,7 +217,7 @@ mod r#async {
     #[tokio::test]
     #[ignore = "partial encoding can leave a shrunk shard unreadable"] // FIXME
     async fn async_partial_encode_shrinking_shard_unreported_size() {
-        let store = Arc::new(UnreportedSizeStore(MemoryStore::new()));
+        let store = Arc::new(TestStore::without_size());
         run_shrinking_matrix_async("unreported size", store, false).await;
     }
 

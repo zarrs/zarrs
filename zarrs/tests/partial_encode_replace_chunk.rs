@@ -4,22 +4,23 @@
 
 use std::num::NonZeroU64;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use zarrs::array::{
     ArrayBytes, ArraySubset, CodecChain, CodecChainBound, ComputeResources, DataType, FillValue,
     Resources, data_type,
 };
 use zarrs::metadata::v3::MetadataV3;
-use zarrs::storage::byte_range::ByteRangeIterator;
 #[cfg(all(feature = "zstd", feature = "crc32c"))]
 use zarrs::storage::storage_adapter::performance_metrics::PerformanceMetricsStorageAdapter;
+#[cfg(all(feature = "zstd", feature = "crc32c"))]
 use zarrs::storage::store::MemoryStore;
-use zarrs::storage::{
-    CowBytes, OffsetBytesIterator, StorageError, StoreKey, StorePrefix, SyncMaybePartialValues,
-    SyncReadableStorageTraits, SyncWritableStorageTraits,
-};
+#[cfg(all(feature = "zstd", feature = "crc32c"))]
+use zarrs::storage::{CowBytes, SyncReadableStorageTraits};
+use zarrs::storage::{StoreKey, SyncWritableStorageTraits};
 use zarrs_codec::{ArrayToBytesCodecTraits, CodecOptions, CodecSpecificOptions};
+
+mod common;
+use common::{Operation, TestStore};
 
 const BYTES: &str = r#"{"name": "bytes", "configuration": {"endian": "little"}}"#;
 #[cfg(feature = "zstd")]
@@ -181,81 +182,13 @@ fn partial_encode_whole_chunk_replaces_undecodable_chunk() {
     }
 }
 
-/// A store whose writes fail while `fail_writes` is set. Erasing succeeds, as it would if only the write after an erase failed.
-struct FailingWritesStorage<T> {
-    storage: Arc<T>,
-    fail_writes: AtomicBool,
-}
-
-impl<T> FailingWritesStorage<T> {
-    fn new(storage: Arc<T>) -> Self {
-        Self {
-            storage,
-            fail_writes: AtomicBool::new(false),
-        }
-    }
-
-    fn fail_writes(&self, fail: bool) {
-        self.fail_writes.store(fail, Ordering::Relaxed);
-    }
-
-    fn check_write(&self) -> Result<(), StorageError> {
-        if self.fail_writes.load(Ordering::Relaxed) {
-            Err(StorageError::Other("injected write failure".to_string()))
-        } else {
-            Ok(())
-        }
-    }
-}
-
-impl<T: SyncReadableStorageTraits> SyncReadableStorageTraits for FailingWritesStorage<T> {
-    fn get_partial_many<'a>(
-        &'a self,
-        key: &StoreKey,
-        byte_ranges: ByteRangeIterator<'a>,
-    ) -> Result<SyncMaybePartialValues<'a>, StorageError> {
-        self.storage.get_partial_many(key, byte_ranges)
-    }
-
-    fn size_key(&self, key: &StoreKey) -> Result<Option<u64>, StorageError> {
-        self.storage.size_key(key)
-    }
-
-    fn supports_get_partial(&self) -> bool {
-        self.storage.supports_get_partial()
-    }
-}
-
-impl<T: SyncWritableStorageTraits> SyncWritableStorageTraits for FailingWritesStorage<T> {
-    fn set(&self, key: &StoreKey, value: CowBytes<'_>) -> Result<(), StorageError> {
-        self.check_write()?;
-        self.storage.set(key, value)
-    }
-
-    fn set_partial_many<'a>(
-        &'a self,
-        key: &StoreKey,
-        offset_values: OffsetBytesIterator<'a>,
-    ) -> Result<(), StorageError> {
-        self.check_write()?;
-        self.storage.set_partial_many(key, offset_values)
-    }
-
-    fn erase(&self, key: &StoreKey) -> Result<(), StorageError> {
-        self.storage.erase(key)
-    }
-
-    fn erase_prefix(&self, prefix: &StorePrefix) -> Result<(), StorageError> {
-        self.storage.erase_prefix(prefix)
-    }
-
-    fn flush(&self) -> Result<(), StorageError> {
-        self.storage.flush()
-    }
-
-    fn supports_set_partial(&self) -> bool {
-        self.storage.supports_set_partial()
-    }
+/// Fail the writes to `store`.
+///
+/// Erasing succeeds, as it would if only the write after an erase failed.
+fn fail_writes(store: &TestStore) {
+    store.fail_if(|_, operation| {
+        matches!(operation, Operation::Write { .. } | Operation::WritePartial)
+    });
 }
 
 /// A partial encode of an existing chunk whose write fails.
@@ -353,7 +286,7 @@ fn failed_partial_encode_keeps_existing_chunk() {
     let options = CodecOptions::default();
     for case in failed_write_cases() {
         let name = case.name;
-        let store = Arc::new(FailingWritesStorage::new(Arc::new(MemoryStore::new())));
+        let store = Arc::new(TestStore::default());
         let key = StoreKey::new("c").unwrap();
         let existing_encoded = case
             .codec
@@ -382,11 +315,11 @@ fn failed_partial_encode_keeps_existing_chunk() {
             .partial_encoder(handle.clone(), &case.shape, &options, &Resources::default())
             .unwrap();
 
-        store.fail_writes(true);
+        fail_writes(&store);
         let result =
             encoder.partial_encode(&case.subset, &case.update, &options, &Resources::default());
         assert!(result.is_err(), "{name}");
-        store.fail_writes(false);
+        store.stop_failing();
         assert_eq!(decode(), case.existing, "{name}");
 
         // The encoder remains usable, e.g. a cached shard index still matches the stored shard
@@ -403,21 +336,6 @@ mod r#async {
     #[cfg(all(feature = "zstd", feature = "crc32c"))]
     use zarrs::storage::AsyncReadableStorageTraits;
     use zarrs::storage::AsyncWritableStorageTraits;
-    use zarrs::storage::storage_adapter::sync_to_async::{
-        SyncToAsyncSpawnBlocking, SyncToAsyncStorageAdapter,
-    };
-
-    pub(super) struct TokioSpawnBlocking;
-
-    impl SyncToAsyncSpawnBlocking for TokioSpawnBlocking {
-        async fn spawn_blocking<F, R>(&self, f: F) -> R
-        where
-            F: FnOnce() -> R + Send + 'static,
-            R: Send + 'static,
-        {
-            tokio::task::spawn_blocking(f).await.unwrap()
-        }
-    }
 
     #[cfg(all(feature = "zstd", feature = "crc32c"))]
     #[tokio::test]
@@ -546,11 +464,7 @@ mod r#async {
         let options = CodecOptions::default();
         for case in failed_write_cases() {
             let name = case.name;
-            let failing = Arc::new(FailingWritesStorage::new(Arc::new(MemoryStore::new())));
-            let store = Arc::new(SyncToAsyncStorageAdapter::new(
-                failing.clone(),
-                TokioSpawnBlocking,
-            ));
+            let store = Arc::new(TestStore::default());
             let key = StoreKey::new("c").unwrap();
             let existing_encoded = case
                 .codec
@@ -561,7 +475,9 @@ mod r#async {
                     &ComputeResources::default(),
                 )
                 .unwrap();
-            store.set(&key, existing_encoded).await.unwrap();
+            AsyncWritableStorageTraits::set(&store, &key, existing_encoded)
+                .await
+                .unwrap();
             let handle = Arc::new((store.clone(), key));
 
             let decode = async || {
@@ -587,12 +503,12 @@ mod r#async {
                 .await
                 .unwrap();
 
-            failing.fail_writes(true);
+            fail_writes(&store);
             let result = encoder
                 .partial_encode(&case.subset, &case.update, &options, &Resources::default())
                 .await;
             assert!(result.is_err(), "{name}");
-            failing.fail_writes(false);
+            store.stop_failing();
             assert_eq!(decode().await, case.existing, "{name}");
 
             // The encoder remains usable, e.g. a cached shard index still matches the stored shard

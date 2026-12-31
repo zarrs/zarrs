@@ -5,115 +5,34 @@
 //! Pointer equality is a sound proof of zero copy here: `Bytes::slice_ref` preserves the data
 //! pointer, and a fresh allocation cannot share an address with a buffer that is still alive.
 
-use std::collections::BTreeMap;
 use std::error::Error;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use zarrs::array::Resources;
 
 use bytes::Bytes;
 use zarrs::array::codec::BytesCodec;
-use zarrs::array::{Array, ArrayBuilder, ArrayBytes, CowBytes, data_type};
-use zarrs::storage::store::MemoryStore;
-use zarrs::storage::{
-    MaybeBytes, OffsetBytesIterator, StorageError, StoreKey, StoreKeys, StoreKeysPrefixes,
-    StorePrefix, SyncListableStorageTraits, SyncMaybePartialValues, SyncReadableStorageTraits,
-    SyncWritableStorageTraits,
-};
-use zarrs_storage::byte_range::ByteRangeIterator;
+use zarrs::array::{Array, ArrayBuilder, ArrayBytes, data_type};
+use zarrs::storage::{StoreKey, SyncReadableStorageTraits};
+
+mod common;
+use common::{Operation, TestStore};
 
 type TestResult = Result<(), Box<dyn Error>>;
 
-/// A store that records the address and length of every value passed to `set`.
-#[derive(Debug, Default)]
-struct PtrRecordingStore {
-    inner: MemoryStore,
-    ptrs: Mutex<BTreeMap<StoreKey, (usize, usize)>>,
-}
-
-impl PtrRecordingStore {
-    fn recorded(&self, key: &str) -> Option<(usize, usize)> {
-        let key = StoreKey::new(key).unwrap();
-        self.ptrs.lock().unwrap().get(&key).copied()
-    }
-}
-
-impl SyncWritableStorageTraits for PtrRecordingStore {
-    fn set(&self, key: &StoreKey, value: CowBytes<'_>) -> Result<(), StorageError> {
-        self.ptrs
-            .lock()
-            .unwrap()
-            .insert(key.clone(), (value.as_ptr() as usize, value.len()));
-        self.inner.set(key, value)
-    }
-
-    fn set_partial_many<'a>(
-        &'a self,
-        key: &StoreKey,
-        offset_values: OffsetBytesIterator<'a>,
-    ) -> Result<(), StorageError> {
-        self.inner.set_partial_many(key, offset_values)
-    }
-
-    fn erase(&self, key: &StoreKey) -> Result<(), StorageError> {
-        self.inner.erase(key)
-    }
-
-    fn erase_prefix(&self, prefix: &StorePrefix) -> Result<(), StorageError> {
-        self.inner.erase_prefix(prefix)
-    }
-
-    fn flush(&self) -> Result<(), StorageError> {
-        self.inner.flush()
-    }
-
-    fn supports_set_partial(&self) -> bool {
-        self.inner.supports_set_partial()
-    }
-}
-
-impl SyncReadableStorageTraits for PtrRecordingStore {
-    fn get(&self, key: &StoreKey) -> Result<MaybeBytes, StorageError> {
-        self.inner.get(key)
-    }
-
-    fn get_partial_many<'a>(
-        &'a self,
-        key: &StoreKey,
-        byte_ranges: ByteRangeIterator<'a>,
-    ) -> Result<SyncMaybePartialValues<'a>, StorageError> {
-        self.inner.get_partial_many(key, byte_ranges)
-    }
-
-    fn size_key(&self, key: &StoreKey) -> Result<Option<u64>, StorageError> {
-        self.inner.size_key(key)
-    }
-
-    fn supports_get_partial(&self) -> bool {
-        self.inner.supports_get_partial()
-    }
-}
-
-impl SyncListableStorageTraits for PtrRecordingStore {
-    fn list(&self) -> Result<StoreKeys, StorageError> {
-        self.inner.list()
-    }
-
-    fn list_prefix(&self, prefix: &StorePrefix) -> Result<StoreKeys, StorageError> {
-        self.inner.list_prefix(prefix)
-    }
-
-    fn list_dir(&self, prefix: &StorePrefix) -> Result<StoreKeysPrefixes, StorageError> {
-        self.inner.list_dir(prefix)
-    }
-
-    fn size_prefix(&self, prefix: &StorePrefix) -> Result<u64, StorageError> {
-        self.inner.size_prefix(prefix)
-    }
+/// The address and length of the value last written to `key`, from the operations recorded by `store`.
+fn take_written(store: &TestStore, key: &str) -> Option<(usize, usize)> {
+    let operations = store.take_operations().into_iter().rev();
+    operations
+        .filter(|(k, _)| k.as_str() == key)
+        .find_map(|(_, operation)| match operation {
+            Operation::Write { address, len } => Some((address, len)),
+            _ => None,
+        })
 }
 
 /// An array with a pass-through codec chain: fixed length data type, no bytes-to-bytes codecs.
-fn passthrough_array() -> (Array<PtrRecordingStore>, Arc<PtrRecordingStore>) {
-    let store = Arc::new(PtrRecordingStore::default());
+fn passthrough_array() -> (Array<TestStore>, Arc<TestStore>) {
+    let store = Arc::new(TestStore::default());
     let builder = ArrayBuilder::new(vec![4, 4], vec![2, 2], data_type::uint8(), 0u8);
     let array = builder.build(store.clone(), "/array").unwrap();
     (array, store)
@@ -134,7 +53,7 @@ fn zero_copy_write_from_borrowed_slice() -> TestResult {
     array.store_chunk(&[0, 0], data.as_slice(), &Resources::default())?;
 
     assert_eq!(
-        store.recorded("array/c/0/0"),
+        take_written(&store, "array/c/0/0"),
         Some((expected_ptr, expected_len)),
         "a borrowed slice should reach the store without a copy"
     );
@@ -185,7 +104,7 @@ fn zero_copy_passthrough_chain() -> TestResult {
 
     // `data` is still alive here, so an equal address cannot be a coincidental reallocation.
     assert_eq!(
-        store.recorded("array/c/0/0"),
+        take_written(&store, "array/c/0/0"),
         Some((expected_ptr, expected_len)),
         "pass-through chain should store the caller's buffer without a copy"
     );
@@ -200,7 +119,7 @@ fn zero_copy_passthrough_chain() -> TestResult {
 #[test]
 #[cfg(feature = "gzip")]
 fn compressed_chain_copies() -> TestResult {
-    let store = Arc::new(PtrRecordingStore::default());
+    let store = Arc::new(TestStore::default());
     let mut builder = ArrayBuilder::new(vec![4, 4], vec![2, 2], data_type::uint8(), 0u8);
     builder.bytes_to_bytes_codecs(vec![Arc::new(zarrs::array::codec::GzipCodec::new(5)?)]);
     let array = builder.build(store.clone(), "/array")?;
@@ -211,7 +130,7 @@ fn compressed_chain_copies() -> TestResult {
     array.store_chunk(&[0, 0], &data, &Resources::default())?;
 
     // A compressor must produce a new buffer; documents that the fast path does not apply.
-    let (recorded_ptr, _) = store.recorded("array/c/0/0").expect("chunk was written");
+    let (recorded_ptr, _) = take_written(&store, "array/c/0/0").expect("chunk was written");
     assert_ne!(
         recorded_ptr, data_ptr,
         "a compressed chain cannot store the caller's buffer"
@@ -234,7 +153,7 @@ fn zero_copy_owned_vec() -> TestResult {
     array.store_chunk(&[0, 0], data, &Resources::default())?;
 
     assert_eq!(
-        store.recorded("array/c/0/0"),
+        take_written(&store, "array/c/0/0"),
         Some((expected_ptr, expected_len)),
         "an owned Vec should be moved into the store, not copied"
     );
@@ -252,14 +171,14 @@ fn borrowed_slice_still_correct() -> TestResult {
 }
 
 /// An array whose `bytes` codec swaps byte order, so the data type must rewrite its input.
-fn byte_swapping_array() -> (Array<PtrRecordingStore>, Arc<PtrRecordingStore>) {
+fn byte_swapping_array() -> (Array<TestStore>, Arc<TestStore>) {
     // The endianness that is *not* native, so encode and decode always byte swap.
     let non_native = if cfg!(target_endian = "little") {
         BytesCodec::big()
     } else {
         BytesCodec::little()
     };
-    let store = Arc::new(PtrRecordingStore::default());
+    let store = Arc::new(TestStore::default());
     let mut builder = ArrayBuilder::new(vec![4], vec![2], data_type::uint16(), 0u16);
     builder.array_to_bytes_codec(Arc::new(non_native));
     let array = builder.build(store.clone(), "/array").unwrap();
@@ -360,62 +279,11 @@ fn retrieve_encoded_chunk_shares_the_stored_buffer() -> TestResult {
 
 #[cfg(feature = "async")]
 mod r#async {
-    use std::collections::BTreeMap;
-    use std::sync::{Arc, Mutex};
-
-    use bytes::Bytes;
-    use zarrs::array::{ArrayBuilder, CowBytes, Resources, data_type};
-    use zarrs::storage::store::MemoryStore;
-    use zarrs::storage::{
-        AsyncWritableStorageTraits, OffsetBytesIterator, StorageError, StoreKey, StorePrefix,
-    };
-
-    use super::TestResult;
-
-    #[derive(Debug, Default)]
-    struct AsyncPtrRecordingStore {
-        inner: MemoryStore,
-        ptrs: Mutex<BTreeMap<StoreKey, (usize, usize)>>,
-    }
-
-    #[maybe_send_sync::async_trait]
-    impl AsyncWritableStorageTraits for AsyncPtrRecordingStore {
-        async fn set(&self, key: &StoreKey, value: CowBytes<'_>) -> Result<(), StorageError> {
-            self.ptrs
-                .lock()
-                .unwrap()
-                .insert(key.clone(), (value.as_ptr() as usize, value.len()));
-            self.inner.set(key, value).await
-        }
-
-        async fn set_partial_many<'a>(
-            &'a self,
-            key: &StoreKey,
-            offset_values: OffsetBytesIterator<'a>,
-        ) -> Result<(), StorageError> {
-            self.inner.set_partial_many(key, offset_values).await
-        }
-
-        async fn erase(&self, key: &StoreKey) -> Result<(), StorageError> {
-            self.inner.erase(key).await
-        }
-
-        async fn erase_prefix(&self, prefix: &StorePrefix) -> Result<(), StorageError> {
-            self.inner.erase_prefix(prefix).await
-        }
-
-        async fn flush(&self) -> Result<(), StorageError> {
-            self.inner.flush().await
-        }
-
-        fn supports_set_partial(&self) -> bool {
-            self.inner.supports_set_partial()
-        }
-    }
+    use super::*;
 
     #[tokio::test]
     async fn async_zero_copy_passthrough_chain() -> TestResult {
-        let store = Arc::new(AsyncPtrRecordingStore::default());
+        let store = Arc::new(TestStore::default());
         let builder = ArrayBuilder::new(vec![4, 4], vec![2, 2], data_type::uint8(), 0u8);
         let array = builder.build(store.clone(), "/array")?;
 
@@ -426,9 +294,8 @@ mod r#async {
             .async_store_chunk(&[0, 0], &data, &Resources::default())
             .await?;
 
-        let key = StoreKey::new("array/c/0/0")?;
         assert_eq!(
-            store.ptrs.lock().unwrap().get(&key).copied(),
+            take_written(&store, "array/c/0/0"),
             Some((expected_ptr, expected_len)),
             "async pass-through chain should store the caller's buffer without a copy"
         );
@@ -437,7 +304,7 @@ mod r#async {
     }
     #[tokio::test]
     async fn async_zero_copy_write_from_borrowed_slice() -> TestResult {
-        let store = Arc::new(AsyncPtrRecordingStore::default());
+        let store = Arc::new(TestStore::default());
         let builder = ArrayBuilder::new(vec![4, 4], vec![2, 2], data_type::uint8(), 0u8);
         let array = builder.build(store.clone(), "/array")?;
 
@@ -448,9 +315,8 @@ mod r#async {
             .async_store_chunk(&[0, 0], data.as_slice(), &Resources::default())
             .await?;
 
-        let key = StoreKey::new("array/c/0/0")?;
         assert_eq!(
-            store.ptrs.lock().unwrap().get(&key).copied(),
+            take_written(&store, "array/c/0/0"),
             Some((expected_ptr, expected_len)),
             "async pass-through chain should store a borrowed slice without a copy"
         );

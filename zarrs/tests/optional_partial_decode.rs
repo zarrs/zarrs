@@ -1,171 +1,27 @@
 #![allow(missing_docs)]
 
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 #[cfg(feature = "zstd")]
 use zarrs::array::codec::ZstdCodec;
 use zarrs::array::codec::array_to_bytes::optional::OptionalCodec;
 use zarrs::array::codec::{BytesCodec, CodecChain, PackBitsCodec, ShardingCodecBuilder};
 use zarrs::array::{ArrayBuilder, ArraySubset, CodecOptions, FillValue, Resources, data_type};
-use zarrs::storage::byte_range::{ByteRange, ByteRangeIterator};
-use zarrs::storage::store::MemoryStore;
-#[cfg(feature = "async")]
-use zarrs::storage::{
-    AsyncMaybePartialValues, AsyncReadableStorageTraits, AsyncWritableStorageTraits,
-};
-use zarrs::storage::{
-    CowBytes, OffsetBytesIterator, PartialValues, StorageError, StoreKey, StorePrefix,
-    SyncMaybePartialValues, SyncReadableStorageTraits, SyncWritableStorageTraits,
-};
+use zarrs::storage::byte_range::ByteRange;
+use zarrs::storage::{SyncReadableStorageTraits, SyncWritableStorageTraits};
 
-/// Records partial reads, whose values it returns without the size of the chunk.
-struct RecordingStore {
-    inner: Arc<MemoryStore>,
-    reads: Mutex<Vec<Vec<ByteRange>>>,
-    size_queries: AtomicUsize,
-}
+mod common;
+use common::{Operation, TestStore};
 
-impl RecordingStore {
-    fn new() -> Self {
-        Self {
-            inner: Arc::new(MemoryStore::new()),
-            reads: Mutex::new(Vec::new()),
-            size_queries: AtomicUsize::new(0),
-        }
-    }
-
-    fn clear_reads(&self) {
-        self.reads.lock().unwrap().clear();
-        self.size_queries.store(0, Ordering::Relaxed);
-    }
-
-    /// Take the recorded reads, which must not have requested the size of the chunk.
-    fn take_reads(&self) -> Vec<Vec<ByteRange>> {
-        assert_eq!(self.size_queries.load(Ordering::Relaxed), 0);
-        std::mem::take(&mut *self.reads.lock().unwrap())
-    }
-
-    fn record_ranges(&self, ranges: &[ByteRange]) {
-        self.reads.lock().unwrap().push(ranges.to_vec());
-    }
-}
-
-impl SyncReadableStorageTraits for RecordingStore {
-    fn get_partial_many<'a>(
-        &'a self,
-        key: &StoreKey,
-        byte_ranges: ByteRangeIterator<'a>,
-    ) -> Result<SyncMaybePartialValues<'a>, StorageError> {
-        let ranges: Vec<ByteRange> = byte_ranges.collect();
-        self.record_ranges(&ranges);
-        let partial = SyncReadableStorageTraits::get_partial_many(
-            self.inner.as_ref(),
-            key,
-            Box::new(ranges.into_iter()),
-        )?;
-        Ok(partial.map(|partial| PartialValues::new(partial.values)))
-    }
-
-    fn size_key(&self, key: &StoreKey) -> Result<Option<u64>, StorageError> {
-        self.size_queries.fetch_add(1, Ordering::Relaxed);
-        SyncReadableStorageTraits::size_key(self.inner.as_ref(), key)
-    }
-
-    fn supports_get_partial(&self) -> bool {
-        true
-    }
-}
-
-impl SyncWritableStorageTraits for RecordingStore {
-    fn set(&self, key: &StoreKey, value: CowBytes<'_>) -> Result<(), StorageError> {
-        SyncWritableStorageTraits::set(self.inner.as_ref(), key, value)
-    }
-
-    fn set_partial_many<'a>(
-        &'a self,
-        key: &StoreKey,
-        offset_values: OffsetBytesIterator<'a>,
-    ) -> Result<(), StorageError> {
-        SyncWritableStorageTraits::set_partial_many(self.inner.as_ref(), key, offset_values)
-    }
-
-    fn erase(&self, key: &StoreKey) -> Result<(), StorageError> {
-        SyncWritableStorageTraits::erase(self.inner.as_ref(), key)
-    }
-
-    fn erase_prefix(&self, prefix: &StorePrefix) -> Result<(), StorageError> {
-        SyncWritableStorageTraits::erase_prefix(self.inner.as_ref(), prefix)
-    }
-
-    fn flush(&self) -> Result<(), StorageError> {
-        SyncWritableStorageTraits::flush(self.inner.as_ref())
-    }
-
-    fn supports_set_partial(&self) -> bool {
-        SyncWritableStorageTraits::supports_set_partial(self.inner.as_ref())
-    }
-}
-
-#[cfg(feature = "async")]
-#[maybe_send_sync::async_trait]
-impl AsyncReadableStorageTraits for RecordingStore {
-    async fn get_partial_many<'a>(
-        &'a self,
-        key: &StoreKey,
-        byte_ranges: ByteRangeIterator<'a>,
-    ) -> Result<AsyncMaybePartialValues<'a>, StorageError> {
-        let ranges: Vec<ByteRange> = byte_ranges.collect();
-        self.record_ranges(&ranges);
-        let partial = AsyncReadableStorageTraits::get_partial_many(
-            self.inner.as_ref(),
-            key,
-            Box::new(ranges.into_iter()),
-        )
-        .await?;
-        Ok(partial.map(|partial| PartialValues::new(partial.values)))
-    }
-
-    async fn size_key(&self, key: &StoreKey) -> Result<Option<u64>, StorageError> {
-        self.size_queries.fetch_add(1, Ordering::Relaxed);
-        AsyncReadableStorageTraits::size_key(self.inner.as_ref(), key).await
-    }
-
-    fn supports_get_partial(&self) -> bool {
-        true
-    }
-}
-
-#[cfg(feature = "async")]
-#[maybe_send_sync::async_trait]
-impl AsyncWritableStorageTraits for RecordingStore {
-    async fn set(&self, key: &StoreKey, value: CowBytes<'_>) -> Result<(), StorageError> {
-        AsyncWritableStorageTraits::set(self.inner.as_ref(), key, value).await
-    }
-
-    async fn set_partial_many<'a>(
-        &'a self,
-        key: &StoreKey,
-        offset_values: OffsetBytesIterator<'a>,
-    ) -> Result<(), StorageError> {
-        AsyncWritableStorageTraits::set_partial_many(self.inner.as_ref(), key, offset_values).await
-    }
-
-    async fn erase(&self, key: &StoreKey) -> Result<(), StorageError> {
-        AsyncWritableStorageTraits::erase(self.inner.as_ref(), key).await
-    }
-
-    async fn erase_prefix(&self, prefix: &StorePrefix) -> Result<(), StorageError> {
-        AsyncWritableStorageTraits::erase_prefix(self.inner.as_ref(), prefix).await
-    }
-
-    async fn flush(&self) -> Result<(), StorageError> {
-        AsyncWritableStorageTraits::flush(self.inner.as_ref()).await
-    }
-
-    fn supports_set_partial(&self) -> bool {
-        AsyncWritableStorageTraits::supports_set_partial(self.inner.as_ref())
-    }
+/// Take the operations recorded by `store`, which must all be reads.
+fn take_reads(store: &TestStore) -> Vec<Vec<ByteRange>> {
+    let operations = store.take_operations().into_iter();
+    operations
+        .map(|(_, operation)| match operation {
+            Operation::Read(byte_ranges) => byte_ranges,
+            operation => panic!("unexpected {operation:?}"),
+        })
+        .collect()
 }
 
 fn total_range_bytes(reads: &[Vec<ByteRange>], total_len: u64) -> u64 {
@@ -191,7 +47,7 @@ fn max_range_end(reads: &[Vec<ByteRange>], total_len: u64) -> u64 {
 #[test]
 #[ignore = "partial decoding with `optional` is not yet supported"] // FIXME
 fn all_null_subset_skips_data_io_and_sparse_subset_reads_only_needed_bytes() {
-    let store = Arc::new(RecordingStore::new());
+    let store = Arc::new(TestStore::without_size());
     let mask_codecs = Arc::new(CodecChain::new(
         vec![],
         Arc::new(PackBitsCodec::default()),
@@ -225,7 +81,7 @@ fn all_null_subset_skips_data_io_and_sparse_subset_reads_only_needed_bytes() {
     array.store_chunk(&[0, 0], &data, &resources).unwrap();
 
     let key = array.chunk_key(&[0, 0]).unwrap();
-    let stored = SyncReadableStorageTraits::get(store.inner.as_ref(), &key)
+    let stored = SyncReadableStorageTraits::get(store.inner(), &key)
         .unwrap()
         .unwrap();
     let total_len = stored.len() as u64;
@@ -233,13 +89,13 @@ fn all_null_subset_skips_data_io_and_sparse_subset_reads_only_needed_bytes() {
     let data_offset = 16 + mask_len;
 
     // 1. All-null subset: single request reading only [0..16 + mask_len], zero data I/O.
-    store.clear_reads();
+    store.reset();
     let null_subset = ArraySubset::new_with_ranges(&[0..8, 0..16]);
     let decoded_null: Vec<Option<u32>> = array
         .retrieve_array_subset(&null_subset, &resources)
         .unwrap();
     assert_eq!(decoded_null, vec![None; 128]);
-    let reads = store.take_reads();
+    let reads = take_reads(&store);
     assert_eq!(reads.len(), 1, "expected 1 header+mask read, got {reads:?}");
     assert!(
         max_range_end(&reads, total_len) <= data_offset,
@@ -247,7 +103,7 @@ fn all_null_subset_skips_data_io_and_sparse_subset_reads_only_needed_bytes() {
     );
 
     // 2. Partial valid subset: reads header+mask plus ONLY the sparse bytes for the requested rows.
-    store.clear_reads();
+    store.reset();
     let sparse_subset = ArraySubset::new_with_ranges(&[12..14, 4..8]);
     let decoded_sparse: Vec<Option<u32>> = array
         .retrieve_array_subset(&sparse_subset, &resources)
@@ -259,7 +115,7 @@ fn all_null_subset_skips_data_io_and_sparse_subset_reads_only_needed_bytes() {
         }
     }
     assert_eq!(decoded_sparse, expected_sparse);
-    let reads = store.take_reads();
+    let reads = take_reads(&store);
     assert_eq!(
         reads.len(),
         2,
@@ -293,7 +149,7 @@ fn all_null_subset_skips_data_io_and_sparse_subset_reads_only_needed_bytes() {
 #[test]
 #[ignore = "partial decoding with `optional` is not yet supported"] // FIXME
 fn compressed_mask_reads_header_then_mask_and_skips_data_when_null() {
-    let store = Arc::new(RecordingStore::new());
+    let store = Arc::new(TestStore::without_size());
     let mask_codecs = Arc::new(CodecChain::new(
         vec![],
         Arc::new(PackBitsCodec::default()),
@@ -322,7 +178,7 @@ fn compressed_mask_reads_header_then_mask_and_skips_data_when_null() {
     array.store_chunk(&[0, 0], &data, &resources).unwrap();
 
     let key = array.chunk_key(&[0, 0]).unwrap();
-    let stored = SyncReadableStorageTraits::get(store.inner.as_ref(), &key)
+    let stored = SyncReadableStorageTraits::get(store.inner(), &key)
         .unwrap()
         .unwrap();
     let total_len = stored.len() as u64;
@@ -330,25 +186,25 @@ fn compressed_mask_reads_header_then_mask_and_skips_data_when_null() {
     let data_offset = 16 + mask_len;
 
     // All-null subset: 2 reads (16B header + mask_len), zero data I/O.
-    store.clear_reads();
+    store.reset();
     let null_subset = ArraySubset::new_with_ranges(&[0..8, 0..16]);
     let decoded: Vec<Option<u32>> = array
         .retrieve_array_subset(&null_subset, &resources)
         .unwrap();
     assert_eq!(decoded, vec![None; 128]);
-    let reads = store.take_reads();
+    let reads = take_reads(&store);
     assert_eq!(reads.len(), 2, "expected header + mask reads: {reads:?}");
     assert!(max_range_end(&reads, total_len) <= data_offset);
 
     // Valid subset: 3 reads (16B header + mask_len + sparse range).
-    store.clear_reads();
+    store.reset();
     let valid_subset = ArraySubset::new_with_ranges(&[10..11, 2..6]);
     let decoded: Vec<Option<u32>> = array
         .retrieve_array_subset(&valid_subset, &resources)
         .unwrap();
     let expected: Vec<Option<u32>> = (2..6).map(|c| data[10 * 16 + c]).collect();
     assert_eq!(decoded, expected);
-    let reads = store.take_reads();
+    let reads = take_reads(&store);
     assert_eq!(
         reads.len(),
         3,
@@ -360,7 +216,7 @@ fn compressed_mask_reads_header_then_mask_and_skips_data_when_null() {
 #[test]
 #[ignore = "partial decoding with `optional` is not yet supported"] // FIXME
 fn prepared_partial_decoder_caches_mask_and_skips_data_io_on_null_queries() {
-    let store = Arc::new(RecordingStore::new());
+    let store = Arc::new(TestStore::without_size());
     let mask_codecs = Arc::new(CodecChain::new(
         vec![],
         Arc::new(PackBitsCodec::default()),
@@ -391,7 +247,7 @@ fn prepared_partial_decoder_caches_mask_and_skips_data_io_on_null_queries() {
     array.store_chunk(&[0, 0], &data, &resources).unwrap();
 
     let key = array.chunk_key(&[0, 0]).unwrap();
-    let stored = SyncReadableStorageTraits::get(store.inner.as_ref(), &key)
+    let stored = SyncReadableStorageTraits::get(store.inner(), &key)
         .unwrap()
         .unwrap();
     let total_len = stored.len() as u64;
@@ -399,12 +255,12 @@ fn prepared_partial_decoder_caches_mask_and_skips_data_io_on_null_queries() {
     let data_offset = 16 + mask_len;
 
     // Opening the partial decoder reads ONLY header + mask once (0 data bytes).
-    store.clear_reads();
+    store.reset();
     let decoder = array.partial_decoder(&[0, 0], &resources).unwrap();
     assert!(decoder.exists().unwrap());
     // 256-byte mask + 4 cached 64-byte block prefix u64 entries.
     assert_eq!(decoder.size_held(), 256 + (256 / 64) * size_of::<u64>());
-    let prep_reads = store.take_reads();
+    let prep_reads = take_reads(&store);
     assert_eq!(prep_reads.len(), 1);
     assert!(max_range_end(&prep_reads, total_len) <= data_offset);
 
@@ -418,7 +274,7 @@ fn prepared_partial_decoder_caches_mask_and_skips_data_io_on_null_queries() {
         .unwrap();
     let null_opt = null_bytes.into_optional().unwrap();
     assert!(null_opt.mask().iter().all(|&m| m == 0));
-    assert!(store.take_reads().is_empty());
+    assert!(take_reads(&store).is_empty());
 
     // Valid query reads ONLY the 4 requested u32 values (16 bytes) without re-reading header/mask!
     let valid_bytes = decoder
@@ -428,7 +284,7 @@ fn prepared_partial_decoder_caches_mask_and_skips_data_io_on_null_queries() {
             &resources,
         )
         .unwrap();
-    let reads = store.take_reads();
+    let reads = take_reads(&store);
     assert_eq!(reads.len(), 1);
     assert_eq!(total_range_bytes(&reads, total_len), 16);
     let (inner_data, inner_mask) = valid_bytes.into_optional().unwrap().into_parts();
@@ -443,7 +299,7 @@ fn prepared_partial_decoder_caches_mask_and_skips_data_io_on_null_queries() {
 #[test]
 #[ignore = "partial decoding with `optional` is not yet supported"] // FIXME
 fn prepared_partial_decoder_retains_compressed_data() {
-    let store = Arc::new(RecordingStore::new());
+    let store = Arc::new(TestStore::without_size());
     let codecs = |bytes_to_bytes| {
         Arc::new(CodecChain::new(
             vec![],
@@ -480,7 +336,7 @@ fn prepared_partial_decoder_retains_compressed_data() {
     let decoder = array.partial_decoder(&[0], &resources).unwrap();
     // The mask and the 10 present elements
     assert_eq!(decoder.size_held(), 16 + 10 * size_of::<u32>());
-    store.clear_reads();
+    store.reset();
     for start in 0..12 {
         let decoded = decoder
             .partial_decode(
@@ -497,12 +353,12 @@ fn prepared_partial_decoder_retains_compressed_data() {
             .collect();
         assert_eq!(decoded, expected);
     }
-    assert!(store.take_reads().is_empty());
+    assert!(take_reads(&store).is_empty());
 
     // The data of a null chunk is not read
     let decoder = array.partial_decoder(&[1], &resources).unwrap();
     assert_eq!(decoder.size_held(), 16);
-    assert_eq!(store.take_reads().len(), 1);
+    assert_eq!(take_reads(&store).len(), 1);
 }
 
 #[test]
@@ -510,7 +366,7 @@ fn nested_optional_and_sharded_optional_partial_decode() {
     let resources = Resources::default();
 
     // 1. Nested optional<optional<u32>>: outer null, inner null, and present values.
-    let store = Arc::new(RecordingStore::new());
+    let store = Arc::new(TestStore::without_size());
     let array = ArrayBuilder::new(
         vec![8, 8],
         vec![8, 8],
@@ -541,7 +397,7 @@ fn nested_optional_and_sharded_optional_partial_decode() {
     assert_eq!(decoded, expected);
 
     // 2. Sharded optional<u32>: partial read straddling subchunks.
-    let shard_store = Arc::new(RecordingStore::new());
+    let shard_store = Arc::new(TestStore::without_size());
     let opt_dt = data_type::uint32().to_optional();
     let sharding = ShardingCodecBuilder::new(
         vec![
@@ -580,7 +436,7 @@ fn nested_optional_and_sharded_optional_partial_decode() {
 #[tokio::test]
 #[ignore = "partial decoding with `optional` is not yet supported"] // FIXME
 async fn async_optional_partial_decode_skips_data_io_on_null_subset() {
-    let store = Arc::new(RecordingStore::new());
+    let store = Arc::new(TestStore::without_size());
     let mask_codecs = Arc::new(CodecChain::new(
         vec![],
         Arc::new(PackBitsCodec::default()),
@@ -614,38 +470,38 @@ async fn async_optional_partial_decode_skips_data_io_on_null_subset() {
         .unwrap();
 
     let key = array.chunk_key(&[0, 0]).unwrap();
-    let stored = SyncReadableStorageTraits::get(store.inner.as_ref(), &key)
+    let stored = SyncReadableStorageTraits::get(store.inner(), &key)
         .unwrap()
         .unwrap();
     let total_len = stored.len() as u64;
     let mask_len = u64::from_le_bytes(stored[0..8].try_into().unwrap());
     let data_offset = 16 + mask_len;
 
-    store.clear_reads();
+    store.reset();
     let decoded_null: Vec<Option<u32>> = array
         .async_retrieve_array_subset(&ArraySubset::new_with_ranges(&[0..8, 0..16]), &resources)
         .await
         .unwrap();
     assert_eq!(decoded_null, vec![None; 128]);
-    let reads = store.take_reads();
+    let reads = take_reads(&store);
     assert_eq!(reads.len(), 1);
     assert!(max_range_end(&reads, total_len) <= data_offset);
 
-    store.clear_reads();
+    store.reset();
     let decoded_valid: Vec<Option<u32>> = array
         .async_retrieve_array_subset(&ArraySubset::new_with_ranges(&[10..11, 4..8]), &resources)
         .await
         .unwrap();
     let expected: Vec<Option<u32>> = (4..8).map(|c| data[10 * 16 + c]).collect();
     assert_eq!(decoded_valid, expected);
-    let reads = store.take_reads();
+    let reads = take_reads(&store);
     assert_eq!(reads.len(), 2);
     assert_eq!(total_range_bytes(&reads, total_len), data_offset + 16);
 }
 
 #[test]
 fn corrupt_optional_header_is_rejected_on_partial_decode() {
-    let store = Arc::new(RecordingStore::new());
+    let store = Arc::new(TestStore::without_size());
     let mask_codecs = Arc::new(CodecChain::new(
         vec![],
         Arc::new(PackBitsCodec::default()),
@@ -672,12 +528,12 @@ fn corrupt_optional_header_is_rejected_on_partial_decode() {
 
     // Corrupt `data_len` in the header so 16 + mask_len + data_len != total_len.
     let key = array.chunk_key(&[0, 0]).unwrap();
-    let mut raw = SyncReadableStorageTraits::get(store.inner.as_ref(), &key)
+    let mut raw = SyncReadableStorageTraits::get(store.inner(), &key)
         .unwrap()
         .unwrap()
         .to_vec();
     raw[8..16].copy_from_slice(&999_999u64.to_le_bytes());
-    SyncWritableStorageTraits::set(store.inner.as_ref(), &key, raw.into()).unwrap();
+    SyncWritableStorageTraits::set(store.inner(), &key, raw.into()).unwrap();
 
     let err = array.retrieve_array_subset::<Vec<Option<u32>>>(
         &ArraySubset::new_with_ranges(&[0..2, 0..2]),
