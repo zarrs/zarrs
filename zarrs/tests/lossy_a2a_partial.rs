@@ -81,6 +81,33 @@ fn fixedscaleoffset_missing_chunk_partial_decode_returns_outer_fill_value() {
     );
 }
 
+#[cfg(feature = "pcodec")]
+#[test]
+fn fixedscaleoffset_distinguishes_missing_and_stored_fill_with_cached_decoder() {
+    use zarrs::array::codec::PcodecCodec;
+
+    let resources = Resources::default();
+    let array = ArrayBuilder::new(vec![8], vec![4], data_type::float32(), 0.5f32)
+        .array_to_array_codecs(vec![fixed_scale_offset_f32_to_i32()])
+        .array_to_bytes_codec(Arc::new(
+            PcodecCodec::new_with_configuration(&Default::default()).unwrap(),
+        ))
+        .build(Arc::new(MemoryStore::new()), "/array")
+        .unwrap()
+        .with_codec_options(CodecOptions::default().with_store_empty_chunks(true));
+    array
+        .store_chunk(&[1], vec![0.5f32; 4], &resources)
+        .unwrap();
+
+    // Only the stored fill has been rounded to an integer by fixedscaleoffset.
+    for (index, expected) in [(0, 0.5f32), (1, 0.0)] {
+        let values: Vec<f32> = array
+            .retrieve_partial_chunk(&[index], &ArraySubset::new_with_ranges(&[1..3]), &resources)
+            .unwrap();
+        assert_eq!(values, [expected; 2]);
+    }
+}
+
 #[test]
 fn fixedscaleoffset_partial_encode_non_fill_encoding_to_encoded_fill_not_erased() {
     let resources = Resources::default();
