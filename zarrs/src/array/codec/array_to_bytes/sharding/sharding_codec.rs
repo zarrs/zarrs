@@ -872,7 +872,7 @@ impl ShardingCodecBound {
         })
     }
 
-    /// Encode a single subchunk, returning `Ok(None)` if it is composed entirely of the fill value.
+    /// Encode a single subchunk, returning `Ok(None)` for a fill-only subchunk when empty chunks are omitted.
     pub(super) fn encode_subchunk_bytes<'a>(
         &self,
         bytes: ArrayBytes<'a>,
@@ -880,7 +880,7 @@ impl ShardingCodecBound {
         options: &CodecOptions,
         resources: &ComputeResources,
     ) -> Result<Option<CowBytes<'a>>, CodecError> {
-        if bytes.is_fill_value(&self.fill_value) {
+        if !options.store_empty_chunks() && bytes.is_fill_value(&self.fill_value) {
             return Ok(None);
         }
         self.inner_codecs

@@ -351,6 +351,32 @@ async fn sharding_partial_decoder_retrieve_subchunk_encoded_missing() -> TestRes
 
 #[tokio::test]
 #[cfg_attr(miri, ignore)]
+async fn store_empty_subchunks() -> TestResult {
+    let res = Resources::default();
+    for store_empty in [false, true] {
+        let array = fixed_fixture().with_codec_options(
+            CodecOptions::default()
+                .with_experimental_partial_encoding(true)
+                .with_store_empty_chunks(store_empty),
+        );
+        array
+            .async_store_chunk(&[0, 0], &[1u8, 1, 0, 0, 0, 0, 0, 0, 0], &res)
+            .await?;
+        let decoder = sharding_partial_decoder(&array).await?;
+        assert_eq!(decoder.subchunk_byte_range(&[0, 2])?.is_some(), store_empty);
+
+        array
+            .async_store_array_subset(&[0..1, 1..2], &[0u8], &res)
+            .await?;
+        let decoder = sharding_partial_decoder(&array).await?;
+        assert_eq!(decoder.subchunk_byte_range(&[0, 1])?.is_some(), store_empty);
+        assert!(decoder.subchunk_byte_range(&[0, 0])?.is_some());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[cfg_attr(miri, ignore)]
 async fn partial_encode_variable_fill_value() -> TestResult {
     for partial_encoding in [true, false] {
         for store_empty_chunks in [false, true] {
@@ -380,9 +406,10 @@ async fn partial_encode_variable_fill_value() -> TestResult {
             array
                 .async_store_partial_chunk(&[1], &subset, &["ab", "ab"], &Resources::default())
                 .await?;
-            if !store_empty_chunks {
-                assert!(array.async_retrieve_encoded_chunk(&[1]).await?.is_none());
-            }
+            assert_eq!(
+                array.async_retrieve_encoded_chunk(&[1]).await?.is_some(),
+                store_empty_chunks
+            );
             assert_eq!(
                 array
                     .async_retrieve_chunk::<Vec<String>>(&[1], &Resources::default())

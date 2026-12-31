@@ -376,6 +376,27 @@ fn sharding_partial_decoder_retrieve_subchunk_encoded_missing() -> TestResult {
 }
 
 #[test]
+fn store_empty_subchunks() -> TestResult {
+    let res = Resources::default();
+    for store_empty in [false, true] {
+        let array = fixture().0.with_codec_options(
+            CodecOptions::default()
+                .with_experimental_partial_encoding(true)
+                .with_store_empty_chunks(store_empty),
+        );
+        array.store_chunk(&[0, 0], &[1u8, 1, 0, 0, 0, 0, 0, 0, 0], &res)?;
+        let decoder = sharding_partial_decoder(&array)?;
+        assert_eq!(decoder.subchunk_byte_range(&[0, 2])?.is_some(), store_empty);
+
+        array.store_array_subset(&[0..1, 1..2], &[0u8], &res)?;
+        let decoder = sharding_partial_decoder(&array)?;
+        assert_eq!(decoder.subchunk_byte_range(&[0, 1])?.is_some(), store_empty);
+        assert!(decoder.subchunk_byte_range(&[0, 0])?.is_some());
+    }
+    Ok(())
+}
+
+#[test]
 fn partial_encode_variable_fill_value() -> TestResult {
     for partial_encoding in [true, false] {
         for store_empty_chunks in [false, true] {
@@ -399,9 +420,10 @@ fn partial_encode_variable_fill_value() -> TestResult {
             // Actual fill strings still read back correctly and leave missing shards
             // missing when empty chunks are disabled.
             array.store_partial_chunk(&[1], &subset, &["ab", "ab"], &Resources::default())?;
-            if !store_empty_chunks {
-                assert!(array.retrieve_encoded_chunk(&[1])?.is_none());
-            }
+            assert_eq!(
+                array.retrieve_encoded_chunk(&[1])?.is_some(),
+                store_empty_chunks
+            );
             assert_eq!(
                 array.retrieve_chunk::<Vec<String>>(&[1], &Resources::default())?,
                 ["ab"; 4]
