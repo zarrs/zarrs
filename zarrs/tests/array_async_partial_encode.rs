@@ -9,22 +9,8 @@ use zarrs::array::codec::ReshapeDim;
 use zarrs::array::{ArrayBuilder, ArraySubset, ChunkShapeTraits, data_type};
 use zarrs::storage::AsyncReadableStorageTraits;
 use zarrs::storage::storage_adapter::performance_metrics::PerformanceMetricsStorageAdapter;
-use zarrs::storage::storage_adapter::sync_to_async::{
-    SyncToAsyncSpawnBlocking, SyncToAsyncStorageAdapter,
-};
 use zarrs::storage::store::MemoryStore;
 use zarrs_codec::{BytesToBytesCodecTraits, CodecOptions, UnboundArrayToArrayCodecTraits};
-struct TokioSpawnBlocking;
-
-impl SyncToAsyncSpawnBlocking for TokioSpawnBlocking {
-    async fn spawn_blocking<F, R>(&self, f: F) -> R
-    where
-        F: FnOnce() -> R + Send + 'static,
-        R: Send + 'static,
-    {
-        tokio::task::spawn_blocking(f).await.unwrap()
-    }
-}
 
 /// Test async partial encoding for array-to-array codecs in isolation
 async fn test_array_to_array_codec_async_partial_encoding<
@@ -36,10 +22,7 @@ async fn test_array_to_array_codec_async_partial_encoding<
 ) -> Result<(), Box<dyn std::error::Error>> {
     let opt = CodecOptions::default().with_experimental_partial_encoding(true);
 
-    let store = Arc::new(SyncToAsyncStorageAdapter::new(
-        Arc::new(MemoryStore::new()),
-        TokioSpawnBlocking,
-    ));
+    let store = Arc::new(MemoryStore::new());
     let store_perf = Arc::new(PerformanceMetricsStorageAdapter::new(store.clone()));
 
     let array_path = "/test_array";
@@ -179,10 +162,7 @@ async fn test_bytes_to_bytes_codec_async_partial_encoding<
 ) -> Result<(), Box<dyn std::error::Error>> {
     let opt = CodecOptions::default().with_experimental_partial_encoding(true);
 
-    let store = Arc::new(SyncToAsyncStorageAdapter::new(
-        Arc::new(MemoryStore::new()),
-        TokioSpawnBlocking,
-    ));
+    let store = Arc::new(MemoryStore::new());
     let store_perf = Arc::new(PerformanceMetricsStorageAdapter::new(store.clone()));
 
     let array_path = "/test_array";
@@ -585,10 +565,7 @@ async fn test_gdeflate_async_partial_encoding() {
 async fn test_codec_chain_async_partial_encoding() {
     let opt = CodecOptions::default().with_experimental_partial_encoding(true);
 
-    let store = Arc::new(SyncToAsyncStorageAdapter::new(
-        Arc::new(MemoryStore::new()),
-        TokioSpawnBlocking,
-    ));
+    let store = Arc::new(MemoryStore::new());
     let store_perf = Arc::new(PerformanceMetricsStorageAdapter::new(store.clone()));
 
     let array_path = "/test_chain";

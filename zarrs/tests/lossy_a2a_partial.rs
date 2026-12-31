@@ -299,28 +299,6 @@ fn bitround_missing_chunk_partial_decode_and_partial_encode() {
 #[cfg(feature = "async")]
 mod r#async {
     use super::*;
-    use zarrs::storage::storage_adapter::sync_to_async::{
-        SyncToAsyncSpawnBlocking, SyncToAsyncStorageAdapter,
-    };
-
-    struct TokioSpawnBlocking;
-
-    impl SyncToAsyncSpawnBlocking for TokioSpawnBlocking {
-        async fn spawn_blocking<F, R>(&self, f: F) -> R
-        where
-            F: FnOnce() -> R + Send + 'static,
-            R: Send + 'static,
-        {
-            tokio::task::spawn_blocking(f).await.unwrap()
-        }
-    }
-
-    fn async_memory_store() -> Arc<SyncToAsyncStorageAdapter<MemoryStore, TokioSpawnBlocking>> {
-        Arc::new(SyncToAsyncStorageAdapter::new(
-            Arc::new(MemoryStore::new()),
-            TokioSpawnBlocking,
-        ))
-    }
 
     #[tokio::test]
     async fn async_fixedscaleoffset_missing_decode_and_partial_encode() {
@@ -329,7 +307,7 @@ mod r#async {
         let array = ArrayBuilder::new(vec![4], vec![4], data_type::float32(), 0.5f32)
             .array_to_array_codecs(vec![fixed_scale_offset_f32_to_i32()])
             .bytes_to_bytes_codecs(vec![])
-            .build(async_memory_store(), "/array")
+            .build(Arc::new(MemoryStore::new()), "/array")
             .unwrap()
             .with_codec_options(options);
 
@@ -381,7 +359,7 @@ mod r#async {
         let array = ArrayBuilder::new(vec![2], vec![2], data_type::float32(), 1.1f32)
             .array_to_array_codecs(vec![Arc::new(BitroundCodec::new(0))])
             .bytes_to_bytes_codecs(vec![])
-            .build(async_memory_store(), "/array")
+            .build(Arc::new(MemoryStore::new()), "/array")
             .unwrap()
             .with_codec_options(options);
 

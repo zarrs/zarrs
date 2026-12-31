@@ -133,21 +133,6 @@ fn whole_chunk_partial_encode() {
 mod r#async {
     use super::*;
     use zarrs::storage::AsyncWritableStorageTraits;
-    use zarrs::storage::storage_adapter::sync_to_async::{
-        SyncToAsyncSpawnBlocking, SyncToAsyncStorageAdapter,
-    };
-
-    struct TokioSpawnBlocking;
-
-    impl SyncToAsyncSpawnBlocking for TokioSpawnBlocking {
-        async fn spawn_blocking<F, R>(&self, f: F) -> R
-        where
-            F: FnOnce() -> R + Send + 'static,
-            R: Send + 'static,
-        {
-            tokio::task::spawn_blocking(f).await.unwrap()
-        }
-    }
 
     #[tokio::test]
     async fn async_whole_chunk_partial_encode() {
@@ -155,12 +140,11 @@ mod r#async {
         let whole = ArraySubset::new_with_ranges(&[0..4]);
         for case in cases() {
             let name = case.name;
-            let store = Arc::new(SyncToAsyncStorageAdapter::new(
-                Arc::new(MemoryStore::new()),
-                TokioSpawnBlocking,
-            ));
+            let store = Arc::new(MemoryStore::new());
             let key = StoreKey::new("c").unwrap();
-            store.set(&key, UNDECODABLE.to_vec().into()).await.unwrap();
+            AsyncWritableStorageTraits::set(&store, &key, UNDECODABLE.to_vec().into())
+                .await
+                .unwrap();
             let handle = Arc::new((store.clone(), key.clone()));
 
             // The existing chunk is replaced without being decoded

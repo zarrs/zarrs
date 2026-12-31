@@ -154,21 +154,6 @@ fn partial_subset_encode_missing_fill_value() {
 mod r#async {
     use super::*;
     use zarrs::storage::AsyncReadableStorageTraits;
-    use zarrs::storage::storage_adapter::sync_to_async::{
-        SyncToAsyncSpawnBlocking, SyncToAsyncStorageAdapter,
-    };
-
-    struct TokioSpawnBlocking;
-
-    impl SyncToAsyncSpawnBlocking for TokioSpawnBlocking {
-        async fn spawn_blocking<F, R>(&self, f: F) -> R
-        where
-            F: FnOnce() -> R + Send + 'static,
-            R: Send + 'static,
-        {
-            tokio::task::spawn_blocking(f).await.unwrap()
-        }
-    }
 
     #[tokio::test]
     async fn whole_chunk_async_partial_encode_empty() {
@@ -177,10 +162,7 @@ mod r#async {
             let name = case.name;
             for store_empty_chunks in [false, true] {
                 let options = CodecOptions::default().with_store_empty_chunks(store_empty_chunks);
-                let store = Arc::new(SyncToAsyncStorageAdapter::new(
-                    Arc::new(MemoryStore::new()),
-                    TokioSpawnBlocking,
-                ));
+                let store = Arc::new(MemoryStore::new());
                 let key = StoreKey::new("c").unwrap();
                 let handle = Arc::new((store.clone(), key.clone()));
                 let encode = async |bytes: &ArrayBytes<'_>| {
@@ -199,10 +181,19 @@ mod r#async {
                         .unwrap();
                 };
                 encode(&case.data).await;
-                assert!(store.get(&key).await.unwrap().is_some(), "{name}");
+                assert!(
+                    AsyncReadableStorageTraits::get(&store, &key)
+                        .await
+                        .unwrap()
+                        .is_some(),
+                    "{name}"
+                );
                 encode(&case.fill).await;
                 assert_eq!(
-                    store.get(&key).await.unwrap().is_some(),
+                    AsyncReadableStorageTraits::get(&store, &key)
+                        .await
+                        .unwrap()
+                        .is_some(),
                     store_empty_chunks,
                     "{name}: store_empty_chunks={store_empty_chunks}"
                 );
@@ -221,10 +212,7 @@ mod r#async {
         );
         for store_empty_chunks in [false, true] {
             let options = CodecOptions::default().with_store_empty_chunks(store_empty_chunks);
-            let store = Arc::new(SyncToAsyncStorageAdapter::new(
-                Arc::new(MemoryStore::new()),
-                TokioSpawnBlocking,
-            ));
+            let store = Arc::new(MemoryStore::new());
             let key = StoreKey::new("c").unwrap();
             let handle = Arc::new((store.clone(), key.clone()));
             codec
@@ -236,7 +224,10 @@ mod r#async {
                 .await
                 .unwrap();
             assert_eq!(
-                store.get(&key).await.unwrap().is_some(),
+                AsyncReadableStorageTraits::get(&store, &key)
+                    .await
+                    .unwrap()
+                    .is_some(),
                 store_empty_chunks,
                 "bytes: store_empty_chunks={store_empty_chunks}"
             );

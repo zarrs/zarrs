@@ -260,14 +260,7 @@ async fn zarr_python_packbits_v3_async() -> Result<(), Box<dyn Error>> {
     assert_eq!(partial, expected);
 
     let output = Arc::new(MemoryStore::new());
-    let array_out = Array::new_with_metadata(
-        Arc::new(SyncToAsyncStorageAdapter::new(
-            output.clone(),
-            TokioSpawnBlocking,
-        )),
-        "/",
-        array.metadata_opt(),
-    )?;
+    let array_out = Array::new_with_metadata(output.clone(), "/", array.metadata_opt())?;
     array_out
         .async_store_array_subset(&array.subset_all(), elements, &Resources::default())
         .await?;
@@ -280,10 +273,7 @@ async fn zarr_python_packbits_v3_async() -> Result<(), Box<dyn Error>> {
         let mut metadata = serde_json::to_value(array.metadata_opt())?;
         metadata["fill_value"] = fill.into();
         let array = Array::new_with_metadata(
-            Arc::new(SyncToAsyncStorageAdapter::new(
-                Arc::new(MemoryStore::new()),
-                TokioSpawnBlocking,
-            )),
+            Arc::new(MemoryStore::new()),
             "/",
             serde_json::from_value(metadata)?,
         )?;

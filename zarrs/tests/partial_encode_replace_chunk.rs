@@ -427,7 +427,7 @@ mod r#async {
         for codecs in [&[BYTES, ZSTD][..], &[BYTES, ZSTD, CRC32C]] {
             let codec = bind(codecs, data_type::uint8(), FillValue::from(0u8));
             let store = Arc::new(PerformanceMetricsStorageAdapter::new(Arc::new(
-                SyncToAsyncStorageAdapter::new(Arc::new(MemoryStore::new()), TokioSpawnBlocking),
+                MemoryStore::new(),
             )));
             let key = StoreKey::new("c").unwrap();
             let elements = incompressible();
@@ -440,7 +440,9 @@ mod r#async {
                 )
                 .unwrap();
             let len_before = encoded.len();
-            store.set(&key, encoded).await.unwrap();
+            AsyncWritableStorageTraits::set(&store, &key, encoded)
+                .await
+                .unwrap();
 
             let handle = Arc::new((store.clone(), key.clone()));
             let (subset, update) = compressible_update();
@@ -460,7 +462,11 @@ mod r#async {
                 .unwrap();
             reads.push(store.reads() - reads_before);
 
-            let len_after = store.get(&key).await.unwrap().unwrap().len();
+            let len_after = AsyncReadableStorageTraits::get(&store, &key)
+                .await
+                .unwrap()
+                .unwrap()
+                .len();
             assert!(len_after < len_before / 2, "{codecs:?}: {len_after}");
             let decoded = codec
                 .clone()
@@ -492,11 +498,10 @@ mod r#async {
         for codecs in [&[BYTES][..], &[BYTES, ZSTD], &[BYTES, ZSTD, CRC32C]] {
             let codec = bind(codecs, data_type::uint8(), FillValue::from(0u8));
             let store = Arc::new(PerformanceMetricsStorageAdapter::new(Arc::new(
-                SyncToAsyncStorageAdapter::new(Arc::new(MemoryStore::new()), TokioSpawnBlocking),
+                MemoryStore::new(),
             )));
             let key = StoreKey::new("c").unwrap();
-            store
-                .set(&key, CowBytes::from(vec![0xff; 16]))
+            AsyncWritableStorageTraits::set(&store, &key, CowBytes::from(vec![0xff; 16]))
                 .await
                 .unwrap();
             store.reset();
@@ -519,7 +524,10 @@ mod r#async {
             assert_eq!(store.reads(), 0, "{codecs:?}");
             assert_eq!(store.writes(), 1, "{codecs:?}");
 
-            let encoded = store.get(&key).await.unwrap().unwrap();
+            let encoded = AsyncReadableStorageTraits::get(&store, &key)
+                .await
+                .unwrap()
+                .unwrap();
             let decoded = codec
                 .decode(
                     encoded.into(),
