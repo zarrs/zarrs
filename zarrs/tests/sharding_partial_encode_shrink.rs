@@ -6,16 +6,23 @@
 use std::num::NonZeroU64;
 use std::sync::Arc;
 
+use ambisync::ambisync;
 use zarrs::array::codec::ShardingCodecBuilder;
 use zarrs::array::{Array, ArrayBuilder, ArrayBytes, ArraySubset, Resources, data_type};
 use zarrs::metadata_ext::codec::sharding::ShardingIndexLocation;
+#[ambisync]
+use zarrs::storage::AsyncReadableWritableStorageTraits;
 use zarrs::storage::storage_adapter::performance_metrics::PerformanceMetricsStorageAdapter;
+#[cfg(feature = "async")]
+use zarrs::storage::storage_adapter::sync_to_async::SyncToAsyncStorageAdapter;
 use zarrs::storage::store::MemoryStore;
 use zarrs_codec::{CodecOptions, UnboundArrayToBytesCodecTraits};
 use zarrs_filesystem::FilesystemStore;
 
 mod common;
 use common::TestStore;
+#[cfg(feature = "async")]
+use common::TokioSpawnBlocking;
 
 /// Arrays of one shard with three subchunks of two elements, optionally followed by a `crc32c` codec.
 fn arrays<TStorage: ?Sized>(
@@ -66,19 +73,29 @@ fn updates() -> [(ArraySubset, Vec<u8>); 3] {
 const EXPECTED: [u8; 6] = [1, 2, 0, 0, 0, 0];
 
 /// `reports_size` is whether `store` reports the size of a value with partial reads.
-fn run_shrinking_matrix_sync<TStorage>(store_name: &str, store: Arc<TStorage>, reports_size: bool)
-where
-    TStorage: zarrs::storage::SyncReadableWritableStorageTraits + 'static,
+#[ambisync]
+async fn async_run_shrinking_matrix<TStorage>(
+    store_name: &str,
+    store: Arc<TStorage>,
+    reports_size: bool,
+) where
+    TStorage: AsyncReadableWritableStorageTraits + 'static,
 {
     let perf = Arc::new(PerformanceMetricsStorageAdapter::new(store));
     for (location, crc32c, array) in arrays(&perf) {
         for reuse_encoder in [false, true] {
-            array.erase_chunk(&[0]).unwrap();
+            array.async_erase_chunk(&[0]).await.unwrap();
             perf.reset();
-            let mut encoder = array.partial_encoder(&[0], &Resources::default()).unwrap();
+            let mut encoder = array
+                .async_partial_encoder(&[0], &Resources::default())
+                .await
+                .unwrap();
             for (subset, bytes) in updates() {
                 if !reuse_encoder {
-                    encoder = array.partial_encoder(&[0], &Resources::default()).unwrap();
+                    encoder = array
+                        .async_partial_encoder(&[0], &Resources::default())
+                        .await
+                        .unwrap();
                 }
                 encoder
                     .partial_encode(
@@ -87,6 +104,7 @@ where
                         &CodecOptions::default(),
                         &Resources::default(),
                     )
+                    .await
                     .unwrap();
             }
             // Fresh encoders of a trailing-index shard need the size of an existing shard, which they
@@ -107,7 +125,8 @@ where
             );
             assert_eq!(
                 array
-                    .retrieve_chunk::<Vec<u8>>(&[0], &Resources::default())
+                    .async_retrieve_chunk::<Vec<u8>>(&[0], &Resources::default())
+                    .await
                     .unwrap_or_else(|err| {
                         panic!("{store_name} {location:?} {crc32c} {reuse_encoder}: {err}")
                     }),
@@ -118,201 +137,37 @@ where
     }
 }
 
-#[test]
+#[ambisync::test]
 #[ignore = "partial encoding can leave a shrunk shard unreadable"] // FIXME
-fn partial_encode_shrinking_shard_memory() {
-    run_shrinking_matrix_sync("memory", Arc::new(MemoryStore::new()), true);
+async fn async_partial_encode_shrinking_shard_memory() {
+    async_run_shrinking_matrix("memory", Arc::new(MemoryStore::new()), true).await;
 }
 
-#[test]
+#[ambisync::test]
 #[ignore = "partial encoding can leave a shrunk shard unreadable"] // FIXME
-fn partial_encode_shrinking_shard_unreported_size() {
+async fn async_partial_encode_shrinking_shard_unreported_size() {
     let store = Arc::new(TestStore::without_size());
-    run_shrinking_matrix_sync("unreported size", store, false);
+    async_run_shrinking_matrix("unreported size", store, false).await;
 }
 
-#[test]
+#[ambisync::test]
 #[ignore = "partial encoding can leave a shrunk shard unreadable"] // FIXME
-fn partial_encode_shrinking_shard_filesystem() {
+async fn async_partial_encode_shrinking_shard_filesystem() {
     let dir = tempfile::tempdir().unwrap();
-    let store = Arc::new(FilesystemStore::new(dir.path()).unwrap());
-    run_shrinking_matrix_sync("filesystem", store, true);
-}
-
-#[cfg(feature = "async")]
-mod r#async {
-    use super::*;
-    use crate::common::TokioSpawnBlocking;
-    use zarrs::storage::storage_adapter::sync_to_async::SyncToAsyncStorageAdapter;
-
-    async fn run_shrinking_matrix_async<TStorage>(
-        store_name: &str,
-        store: Arc<TStorage>,
-        reports_size: bool,
-    ) where
-        TStorage: zarrs::storage::AsyncReadableWritableStorageTraits + 'static,
-    {
-        let perf = Arc::new(PerformanceMetricsStorageAdapter::new(store));
-        for (location, crc32c, array) in arrays(&perf) {
-            for reuse_encoder in [false, true] {
-                array.async_erase_chunk(&[0]).await.unwrap();
-                perf.reset();
-                let mut encoder = array
-                    .async_partial_encoder(&[0], &Resources::default())
-                    .await
-                    .unwrap();
-                for (subset, bytes) in updates() {
-                    if !reuse_encoder {
-                        encoder = array
-                            .async_partial_encoder(&[0], &Resources::default())
-                            .await
-                            .unwrap();
-                    }
-                    encoder
-                        .partial_encode(
-                            &subset,
-                            &ArrayBytes::new_flen(bytes),
-                            &CodecOptions::default(),
-                            &Resources::default(),
-                        )
-                        .await
-                        .unwrap();
-                }
-                // Fresh encoders of a trailing-index shard need the size of an existing shard, which they
-                // only query if the suffix read of the index does not report it.
-                let expected_size_queries = if location == ShardingIndexLocation::End
-                    && !crc32c
-                    && !reuse_encoder
-                    && !reports_size
-                {
-                    updates().len() - 1
-                } else {
-                    0
-                };
-                assert_eq!(
-                    perf.size_queries(),
-                    expected_size_queries,
-                    "{store_name} {location:?} crc32c={crc32c} reuse={reuse_encoder}: unexpected size queries"
-                );
-                assert_eq!(
-                    array
-                        .async_retrieve_chunk::<Vec<u8>>(&[0], &Resources::default())
-                        .await
-                        .unwrap_or_else(|err| {
-                            panic!("{store_name} {location:?} {crc32c} {reuse_encoder}: {err}")
-                        }),
-                    EXPECTED,
-                    "{store_name} {location:?} {crc32c} {reuse_encoder}"
-                );
-            }
-        }
-    }
-
-    #[tokio::test]
-    #[ignore = "partial encoding can leave a shrunk shard unreadable"] // FIXME
-    async fn async_partial_encode_shrinking_shard_memory() {
-        run_shrinking_matrix_async("memory", Arc::new(MemoryStore::new()), true).await;
-    }
-
-    #[tokio::test]
-    #[ignore = "partial encoding can leave a shrunk shard unreadable"] // FIXME
-    async fn async_partial_encode_shrinking_shard_unreported_size() {
-        let store = Arc::new(TestStore::without_size());
-        run_shrinking_matrix_async("unreported size", store, false).await;
-    }
-
-    #[tokio::test]
-    #[ignore = "partial encoding can leave a shrunk shard unreadable"] // FIXME
-    async fn async_partial_encode_shrinking_shard_filesystem() {
-        let dir = tempfile::tempdir().unwrap();
-        let fs = Arc::new(FilesystemStore::new(dir.path()).unwrap());
-        let store = Arc::new(SyncToAsyncStorageAdapter::new(fs, TokioSpawnBlocking));
-        run_shrinking_matrix_async("filesystem", store, true).await;
-    }
-
-    #[cfg(feature = "crc32c")]
-    #[tokio::test]
-    #[ignore = "partial encoding reads the shard more than once"] // FIXME
-    async fn async_partial_encode_crc32c_reads() {
-        let store = Arc::new(PerformanceMetricsStorageAdapter::new(Arc::new(
-            MemoryStore::new(),
-        )));
-        for (location, crc32c, array) in arrays(&store) {
-            if !crc32c {
-                continue;
-            }
-            let [(subset, bytes), ..] = updates();
-            array
-                .async_partial_encoder(&[0], &Resources::default())
-                .await
-                .unwrap()
-                .partial_encode(
-                    &subset,
-                    &ArrayBytes::new_flen(bytes),
-                    &CodecOptions::default(),
-                    &Resources::default(),
-                )
-                .await
-                .unwrap();
-
-            store.reset();
-            array
-                .async_partial_encoder(&[0], &Resources::default())
-                .await
-                .unwrap()
-                .partial_encode(
-                    &ArraySubset::new_with_ranges(&[3..4]),
-                    &ArrayBytes::new_flen(vec![9]),
-                    &CodecOptions::default(),
-                    &Resources::default(),
-                )
-                .await
-                .unwrap();
-            assert_eq!(store.reads(), 1, "{location:?}: {} reads", store.reads());
-            assert_eq!(store.size_queries(), 0, "{location:?}");
-            assert_eq!(
-                array
-                    .async_retrieve_chunk::<Vec<u8>>(&[0], &Resources::default())
-                    .await
-                    .unwrap(),
-                [1, 2, 3, 9, 5, 6],
-                "{location:?}"
-            );
-
-            // Overwriting every subchunk reads nothing when replacing the whole chunk.
-            store.reset();
-            array
-                .async_partial_encoder(&[0], &Resources::default())
-                .await
-                .unwrap()
-                .partial_encode(
-                    &ArraySubset::new_with_ranges(&[0..6]),
-                    &ArrayBytes::new_flen(vec![6, 5, 4, 3, 2, 1]),
-                    &CodecOptions::default(),
-                    &Resources::default(),
-                )
-                .await
-                .unwrap();
-            assert_eq!(store.reads(), 0, "{location:?}");
-            assert_eq!(store.size_queries(), 0, "{location:?}");
-            assert_eq!(
-                array
-                    .async_retrieve_chunk::<Vec<u8>>(&[0], &Resources::default())
-                    .await
-                    .unwrap(),
-                [6, 5, 4, 3, 2, 1],
-                "{location:?}"
-            );
-        }
-    }
+    let fs = Arc::new(FilesystemStore::new(dir.path()).unwrap());
+    let store = ambisync::alt!(
+        sync => fs,
+        async => Arc::new(SyncToAsyncStorageAdapter::new(fs, TokioSpawnBlocking))
+    );
+    async_run_shrinking_matrix("filesystem", store, true).await;
 }
 
 /// A partial encode behind `crc32c` replaces the shard in a single read (and zero reads when
 /// overwriting the whole shard), without querying its size.
 #[cfg(feature = "crc32c")]
-#[test]
+#[ambisync::test]
 #[ignore = "partial encoding reads the shard more than once"] // FIXME
-fn partial_encode_crc32c_reads() {
+async fn async_partial_encode_crc32c_reads() {
     let store = Arc::new(PerformanceMetricsStorageAdapter::new(Arc::new(
         MemoryStore::new(),
     )));
@@ -322,7 +177,8 @@ fn partial_encode_crc32c_reads() {
         }
         let [(subset, bytes), ..] = updates();
         array
-            .partial_encoder(&[0], &Resources::default())
+            .async_partial_encoder(&[0], &Resources::default())
+            .await
             .unwrap()
             .partial_encode(
                 &subset,
@@ -330,12 +186,14 @@ fn partial_encode_crc32c_reads() {
                 &CodecOptions::default(),
                 &Resources::default(),
             )
+            .await
             .unwrap();
 
         // Update the middle subchunk, which straddles the update, and keep the others.
         store.reset();
         array
-            .partial_encoder(&[0], &Resources::default())
+            .async_partial_encoder(&[0], &Resources::default())
+            .await
             .unwrap()
             .partial_encode(
                 &ArraySubset::new_with_ranges(&[3..4]),
@@ -343,12 +201,14 @@ fn partial_encode_crc32c_reads() {
                 &CodecOptions::default(),
                 &Resources::default(),
             )
+            .await
             .unwrap();
         assert_eq!(store.reads(), 1, "{location:?}: {} reads", store.reads());
         assert_eq!(store.size_queries(), 0, "{location:?}");
         assert_eq!(
             array
-                .retrieve_chunk::<Vec<u8>>(&[0], &Resources::default())
+                .async_retrieve_chunk::<Vec<u8>>(&[0], &Resources::default())
+                .await
                 .unwrap(),
             [1, 2, 3, 9, 5, 6],
             "{location:?}"
@@ -357,7 +217,8 @@ fn partial_encode_crc32c_reads() {
         // Overwriting every subchunk reads nothing when replacing the whole chunk.
         store.reset();
         array
-            .partial_encoder(&[0], &Resources::default())
+            .async_partial_encoder(&[0], &Resources::default())
+            .await
             .unwrap()
             .partial_encode(
                 &ArraySubset::new_with_ranges(&[0..6]),
@@ -365,12 +226,14 @@ fn partial_encode_crc32c_reads() {
                 &CodecOptions::default(),
                 &Resources::default(),
             )
+            .await
             .unwrap();
         assert_eq!(store.reads(), 0, "{location:?}");
         assert_eq!(store.size_queries(), 0, "{location:?}");
         assert_eq!(
             array
-                .retrieve_chunk::<Vec<u8>>(&[0], &Resources::default())
+                .async_retrieve_chunk::<Vec<u8>>(&[0], &Resources::default())
+                .await
                 .unwrap(),
             [6, 5, 4, 3, 2, 1],
             "{location:?}"

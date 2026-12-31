@@ -43,14 +43,16 @@ fn passthrough_array() -> (Array<TestStore>, Arc<TestStore>) {
 /// `MemoryStore` retains its buffers so it must take ownership, but a store that writes and
 /// discards (such as `SyncFilesystemStore`) sees the caller's memory directly. This asserts the
 /// value handed to `set` still points at the caller's buffer.
-#[test]
-fn zero_copy_write_from_borrowed_slice() -> TestResult {
+#[ambisync::test]
+async fn async_zero_copy_write_from_borrowed_slice() -> TestResult {
     let (array, store) = passthrough_array();
 
     let data = vec![1u8, 2, 3, 4];
     let (expected_ptr, expected_len) = (data.as_ptr() as usize, data.len());
 
-    array.store_chunk(&[0, 0], data.as_slice(), &Resources::default())?;
+    array
+        .async_store_chunk(&[0, 0], data.as_slice(), &Resources::default())
+        .await?;
 
     assert_eq!(
         take_written(&store, "array/c/0/0"),
@@ -58,7 +60,9 @@ fn zero_copy_write_from_borrowed_slice() -> TestResult {
         "a borrowed slice should reach the store without a copy"
     );
 
-    let retrieved: Vec<u8> = array.retrieve_chunk(&[0, 0], &Resources::default())?;
+    let retrieved: Vec<u8> = array
+        .async_retrieve_chunk(&[0, 0], &Resources::default())
+        .await?;
     assert_eq!(retrieved, vec![1u8, 2, 3, 4]);
     drop(data);
     Ok(())
@@ -92,15 +96,17 @@ fn zero_copy_read_passthrough_chain() -> TestResult {
     Ok(())
 }
 
-#[test]
-fn zero_copy_passthrough_chain() -> TestResult {
+#[ambisync::test]
+async fn async_zero_copy_passthrough_chain() -> TestResult {
     let (array, store) = passthrough_array();
 
     // A non-fill-value chunk, so that it is actually written.
     let data = Bytes::from(vec![1u8, 2, 3, 4]);
     let (expected_ptr, expected_len) = (data.as_ptr() as usize, data.len());
 
-    array.store_chunk(&[0, 0], &data, &Resources::default())?;
+    array
+        .async_store_chunk(&[0, 0], &data, &Resources::default())
+        .await?;
 
     // `data` is still alive here, so an equal address cannot be a coincidental reallocation.
     assert_eq!(
@@ -110,7 +116,9 @@ fn zero_copy_passthrough_chain() -> TestResult {
     );
 
     // The write must still be correct.
-    let retrieved: Vec<u8> = array.retrieve_chunk(&[0, 0], &Resources::default())?;
+    let retrieved: Vec<u8> = array
+        .async_retrieve_chunk(&[0, 0], &Resources::default())
+        .await?;
     assert_eq!(retrieved, vec![1u8, 2, 3, 4]);
     drop(data);
     Ok(())
@@ -248,7 +256,6 @@ fn byte_swap_read_copies() -> TestResult {
     Ok(())
 }
 
-/// The asynchronous write path must share the same fast path.
 /// `retrieve_encoded_chunk` shares the store's buffer rather than copying it into a `Vec`.
 ///
 /// This is what lets the encoded chunk cache hold the store's allocation directly.
@@ -275,52 +282,4 @@ fn retrieve_encoded_chunk_shares_the_stored_buffer() -> TestResult {
     assert_eq!(&encoded[..], &[1u8, 2, 3, 4]);
     drop(stored);
     Ok(())
-}
-
-#[cfg(feature = "async")]
-mod r#async {
-    use super::*;
-
-    #[tokio::test]
-    async fn async_zero_copy_passthrough_chain() -> TestResult {
-        let store = Arc::new(TestStore::default());
-        let builder = ArrayBuilder::new(vec![4, 4], vec![2, 2], data_type::uint8(), 0u8);
-        let array = builder.build(store.clone(), "/array")?;
-
-        let data = Bytes::from(vec![1u8, 2, 3, 4]);
-        let (expected_ptr, expected_len) = (data.as_ptr() as usize, data.len());
-
-        array
-            .async_store_chunk(&[0, 0], &data, &Resources::default())
-            .await?;
-
-        assert_eq!(
-            take_written(&store, "array/c/0/0"),
-            Some((expected_ptr, expected_len)),
-            "async pass-through chain should store the caller's buffer without a copy"
-        );
-        drop(data);
-        Ok(())
-    }
-    #[tokio::test]
-    async fn async_zero_copy_write_from_borrowed_slice() -> TestResult {
-        let store = Arc::new(TestStore::default());
-        let builder = ArrayBuilder::new(vec![4, 4], vec![2, 2], data_type::uint8(), 0u8);
-        let array = builder.build(store.clone(), "/array")?;
-
-        let data = vec![1u8, 2, 3, 4];
-        let (expected_ptr, expected_len) = (data.as_ptr() as usize, data.len());
-
-        array
-            .async_store_chunk(&[0, 0], data.as_slice(), &Resources::default())
-            .await?;
-
-        assert_eq!(
-            take_written(&store, "array/c/0/0"),
-            Some((expected_ptr, expected_len)),
-            "async pass-through chain should store a borrowed slice without a copy"
-        );
-        drop(data);
-        Ok(())
-    }
 }

@@ -5,18 +5,22 @@
 use std::num::NonZeroU64;
 use std::sync::Arc;
 
+use ambisync::ambisync;
 use zarrs::array::{
     ArrayBytes, ArraySubset, CodecChain, CodecChainBound, ComputeResources, DataType, FillValue,
     Resources, data_type,
 };
 use zarrs::metadata::v3::MetadataV3;
+#[ambisync]
+use zarrs::storage::AsyncWritableStorageTraits;
+use zarrs::storage::StoreKey;
 #[cfg(all(feature = "zstd", feature = "crc32c"))]
 use zarrs::storage::storage_adapter::performance_metrics::PerformanceMetricsStorageAdapter;
 #[cfg(all(feature = "zstd", feature = "crc32c"))]
 use zarrs::storage::store::MemoryStore;
 #[cfg(all(feature = "zstd", feature = "crc32c"))]
-use zarrs::storage::{CowBytes, SyncReadableStorageTraits};
-use zarrs::storage::{StoreKey, SyncWritableStorageTraits};
+#[ambisync]
+use zarrs::storage::{AsyncReadableStorageTraits, CowBytes};
 use zarrs_codec::{ArrayToBytesCodecTraits, CodecOptions, CodecSpecificOptions};
 
 mod common;
@@ -78,8 +82,8 @@ fn updated(mut elements: Vec<u8>, update: &[u8]) -> Vec<u8> {
 #[cfg(all(feature = "zstd", feature = "crc32c"))]
 /// Compression codecs re-encode the entire chunk on a partial encode.
 /// The re-encoded chunk replaces the existing chunk, leaving no stale trailing bytes, and stacked codecs read the chunk once.
-#[test]
-fn partial_encode_compressed_chunk_shrinks() {
+#[ambisync::test]
+async fn async_partial_encode_compressed_chunk_shrinks() {
     let options = CodecOptions::default();
     let mut reads = vec![];
     for codecs in [&[BYTES, ZSTD][..], &[BYTES, ZSTD, CRC32C]] {
@@ -98,14 +102,17 @@ fn partial_encode_compressed_chunk_shrinks() {
             )
             .unwrap();
         let len_before = encoded.len();
-        store.set(&key, encoded).unwrap();
+        AsyncWritableStorageTraits::set(&store, &key, encoded)
+            .await
+            .unwrap();
 
         let handle = Arc::new((store.clone(), key.clone()));
         let (subset, update) = compressible_update();
         let reads_before = store.reads();
         codec
             .clone()
-            .partial_encoder(handle.clone(), &shape(), &options, &Resources::default())
+            .async_partial_encoder(handle.clone(), &shape(), &options, &Resources::default())
+            .await
             .unwrap()
             .partial_encode(
                 &subset,
@@ -113,20 +120,27 @@ fn partial_encode_compressed_chunk_shrinks() {
                 &options,
                 &Resources::default(),
             )
+            .await
             .unwrap();
         reads.push(store.reads() - reads_before);
 
-        let len_after = store.get(&key).unwrap().unwrap().len();
+        let len_after = AsyncReadableStorageTraits::get(&store, &key)
+            .await
+            .unwrap()
+            .unwrap()
+            .len();
         assert!(len_after < len_before / 2, "{codecs:?}: {len_after}");
         let decoded = codec
             .clone()
-            .partial_decoder(handle, &shape(), &options, &Resources::default())
+            .async_partial_decoder(handle, &shape(), &options, &Resources::default())
+            .await
             .unwrap()
             .partial_decode(
                 &ArraySubset::new_with_ranges(&[0..NUM_ELEMENTS]),
                 &options,
                 &Resources::default(),
             )
+            .await
             .unwrap()
             .into_owned();
         assert_eq!(
@@ -141,8 +155,8 @@ fn partial_encode_compressed_chunk_shrinks() {
 
 #[cfg(all(feature = "zstd", feature = "crc32c"))]
 /// A partial encode of the entire chunk replaces it without reading it, so an undecodable chunk is repaired.
-#[test]
-fn partial_encode_whole_chunk_replaces_undecodable_chunk() {
+#[ambisync::test]
+async fn async_partial_encode_whole_chunk_replaces_undecodable_chunk() {
     let options = CodecOptions::default();
     for codecs in [&[BYTES][..], &[BYTES, ZSTD], &[BYTES, ZSTD, CRC32C]] {
         let codec = bind(codecs, data_type::uint8(), FillValue::from(0u8));
@@ -150,14 +164,17 @@ fn partial_encode_whole_chunk_replaces_undecodable_chunk() {
             MemoryStore::new(),
         )));
         let key = StoreKey::new("c").unwrap();
-        store.set(&key, CowBytes::from(vec![0xff; 16])).unwrap();
+        AsyncWritableStorageTraits::set(&store, &key, CowBytes::from(vec![0xff; 16]))
+            .await
+            .unwrap();
         store.reset();
 
         let handle = Arc::new((store.clone(), key.clone()));
         let elements = incompressible();
         codec
             .clone()
-            .partial_encoder(handle.clone(), &shape(), &options, &Resources::default())
+            .async_partial_encoder(handle.clone(), &shape(), &options, &Resources::default())
+            .await
             .unwrap()
             .partial_encode(
                 &ArraySubset::new_with_ranges(&[0..NUM_ELEMENTS]),
@@ -165,13 +182,18 @@ fn partial_encode_whole_chunk_replaces_undecodable_chunk() {
                 &options,
                 &Resources::default(),
             )
+            .await
             .unwrap();
         assert_eq!(store.reads(), 0, "{codecs:?}");
         assert_eq!(store.writes(), 1, "{codecs:?}");
 
+        let encoded = AsyncReadableStorageTraits::get(&store, &key)
+            .await
+            .unwrap()
+            .unwrap();
         let decoded = codec
             .decode(
-                store.get(&key).unwrap().unwrap().into(),
+                encoded.into(),
                 &shape(),
                 &options,
                 &ComputeResources::default(),
@@ -281,8 +303,8 @@ fn f32_bytes(elements: &[f32]) -> ArrayBytes<'static> {
 }
 
 /// A partial encode that rewrites an existing chunk leaves it intact if the write fails.
-#[test]
-fn failed_partial_encode_keeps_existing_chunk() {
+#[ambisync::test]
+async fn async_failed_partial_encode_keeps_existing_chunk() {
     let options = CodecOptions::default();
     for case in failed_write_cases() {
         let name = case.name;
@@ -297,226 +319,42 @@ fn failed_partial_encode_keeps_existing_chunk() {
                 &ComputeResources::default(),
             )
             .unwrap();
-        store.set(&key, existing_encoded).unwrap();
+        AsyncWritableStorageTraits::set(&store, &key, existing_encoded)
+            .await
+            .unwrap();
         let handle = Arc::new((store.clone(), key));
 
-        let decode = || {
+        let decode = async || {
             case.codec
                 .clone()
-                .partial_decoder(handle.clone(), &case.shape, &options, &Resources::default())
+                .async_partial_decoder(handle.clone(), &case.shape, &options, &Resources::default())
+                .await
                 .unwrap()
                 .partial_decode(&case.whole(), &options, &Resources::default())
+                .await
                 .unwrap()
                 .into_owned()
         };
         let encoder = case
             .codec
             .clone()
-            .partial_encoder(handle.clone(), &case.shape, &options, &Resources::default())
+            .async_partial_encoder(handle.clone(), &case.shape, &options, &Resources::default())
+            .await
             .unwrap();
 
         fail_writes(&store);
-        let result =
-            encoder.partial_encode(&case.subset, &case.update, &options, &Resources::default());
+        let result = encoder
+            .partial_encode(&case.subset, &case.update, &options, &Resources::default())
+            .await;
         assert!(result.is_err(), "{name}");
         store.stop_failing();
-        assert_eq!(decode(), case.existing, "{name}");
+        assert_eq!(decode().await, case.existing, "{name}");
 
         // The encoder remains usable, e.g. a cached shard index still matches the stored shard
         encoder
             .partial_encode(&case.subset, &case.update, &options, &Resources::default())
+            .await
             .unwrap();
-        assert_eq!(decode(), case.updated, "{name}");
-    }
-}
-
-#[cfg(feature = "async")]
-mod r#async {
-    use super::*;
-    #[cfg(all(feature = "zstd", feature = "crc32c"))]
-    use zarrs::storage::AsyncReadableStorageTraits;
-    use zarrs::storage::AsyncWritableStorageTraits;
-
-    #[cfg(all(feature = "zstd", feature = "crc32c"))]
-    #[tokio::test]
-    async fn async_partial_encode_compressed_chunk_shrinks() {
-        let options = CodecOptions::default();
-        let mut reads = vec![];
-        for codecs in [&[BYTES, ZSTD][..], &[BYTES, ZSTD, CRC32C]] {
-            let codec = bind(codecs, data_type::uint8(), FillValue::from(0u8));
-            let store = Arc::new(PerformanceMetricsStorageAdapter::new(Arc::new(
-                MemoryStore::new(),
-            )));
-            let key = StoreKey::new("c").unwrap();
-            let elements = incompressible();
-            let encoded = codec
-                .encode(
-                    ArrayBytes::from(elements.clone()),
-                    &shape(),
-                    &options,
-                    &ComputeResources::default(),
-                )
-                .unwrap();
-            let len_before = encoded.len();
-            AsyncWritableStorageTraits::set(&store, &key, encoded)
-                .await
-                .unwrap();
-
-            let handle = Arc::new((store.clone(), key.clone()));
-            let (subset, update) = compressible_update();
-            let reads_before = store.reads();
-            codec
-                .clone()
-                .async_partial_encoder(handle.clone(), &shape(), &options, &Resources::default())
-                .await
-                .unwrap()
-                .partial_encode(
-                    &subset,
-                    &ArrayBytes::from(update.clone()),
-                    &options,
-                    &Resources::default(),
-                )
-                .await
-                .unwrap();
-            reads.push(store.reads() - reads_before);
-
-            let len_after = AsyncReadableStorageTraits::get(&store, &key)
-                .await
-                .unwrap()
-                .unwrap()
-                .len();
-            assert!(len_after < len_before / 2, "{codecs:?}: {len_after}");
-            let decoded = codec
-                .clone()
-                .async_partial_decoder(handle, &shape(), &options, &Resources::default())
-                .await
-                .unwrap()
-                .partial_decode(
-                    &ArraySubset::new_with_ranges(&[0..NUM_ELEMENTS]),
-                    &options,
-                    &Resources::default(),
-                )
-                .await
-                .unwrap()
-                .into_owned();
-            assert_eq!(
-                decoded,
-                ArrayBytes::from(updated(elements, &update)),
-                "{codecs:?}"
-            );
-        }
-        // The checksum codec adds no read of the chunk
-        assert_eq!(reads[0], reads[1]);
-    }
-
-    #[cfg(all(feature = "zstd", feature = "crc32c"))]
-    #[tokio::test]
-    async fn async_partial_encode_whole_chunk_replaces_undecodable_chunk() {
-        let options = CodecOptions::default();
-        for codecs in [&[BYTES][..], &[BYTES, ZSTD], &[BYTES, ZSTD, CRC32C]] {
-            let codec = bind(codecs, data_type::uint8(), FillValue::from(0u8));
-            let store = Arc::new(PerformanceMetricsStorageAdapter::new(Arc::new(
-                MemoryStore::new(),
-            )));
-            let key = StoreKey::new("c").unwrap();
-            AsyncWritableStorageTraits::set(&store, &key, CowBytes::from(vec![0xff; 16]))
-                .await
-                .unwrap();
-            store.reset();
-
-            let handle = Arc::new((store.clone(), key.clone()));
-            let elements = incompressible();
-            codec
-                .clone()
-                .async_partial_encoder(handle.clone(), &shape(), &options, &Resources::default())
-                .await
-                .unwrap()
-                .partial_encode(
-                    &ArraySubset::new_with_ranges(&[0..NUM_ELEMENTS]),
-                    &ArrayBytes::from(elements.clone()),
-                    &options,
-                    &Resources::default(),
-                )
-                .await
-                .unwrap();
-            assert_eq!(store.reads(), 0, "{codecs:?}");
-            assert_eq!(store.writes(), 1, "{codecs:?}");
-
-            let encoded = AsyncReadableStorageTraits::get(&store, &key)
-                .await
-                .unwrap()
-                .unwrap();
-            let decoded = codec
-                .decode(
-                    encoded.into(),
-                    &shape(),
-                    &options,
-                    &ComputeResources::default(),
-                )
-                .unwrap()
-                .into_owned();
-            assert_eq!(decoded, ArrayBytes::from(elements), "{codecs:?}");
-        }
-    }
-
-    #[tokio::test]
-    async fn async_failed_partial_encode_keeps_existing_chunk() {
-        let options = CodecOptions::default();
-        for case in failed_write_cases() {
-            let name = case.name;
-            let store = Arc::new(TestStore::default());
-            let key = StoreKey::new("c").unwrap();
-            let existing_encoded = case
-                .codec
-                .encode(
-                    case.existing.clone(),
-                    &case.shape,
-                    &options,
-                    &ComputeResources::default(),
-                )
-                .unwrap();
-            AsyncWritableStorageTraits::set(&store, &key, existing_encoded)
-                .await
-                .unwrap();
-            let handle = Arc::new((store.clone(), key));
-
-            let decode = async || {
-                case.codec
-                    .clone()
-                    .async_partial_decoder(
-                        handle.clone(),
-                        &case.shape,
-                        &options,
-                        &Resources::default(),
-                    )
-                    .await
-                    .unwrap()
-                    .partial_decode(&case.whole(), &options, &Resources::default())
-                    .await
-                    .unwrap()
-                    .into_owned()
-            };
-            let encoder = case
-                .codec
-                .clone()
-                .async_partial_encoder(handle.clone(), &case.shape, &options, &Resources::default())
-                .await
-                .unwrap();
-
-            fail_writes(&store);
-            let result = encoder
-                .partial_encode(&case.subset, &case.update, &options, &Resources::default())
-                .await;
-            assert!(result.is_err(), "{name}");
-            store.stop_failing();
-            assert_eq!(decode().await, case.existing, "{name}");
-
-            // The encoder remains usable, e.g. a cached shard index still matches the stored shard
-            encoder
-                .partial_encode(&case.subset, &case.update, &options, &Resources::default())
-                .await
-                .unwrap();
-            assert_eq!(decode().await, case.updated, "{name}");
-        }
+        assert_eq!(decode().await, case.updated, "{name}");
     }
 }
