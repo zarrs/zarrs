@@ -62,8 +62,9 @@ use zarrs_storage::byte_range::{ByteRange, ByteRangeIterator};
 use zarrs_storage::storage_adapter::usage_log::UsageLogStorageAdapter;
 use zarrs_storage::{
     AsyncMaybePartialValues, AsyncReadableStorageTraits, AsyncWritableStorageTraits, Bytes,
-    CowBytes, MaybeBytes, OffsetBytesIterator, PartialValues, StorageError, StoreKey, StorePrefix,
-    SyncMaybePartialValues, SyncReadableStorageTraits, SyncWritableStorageTraits,
+    CowBytes, MaybeBytes, OffsetBytesIterator, PartialValues, StorageError, StorageHandle,
+    StoreKey, StorePrefix, SyncMaybePartialValues, SyncReadableStorageTraits,
+    SyncWritableStorageTraits,
 };
 
 struct ErrorStore(AtomicUsize);
@@ -184,7 +185,6 @@ fn adapter_collection_errors_empty_and_missing() {
 fn adapters_forward_flush() {
     use std::sync::Mutex;
     use zarrs_storage::storage_adapter::performance_metrics::PerformanceMetricsStorageAdapter;
-    use zarrs_storage::StorageHandle;
 
     #[derive(Default)]
     struct FlushCounter(AtomicUsize);
@@ -392,13 +392,24 @@ fn async_to_sync_forwards_single_value_methods() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+#[ambisync::test]
+async fn async_storage_handle_forwards_single_value_methods() -> Result<(), Box<dyn Error>> {
+    let store = StorageHandle::new(Arc::new(SingleValueStore));
+    let key = StoreKey::new("key")?;
+    let value = AsyncReadableStorageTraits::get(&store, &key).await?;
+    assert_eq!(value.unwrap(), b"get".as_slice());
+    let value = AsyncReadableStorageTraits::get_partial(&store, &key, ByteRange::Suffix(1)).await?;
+    assert_eq!(value.unwrap(), b"get_partial".as_slice());
+    AsyncWritableStorageTraits::set_partial(&store, &key, 0, vec![0].into()).await?;
+    Ok(())
+}
+
 #[test]
 fn adapters_report_size_on_partial_read() -> Result<(), Box<dyn Error>> {
     use futures::TryStreamExt;
     use std::sync::Mutex;
     use zarrs_storage::storage_adapter::deferred_write::DeferredWriteStorageAdapter;
     use zarrs_storage::storage_adapter::performance_metrics::PerformanceMetricsStorageAdapter;
-    use zarrs_storage::StorageHandle;
 
     let key = StoreKey::new("k")?;
     let ranges = || Box::new([ByteRange::Suffix(2)].into_iter());
